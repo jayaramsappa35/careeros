@@ -1,0 +1,272 @@
+import { Pause, Play, Plus, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import {
+  formatClock,
+  useFocusTimer,
+  type QuickAddPrefill,
+  type TimerTargetTab,
+} from '../context/FocusTimerContext.tsx';
+import { Field, Modal, PrimaryButton, SecondaryButton, inputClass } from './ui/Primitives.tsx';
+
+const POMODORO_PRESETS = [
+  { label: '15m', minutes: 15, isBreak: false },
+  { label: '25m', minutes: 25, isBreak: false },
+  { label: '45m', minutes: 45, isBreak: false },
+  { label: '50m', minutes: 50, isBreak: false },
+  { label: '5m Break', minutes: 5, isBreak: true },
+];
+
+const TARGET_OPTIONS: { key: TimerTargetTab; label: string }[] = [
+  { key: 'activity', label: 'Activity' },
+  { key: 'learning', label: 'Study Session' },
+  { key: 'communication', label: 'Speaking' },
+];
+
+export function FocusTimerDrawer({
+  onLogToQuickAdd,
+}: {
+  onLogToQuickAdd: (prefill: QuickAddPrefill) => void;
+}) {
+  const {
+    mode,
+    presetMinutes,
+    isBreak,
+    targetTab,
+    label,
+    category,
+    status,
+    panelOpen,
+    elapsedSeconds,
+    displaySeconds,
+    progressPct,
+    suggestedMinutes,
+    soundEnabled,
+    setSoundEnabled,
+    setMode,
+    setPreset,
+    setTargetTab,
+    setLabel,
+    setCategory,
+    start,
+    pause,
+    reset,
+    closePanel,
+    buildPrefillAndReset,
+  } = useFocusTimer();
+
+  const radius = 84;
+  const circumference = 2 * Math.PI * radius;
+  const strokeDashoffset = circumference - (progressPct / 100) * circumference;
+  const ringColor = isBreak ? '#FF7A3D' : '#B9FF62';
+
+  const handleLog = () => {
+    const prefill = buildPrefillAndReset();
+    onLogToQuickAdd(prefill);
+  };
+
+  return (
+    <Modal
+      open={panelOpen}
+      onClose={closePanel}
+      title="Focus Timer"
+      subtitle="Session stays saved across pages and logs straight into Quick Add when you're ready."
+    >
+      <div className="space-y-5">
+        {/* Mode Switch */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="inline-flex rounded-xl bg-[#EEF2ED] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-1 flex-1">
+            {(['pomodoro', 'stopwatch'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setMode(m)}
+                className={`flex-1 min-h-[36px] rounded-lg text-xs font-semibold capitalize transition cursor-pointer ${
+                  mode === m
+                    ? 'bg-[#B9FF62] text-[#0B0D0C]'
+                    : 'text-[#556157] dark:text-[#9AA39C] hover:text-[#101411] dark:hover:text-white'
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+          {mode === 'pomodoro' && (
+            <button
+              type="button"
+              onClick={() => setSoundEnabled(!soundEnabled)}
+              aria-label={soundEnabled ? 'Mute completion chime' : 'Enable completion chime'}
+              className="w-10 h-10 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] flex items-center justify-center text-[#556157] dark:text-[#A4AEA6] hover:bg-[#EAEEE9] dark:hover:bg-[#1E241F] cursor-pointer shrink-0"
+            >
+              {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            </button>
+          )}
+        </div>
+
+        {/* Pomodoro Presets */}
+        {mode === 'pomodoro' && (
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            {POMODORO_PRESETS.map((p) => {
+              const active = presetMinutes === p.minutes && isBreak === p.isBreak;
+              return (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => setPreset(p.minutes, p.isBreak)}
+                  className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                    active
+                      ? p.isBreak
+                        ? 'bg-[#FF7A3D] text-[#0B0D0C]'
+                        : 'bg-[#101411] dark:bg-[#222923] text-[#F4F6F4] border border-[#B9FF62]/70'
+                      : 'bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] text-[#556157] dark:text-[#9AA39C]'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Timer Readout Ring */}
+        <div className="flex flex-col items-center justify-center py-2">
+          <div className="relative w-48 h-48 flex items-center justify-center">
+            <svg className="w-48 h-48 -rotate-90" viewBox="0 0 192 192" aria-hidden="true">
+              <circle
+                cx="96"
+                cy="96"
+                r={radius}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="8"
+                className="text-[#E6ECE5] dark:text-[#202621]"
+              />
+              <circle
+                cx="96"
+                cy="96"
+                r={radius}
+                fill="none"
+                stroke={ringColor}
+                strokeWidth="8"
+                strokeLinecap="round"
+                strokeDasharray={circumference}
+                strokeDashoffset={strokeDashoffset}
+                className="transition-[stroke-dashoffset] duration-300"
+              />
+            </svg>
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+              <span className="font-mono text-4xl font-semibold tracking-tight tabular-nums text-[#101411] dark:text-[#F4F6F4]">
+                {formatClock(displaySeconds)}
+              </span>
+              <span className="mt-1 text-xs text-[#6E7A70] tabular-nums">
+                {status === 'completed'
+                  ? isBreak
+                    ? 'Break complete'
+                    : 'Focus complete'
+                  : status === 'running'
+                  ? isBreak
+                    ? 'Taking a break'
+                    : 'In focus'
+                  : status === 'paused'
+                  ? 'Paused'
+                  : mode === 'stopwatch'
+                  ? 'Ready to track'
+                  : `${presetMinutes}m ${isBreak ? 'break' : 'focus'}`}
+              </span>
+            </div>
+          </div>
+
+          {elapsedSeconds > 0 && (
+            <div className="mt-2 text-xs text-[#647066] dark:text-[#8E9890] tabular-nums">
+              {formatClock(elapsedSeconds)} elapsed · logs as {suggestedMinutes} min
+            </div>
+          )}
+        </div>
+
+        {/* Main Controls */}
+        <div className="flex items-center justify-center gap-2.5">
+          {status === 'running' ? (
+            <PrimaryButton type="button" onClick={pause} className="min-w-[132px]">
+              <Pause className="w-4 h-4" />
+              <span>Pause</span>
+            </PrimaryButton>
+          ) : (
+            <PrimaryButton type="button" onClick={start} className="min-w-[132px]">
+              <Play className="w-4 h-4" />
+              <span>{status === 'paused' ? 'Resume' : status === 'completed' ? 'Restart' : 'Start'}</span>
+            </PrimaryButton>
+          )}
+          <SecondaryButton
+            type="button"
+            onClick={reset}
+            disabled={status === 'idle' && elapsedSeconds === 0}
+            aria-label="Reset timer"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Reset</span>
+          </SecondaryButton>
+        </div>
+
+        {/* Session Details & Fast Log */}
+        <div className="pt-4 border-t border-[#EAEEE9] dark:border-[#202621] space-y-3">
+          <Field label="Session Label (optional)">
+            <input
+              className={inputClass}
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder="Implemented API rate limiter, studied SQL joins..."
+            />
+          </Field>
+
+          {!isBreak && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="Log Destination">
+                  <select
+                    className={inputClass}
+                    value={targetTab}
+                    onChange={(e) => setTargetTab(e.target.value as TimerTargetTab)}
+                  >
+                    {TARGET_OPTIONS.map((opt) => (
+                      <option key={opt.key} value={opt.key}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                {targetTab === 'activity' && (
+                  <Field label="Category">
+                    <select
+                      className={inputClass}
+                      value={category}
+                      onChange={(e) => setCategory(e.target.value)}
+                    >
+                      {[
+                        'Coding',
+                        'Study',
+                        'Project',
+                        'Career',
+                        'Communication',
+                        'Networking',
+                        'Reading',
+                        'Review',
+                        'Other',
+                      ].map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+              </div>
+
+              <SecondaryButton type="button" onClick={handleLog} className="w-full">
+                <Plus className="w-4 h-4 text-[#3E6E00] dark:text-[#B9FF62]" />
+                <span>Log {suggestedMinutes}m to Quick Add</span>
+              </SecondaryButton>
+            </>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}

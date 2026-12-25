@@ -1,0 +1,6 @@
+{
+  "name": "CareerOS",
+  "description": "Every Skill. Every Project. Every Achievement. One Journey. A private personal career development operating system with skills intelligence, project portfolio, analytics, and AI career guidance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

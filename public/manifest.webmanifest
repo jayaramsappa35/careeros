@@ -1,0 +1,26 @@
+{
+  "id": "/",
+  "name": "CareerOS — Personal Career Operating System",
+  "short_name": "CareerOS",
+  "description": "Every Skill. Every Project. Every Achievement. One Journey.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#0B0D0C",
+  "background_color": "#0B0D0C",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}
