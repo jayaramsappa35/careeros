@@ -45,12 +45,12 @@ export function MobileUsageHomeStrip({ refreshKey }: { refreshKey: number }) {
     };
   }, [refreshKey, liveTick]);
 
-  const total = summary?.totals.totalMinutes || 0;
-  const learning = summary?.totals.learningMinutes || 0;
-  const nonLearning = summary?.totals.nonLearningMinutes || 0;
+  const total = summary?.totals?.totalMinutes || 0;
+  const learning = summary?.totals?.learningMinutes || 0;
+  const nonLearning = summary?.totals?.nonLearningMinutes || 0;
 
   return (
-    <SurfaceCard className="p-5 flex flex-wrap items-center justify-between gap-4">
+    <SurfaceCard className="p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
       <div className="space-y-1 min-w-0">
         <div className="flex items-center gap-2 text-xs text-[#647066] dark:text-[#8E9890]">
           <Smartphone className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
@@ -75,7 +75,7 @@ export function MobileUsageHomeStrip({ refreshKey }: { refreshKey: number }) {
       </div>
       <Link
         to="/my-day?tab=mobile-usage"
-        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-sm font-medium hover:border-[#B9FF62] transition whitespace-nowrap"
+        className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-sm font-medium hover:border-[#B9FF62] transition whitespace-nowrap"
       >
         <span>Open Mobile Usage</span>
         <ArrowUpRight className="w-4 h-4" />

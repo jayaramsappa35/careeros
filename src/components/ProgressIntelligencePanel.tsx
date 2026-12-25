@@ -23,16 +23,48 @@ export function ProgressIntelligencePanel({ refreshKey }: { refreshKey: number }
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!userId) return;
+    if (!userId) {
+      setLoading(false);
+      return;
+    }
+    let active = true;
     setLoading(true);
     fetchWithOfflineCache<ProgressIntelligenceData>(
       userId,
       `intelligence:${period}`,
       `/api/v1/progress-intelligence?period=${period}`,
     )
-      .then((res) => setData(res.data))
+      .then((res) => {
+        if (!active) return;
+        const raw = res.data;
+        if (raw) {
+          setData({
+            ...raw,
+            totals: {
+              actualMinutes: raw.totals?.actualMinutes ?? 0,
+              estimatedMinutes: raw.totals?.estimatedMinutes ?? 0,
+              varianceMinutes: raw.totals?.varianceMinutes ?? 0,
+              completedCheckIns: raw.totals?.completedCheckIns ?? 0,
+              missedCheckIns: raw.totals?.missedCheckIns ?? 0,
+              incompleteActivities: raw.totals?.incompleteActivities ?? 0,
+              completedActivities: raw.totals?.completedActivities ?? 0,
+              overdueMilestones: raw.totals?.overdueMilestones ?? 0,
+              missingEvidenceCount: raw.totals?.missingEvidenceCount ?? 0,
+            },
+            series: Array.isArray(raw.series) ? raw.series : [],
+            recommendations: Array.isArray(raw.recommendations) ? raw.recommendations : [],
+            incompleteItems: Array.isArray(raw.incompleteItems) ? raw.incompleteItems : [],
+            overdueMilestones: Array.isArray(raw.overdueMilestones) ? raw.overdueMilestones : [],
+          });
+        }
+      })
       .catch(() => {})
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [userId, period, refreshKey]);
 
   return (
@@ -110,12 +142,12 @@ export function ProgressIntelligencePanel({ refreshKey }: { refreshKey: number }
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <SurfaceCard className="p-5 lg:col-span-2">
+            <SurfaceCard className="p-5 lg:col-span-2 min-w-0">
               <h3 className="text-sm font-semibold mb-1">Actual vs Estimated Minutes</h3>
               <p className="text-xs text-[#6E7A70] mb-4">
                 Neon lime = actual logged duration, orange = estimated duration
               </p>
-              <div className="h-60 w-full">
+              <div className="h-60 w-full min-w-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={data.series} margin={{ top: 6, right: 8, left: -16, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="rgba(130,145,134,0.16)" vertical={false} />
@@ -204,7 +236,11 @@ export function ProgressIntelligencePanel({ refreshKey }: { refreshKey: number }
             </div>
           )}
         </div>
-      ) : null}
+      ) : (
+        <SurfaceCard className="p-6 text-center text-xs text-[#6E7A70]">
+          Progress intelligence will appear here once your records load.
+        </SurfaceCard>
+      )}
     </div>
   );
 }

@@ -124,8 +124,24 @@ if (typeof window !== 'undefined') {
   });
 }
 
+function isUnreachablePreviewOrigin(): boolean {
+  if (!API_BASE_URL || typeof window === 'undefined') return false;
+  try {
+    const targetHost = new URL(API_BASE_URL).hostname;
+    const currentHost = window.location.hostname;
+    // AI Studio's `ais-pre-*` proxy requires an interactive Google preview cookie and cannot serve
+    // unauthenticated cross-origin fetches from external hosts (Vercel) or native Capacitor WebViews.
+    if (targetHost.startsWith('ais-pre-') && targetHost !== currentHost) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export function isUsingLocalFallback(): boolean {
-  return Date.now() < backendDownUntil;
+  return Date.now() < backendDownUntil || isUnreachablePreviewOrigin();
 }
 
 export function resetBackendCircuitBreaker(): void {
@@ -168,8 +184,9 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
     throw new Error('Please sign in to continue.');
   }
 
-  // If the remote backend recently returned 404/non-JSON/network error, serve directly from local DB
-  if (localEligible && Date.now() < backendDownUntil) {
+  // Skip doomed cross-origin preflights when external Vercel/APK builds point at an auth-gated ais-pre proxy,
+  // or while the recent failure circuit breaker is active.
+  if (localEligible && (Date.now() < backendDownUntil || isUnreachablePreviewOrigin())) {
     return runLocalFallback();
   }
 
@@ -186,7 +203,8 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
       headers.set('Content-Type', 'application/json');
     }
     const controller = new AbortController();
-    const timeoutId = localEligible ? setTimeout(() => controller.abort(), 5000) : null;
+    const timeoutMs = isNativeApp() ? 3500 : 5000;
+    const timeoutId = localEligible ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
       return await fetch(resolveApiUrl(input), {
         ...init,
@@ -213,7 +231,7 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
       const isNonJsonResponse = !isContentRoute && !isJson;
 
       if (isMissingApi || isServerDown || isNonJsonResponse) {
-        backendDownUntil = Date.now() + 30_000;
+        backendDownUntil = Date.now() + 120_000;
         return runLocalFallback();
       }
 
@@ -226,7 +244,7 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
     return res;
   } catch {
     if (localEligible) {
-      backendDownUntil = Date.now() + 30_000;
+      backendDownUntil = Date.now() + 120_000;
       return runLocalFallback();
     }
     throw new Error('Unable to reach server. Please try again.');

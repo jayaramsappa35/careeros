@@ -63,7 +63,30 @@ export function AnalyticsPage({ refreshKey, embedded = false }: { refreshKey: nu
     )
       .then((res) => {
         if (!active) return;
-        setData(res.data);
+        const raw = res.data;
+        if (raw) {
+          setData({
+            period: raw.period || period,
+            cutoffDate: raw.cutoffDate || '',
+            summary: {
+              totalHours: raw.summary?.totalHours ?? 0,
+              activityHours: raw.summary?.activityHours ?? 0,
+              learningHours: raw.summary?.learningHours ?? 0,
+              commHours: raw.summary?.commHours ?? 0,
+              activitiesLogged: raw.summary?.activitiesLogged ?? 0,
+              studySessionsLogged: raw.summary?.studySessionsLogged ?? 0,
+              commSessionsLogged: raw.summary?.commSessionsLogged ?? 0,
+              achievementsEarned: raw.summary?.achievementsEarned ?? 0,
+              applicationsSubmitted: raw.summary?.applicationsSubmitted ?? 0,
+              avgCommConfidence: raw.summary?.avgCommConfidence ?? 0,
+              activeProjects: raw.summary?.activeProjects ?? 0,
+              completedProjects: raw.summary?.completedProjects ?? 0,
+            },
+            series: Array.isArray(raw.series) ? raw.series : [],
+            categories: Array.isArray(raw.categories) ? raw.categories : [],
+            skillStages: Array.isArray(raw.skillStages) ? raw.skillStages : [],
+          });
+        }
         setFromCache(res.fromCache);
         setCachedAt(res.cachedAt);
         setError('');
@@ -149,7 +172,7 @@ export function AnalyticsPage({ refreshKey, embedded = false }: { refreshKey: nu
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <SurfaceCard className="p-5 lg:col-span-2">
+            <SurfaceCard className="p-5 lg:col-span-2 min-w-0">
               <h2 className="text-base font-semibold mb-1">Hours Trend</h2>
               <p className="text-xs text-[#6E7A70] mb-4">Activities (lime), learning (orange), communication (graphite)</p>
               {data.series.length === 0 ? (
@@ -159,7 +182,7 @@ export function AnalyticsPage({ refreshKey, embedded = false }: { refreshKey: nu
                   description="Switch to a longer window or log activities and study sessions to generate charts."
                 />
               ) : (
-                <div className="h-72 w-full">
+                <div className="h-72 w-full min-w-0">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={data.series} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="rgba(130,145,134,0.16)" vertical={false} />
@@ -218,7 +241,13 @@ export function AnalyticsPage({ refreshKey, embedded = false }: { refreshKey: nu
             </div>
           </div>
         </div>
-      ) : null}
+      ) : (
+        <EmptyState
+          icon={BarChart3}
+          title="Analytics unavailable"
+          description="No analytics data could be loaded yet. Log activities or study sessions and refresh."
+        />
+      )}
 
       <ProgressIntelligencePanel refreshKey={refreshKey} />
     </div>

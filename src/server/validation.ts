@@ -512,3 +512,23 @@ export const syncBatchMutationSchema = z.object({
     )
     .max(50),
 });
+
+export const githubSyncConfigSchema = z.object({
+  repository: z
+    .string()
+    .trim()
+    .max(300)
+    .default(''),
+  branch: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .regex(/^[A-Za-z0-9._/-]+$/, 'Branch contains invalid characters.')
+    .default('main'),
+  autoSyncEnabled: z.boolean().default(true),
+  pollIntervalMinutes: z.coerce.number().int().min(1).max(60).default(5),
+  accessToken: z.string().trim().max(300).optional(),
+  clearAccessToken: z.boolean().optional(),
+});
+

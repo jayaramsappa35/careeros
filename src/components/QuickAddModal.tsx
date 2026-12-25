@@ -353,7 +353,7 @@ export function QuickAddModal({
 
   return (
     <Modal open={open} onClose={resetAndClose} title="Quick Log" subtitle="Capture real progress immediately. All tabs queue offline automatically when disconnected.">
-      <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EEF2ED] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] mb-5 overflow-x-auto">
+      <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EEF2ED] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] mb-5 overflow-x-auto no-scrollbar">
         {([
           ['activity', 'Activity'],
           ['learning', 'Study'],
@@ -364,7 +364,7 @@ export function QuickAddModal({
             key={key}
             type="button"
             onClick={() => { setTab(key); setError(''); }}
-            className={`flex-1 min-h-[40px] py-2 px-3 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`flex-1 min-h-[44px] py-2 px-3 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
               tab === key
                 ? 'bg-[#B9FF62] text-[#0B0D0C]'
                 : 'text-[#556157] dark:text-[#9AA39C] hover:text-[#101411] dark:hover:text-white'
@@ -435,7 +435,7 @@ export function QuickAddModal({
           <Field label="Learning Notes">
             <textarea className={textareaClass} value={actNotes} onChange={(e) => setActNotes(e.target.value)} placeholder="Key concepts or insights gained..." />
           </Field>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2.5 pt-2">
             <SecondaryButton type="button" onClick={resetAndClose}>Cancel</SecondaryButton>
             <PrimaryButton type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save Activity'}</PrimaryButton>
           </div>
@@ -462,7 +462,7 @@ export function QuickAddModal({
             <input type="checkbox" checked={syncToTimeline} onChange={(e) => setSyncToTimeline(e.target.checked)} className="accent-[#B9FF62]" />
             <span>Also sync block to current hour on 24h Time Tracker</span>
           </label>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2.5 pt-2">
             <SecondaryButton type="button" onClick={resetAndClose}>Cancel</SecondaryButton>
             <PrimaryButton type="submit" disabled={saving}>{saving ? 'Saving...' : 'Log Session'}</PrimaryButton>
           </div>
@@ -505,7 +505,7 @@ export function QuickAddModal({
             <input type="checkbox" checked={syncToTimeline} onChange={(e) => setSyncToTimeline(e.target.checked)} className="accent-[#B9FF62]" />
             <span>Also sync block to current hour on 24h Time Tracker (Communication)</span>
           </label>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2.5 pt-2">
             <SecondaryButton type="button" onClick={resetAndClose}>Cancel</SecondaryButton>
             <PrimaryButton type="submit" disabled={saving}>{saving ? 'Saving...' : 'Log Speaking'}</PrimaryButton>
           </div>
@@ -535,7 +535,7 @@ export function QuickAddModal({
           <Field label="Evidence URL (optional)">
             <input type="url" className={inputClass} value={achUrl} onChange={(e) => setAchUrl(e.target.value)} placeholder="https://..." />
           </Field>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2.5 pt-2">
             <SecondaryButton type="button" onClick={resetAndClose}>Cancel</SecondaryButton>
             <PrimaryButton type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save Achievement'}</PrimaryButton>
           </div>

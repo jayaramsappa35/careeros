@@ -274,7 +274,8 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
       if (
         !submitResult.appliedGoalUpdate &&
         linkedGoalId &&
-        pgState?.goals.some((g) => g.id === linkedGoalId)
+        Array.isArray(pgState?.goals) &&
+        pgState.goals.some((g) => g.id === linkedGoalId)
       ) {
         const logBody = {
           goalId: linkedGoalId,
@@ -410,13 +411,13 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
 
         {/* Fixed 5-Category Quick Picker */}
         <Field label="Activity category (auto-syncs to 24h timeline)">
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
             {ACTIVITY_CATEGORIES.map((c) => (
               <button
                 key={c}
                 type="button"
                 onClick={() => setCategory(c)}
-                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold transition cursor-pointer ${
                   category === c
                     ? 'bg-[#B9FF62] text-[#0B0D0C]'
                     : 'bg-[#EEF2ED] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] text-[#4D584F] dark:text-[#9AA39C]'
@@ -480,8 +481,8 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
             >
               <option value="">Select goal (optional)</option>
               {[
-                ...(pgState?.goals || []),
-                ...goals.filter((g) => !(pgState?.goals || []).some((pg) => pg.id === g.id)),
+                ...(Array.isArray(pgState?.goals) ? pgState.goals : []),
+                ...goals.filter((g) => !(Array.isArray(pgState?.goals) ? pgState.goals : []).some((pg) => pg.id === g.id)),
               ].map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.title}
@@ -505,7 +506,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
         </div>
 
         {/* Linked Personal Goal Concept */}
-        {pgState && linkedGoalId && pgState.goals.some((g) => g.id === linkedGoalId) && (
+        {pgState && linkedGoalId && Array.isArray(pgState.goals) && pgState.goals.some((g) => g.id === linkedGoalId) && (
           <Field label="Concept worked on (auto-adds minutes to this concept)">
             <select
               className={`${inputClass} text-sm`}
@@ -513,7 +514,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
               onChange={(e) => setLinkedConceptId(e.target.value)}
             >
               <option value="">General goal progress</option>
-              {pgState.concepts
+              {(Array.isArray(pgState.concepts) ? pgState.concepts : [])
                 .filter((c) => c.goalId === linkedGoalId)
                 .map((c) => (
                   <option key={c.id} value={c.id}>
@@ -720,15 +721,15 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
 
         {/* Footer Controls: Snooze 15 / 30 / 60, Unavailable/Interrupted, Hold, Pause, Submit */}
         <div className="space-y-3 pt-3 border-t border-[#EAEEE9] dark:border-[#202621]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs text-[#6E7A70] mr-1">Can’t respond now?</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-[#6E7A70] w-full sm:w-auto sm:mr-1">Can’t respond now?</span>
             {([15, 30, 60] as const).map((m) => (
               <button
                 key={m}
                 type="button"
                 disabled={saving}
                 onClick={() => handleSnooze(m)}
-                className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-[#D4DBD3] dark:border-[#2C332D] text-xs font-medium text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EAEEE9] dark:hover:bg-[#1E241F] cursor-pointer"
+                className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[38px] px-3 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] text-xs font-medium text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EAEEE9] dark:hover:bg-[#1E241F] cursor-pointer"
               >
                 <Clock className="w-3.5 h-3.5" />
                 <span>Snooze {m}m</span>
@@ -741,10 +742,10 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
                 setHoldMode('unavailable');
                 setShowHoldBox(true);
               }}
-              className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-[#FF7A3D]/50 bg-[#FF7A3D]/10 text-xs font-semibold text-[#A83C09] dark:text-[#FF9D70] hover:bg-[#FF7A3D]/20 cursor-pointer"
+              className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[38px] px-3 rounded-xl border border-[#FF7A3D]/50 bg-[#FF7A3D]/10 text-xs font-semibold text-[#A83C09] dark:text-[#FF9D70] hover:bg-[#FF7A3D]/20 cursor-pointer"
             >
               <AlertCircle className="w-3.5 h-3.5" />
-              <span>Unavailable / Interrupted</span>
+              <span>Unavailable</span>
             </button>
             <button
               type="button"
@@ -753,7 +754,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
                 setHoldMode('hold');
                 setShowHoldBox((v) => !v);
               }}
-              className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-[#FF7A3D]/40 text-xs font-medium text-[#C24A10] dark:text-[#FF7A3D] hover:bg-[#FF7A3D]/10 cursor-pointer"
+              className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[38px] px-3 rounded-xl border border-[#FF7A3D]/40 text-xs font-medium text-[#C24A10] dark:text-[#FF7A3D] hover:bg-[#FF7A3D]/10 cursor-pointer"
             >
               <PauseCircle className="w-3.5 h-3.5" />
               <span>Keep on Hold</span>
@@ -761,14 +762,14 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
             <button
               type="button"
               onClick={preferences.paused ? resumeReminders : pauseReminders}
-              className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-[#D4DBD3] dark:border-[#2C332D] text-xs text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EAEEE9] dark:hover:bg-[#1E241F] cursor-pointer"
+              className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[38px] px-3 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] text-xs text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EAEEE9] dark:hover:bg-[#1E241F] cursor-pointer"
             >
               {preferences.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
               <span>{preferences.paused ? 'Resume' : 'Pause'}</span>
             </button>
           </div>
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:items-center sm:justify-end gap-2.5 pt-1">
             <SecondaryButton type="button" onClick={closeCheckIn}>
               Close
             </SecondaryButton>

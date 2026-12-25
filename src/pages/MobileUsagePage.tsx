@@ -32,6 +32,7 @@ import { formatMinutes, getIstNowParts, shiftIsoDate } from '../lib/timeTrackerU
 import { ACTIVITY_CATEGORIES } from '../types/timeTracker.ts';
 import {
   ConfirmModal,
+  ErrorBanner,
   Field,
   Modal,
   PageHeader,
@@ -97,6 +98,7 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
   const [date, setDate] = useState(() => getIstNowParts().date);
   const [data, setData] = useState<MobileUsageSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [syncingNative, setSyncingNative] = useState(false);
 
   // Manual entry modal
@@ -119,13 +121,47 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
     setLoading(true);
     try {
       const res = await authFetch(`/api/v1/mobile-usage/summary?period=${period}&date=${date}`);
-      if (res.ok) {
-        setData((await res.json()) as MobileUsageSummary);
+      if (!res.ok) {
+        setError(`Could not load mobile usage summary (HTTP ${res.status}).`);
+        return;
       }
+      const raw = (await res.json()) as Partial<MobileUsageSummary> | null;
+      const defaultSettings: MobileUsageSummary['settings'] = {
+        trackingEnabled: false,
+        permissionStatus: onAndroid ? 'not-granted' : 'unavailable-web',
+        autoSyncEnabled: false,
+        dailyScreenLimitMinutes: 180,
+        appCategoryRules: {},
+        lastSyncedAt: null,
+      };
+      const defaultTotals: MobileUsageSummary['totals'] = {
+        totalMinutes: 0,
+        learningMinutes: 0,
+        nonLearningMinutes: 0,
+        automaticMinutes: 0,
+        manualMinutes: 0,
+        learningPct: 0,
+      };
+      setData({
+        period: raw?.period || period,
+        anchorDate: raw?.anchorDate || date,
+        rangeStart: raw?.rangeStart || date,
+        rangeEnd: raw?.rangeEnd || date,
+        settings: { ...defaultSettings, ...(raw?.settings || {}) },
+        totals: { ...defaultTotals, ...(raw?.totals || {}) },
+        byApp: Array.isArray(raw?.byApp) ? raw.byApp : [],
+        byCategory: Array.isArray(raw?.byCategory) ? raw.byCategory : [],
+        hourlySeries: Array.isArray(raw?.hourlySeries) ? raw.hourlySeries : [],
+        dailySeries: Array.isArray(raw?.dailySeries) ? raw.dailySeries : [],
+        records: Array.isArray(raw?.records) ? raw.records : [],
+      });
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load mobile usage summary.');
     } finally {
       setLoading(false);
     }
-  }, [period, date]);
+  }, [period, date, onAndroid]);
 
   useEffect(() => {
     load();
@@ -316,6 +352,8 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
         </div>
       )}
 
+      {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+
       {/* Explicit Permission & Privacy Control */}
       <SurfaceCard className="p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -326,16 +364,16 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
             </h2>
             <p className="text-sm text-[#5A665C] dark:text-[#98A39A]">
               {onAndroid
-                ? `Android UsageStats status: ${data?.settings.permissionStatus || 'checking…'}`
+                ? `Android UsageStats status: ${data?.settings?.permissionStatus || 'checking…'}`
                 : 'Running on Web — browsers cannot monitor other mobile apps automatically. Use manual entry or import a real export.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <SecondaryButton
-              onClick={() => toggleTracking(!data?.settings.trackingEnabled)}
+              onClick={() => toggleTracking(!(data?.settings?.trackingEnabled))}
               className="text-sm"
             >
-              {data?.settings.trackingEnabled ? 'Disable Tracking' : 'Enable Opt-In Tracking'}
+              {data?.settings?.trackingEnabled ? 'Disable Tracking' : 'Enable Opt-In Tracking'}
             </SecondaryButton>
             {onAndroid && (
               <>
@@ -368,7 +406,7 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
               key={p}
               type="button"
               onClick={() => setPeriod(p)}
-              className={`px-4 py-1.5 rounded-lg text-sm font-semibold capitalize cursor-pointer transition ${
+              className={`min-h-[44px] px-4 py-1.5 rounded-lg text-sm font-semibold capitalize cursor-pointer transition ${
                 period === p
                   ? 'bg-[#B9FF62] text-[#0B0D0C]'
                   : 'text-[#5A665C] dark:text-[#98A39A]'
@@ -378,7 +416,7 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 w-full sm:w-auto">
           <SecondaryButton onClick={() => setDate((d) => shiftIsoDate(d, period === 'daily' ? -1 : -7))}>
             Prev
           </SecondaryButton>
@@ -386,7 +424,7 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
-            className={`${inputClass} w-44`}
+            className={`${inputClass} flex-1 sm:w-44`}
           />
           <SecondaryButton onClick={() => setDate((d) => shiftIsoDate(d, period === 'daily' ? 1 : 7))}>
             Next
@@ -395,67 +433,67 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <SurfaceCard className="p-5">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <SurfaceCard className="p-4 sm:p-5">
           <div className="text-xs text-[#647066] dark:text-[#8E9890] flex items-center justify-between">
             <span>Total Screen Time</span>
             <Smartphone className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
           </div>
           <div className="mt-2 font-mono text-2xl font-semibold tabular-nums">
-            {formatMinutes(data?.totals.totalMinutes || 0)}
+            {formatMinutes(data?.totals?.totalMinutes || 0)}
           </div>
           <div className="mt-1 text-xs text-[#647066] dark:text-[#8E9890]">
             {data ? `${data.rangeStart} – ${data.rangeEnd}` : ''}
           </div>
         </SurfaceCard>
 
-        <SurfaceCard className="p-5">
+        <SurfaceCard className="p-4 sm:p-5">
           <div className="text-xs text-[#647066] dark:text-[#8E9890]">Learning Usage</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-[#3B6B00] dark:text-[#B9FF62] tabular-nums">
-            {formatMinutes(data?.totals.learningMinutes || 0)}
+            {formatMinutes(data?.totals?.learningMinutes || 0)}
           </div>
           <div className="mt-1 text-xs text-[#647066] dark:text-[#8E9890]">
-            {data?.totals.learningPct || 0}% of total
+            {data?.totals?.learningPct || 0}% of total
           </div>
         </SurfaceCard>
 
-        <SurfaceCard className="p-5">
+        <SurfaceCard className="p-4 sm:p-5">
           <div className="text-xs text-[#647066] dark:text-[#8E9890]">Non-Learning</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-[#C24A10] dark:text-[#FF7A3D] tabular-nums">
-            {formatMinutes(data?.totals.nonLearningMinutes || 0)}
+            {formatMinutes(data?.totals?.nonLearningMinutes || 0)}
           </div>
           <div className="mt-1 text-xs text-[#647066] dark:text-[#8E9890]">
             Social, entertainment & others
           </div>
         </SurfaceCard>
 
-        <SurfaceCard className="p-5">
+        <SurfaceCard className="p-4 sm:p-5">
           <div className="text-xs text-[#647066] dark:text-[#8E9890] flex items-center justify-between">
             <span>Measured vs Manual</span>
             <Clock className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
           </div>
           <div className="mt-2 text-sm font-mono tabular-nums space-y-1">
-            <div>Auto: {formatMinutes(data?.totals.automaticMinutes || 0)}</div>
+            <div>Auto: {formatMinutes(data?.totals?.automaticMinutes || 0)}</div>
             <div className="text-[#647066] dark:text-[#8E9890]">
-              Manual: {formatMinutes(data?.totals.manualMinutes || 0)}
+              Manual: {formatMinutes(data?.totals?.manualMinutes || 0)}
             </div>
           </div>
         </SurfaceCard>
       </div>
 
       {/* Chart */}
-      <SurfaceCard className="p-5">
+      <SurfaceCard className="p-5 min-w-0">
         <h3 className="text-base font-semibold mb-4">
           {period === 'daily' ? 'Hour-by-Hour Phone Usage' : 'Weekly Daily Comparison'}
         </h3>
         {loading && !data ? (
           <p className="text-sm text-[#6E7A70]">Loading usage chart…</p>
-        ) : (data?.totals.totalMinutes || 0) === 0 ? (
+        ) : (data?.totals?.totalMinutes || 0) === 0 ? (
           <p className="text-sm text-[#6E7A70] py-8 text-center">
             No mobile usage records saved for this period yet. Log an app manually or sync from Android.
           </p>
         ) : (
-          <div className="h-64 w-full">
+          <div className="h-64 w-full min-w-0">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={chartData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#262E27" opacity={0.25} />
@@ -486,9 +524,8 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
           ) : (
             <div className="space-y-3">
               {(data?.byApp || []).map((a) => {
-                const pct = data?.totals.totalMinutes
-                  ? Math.round((a.minutes / data.totals.totalMinutes) * 100)
-                  : 0;
+                const totalMins = data?.totals?.totalMinutes || 0;
+                const pct = totalMins ? Math.round((a.minutes / totalMins) * 100) : 0;
                 return (
                   <div key={`${a.appName}-${a.packageName}`} className="space-y-1">
                     <div className="flex items-center justify-between text-sm gap-2">
@@ -547,7 +584,7 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
                       type="button"
                       onClick={() => setDeleteTarget({ id: r.id, appName: r.appName })}
                       aria-label={`Delete ${r.appName}`}
-                      className="p-1.5 text-[#7A857C] hover:text-red-500 cursor-pointer"
+                      className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#7A857C] hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>

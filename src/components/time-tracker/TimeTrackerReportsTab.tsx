@@ -39,7 +39,20 @@ export function TimeTrackerReportsTab({
         return (await r.json()) as TimeTrackerReportResponse;
       })
       .then((data) => {
-        if (active) setReport(data);
+        if (!active) return;
+        setReport(
+          data
+            ? {
+                ...data,
+                categoryTotals: Array.isArray(data.categoryTotals) ? data.categoryTotals : [],
+                dailySeries: Array.isArray(data.dailySeries) ? data.dailySeries : [],
+                goalProgress: Array.isArray(data.goalProgress) ? data.goalProgress : [],
+                missedHourLabels: Array.isArray(data.missedHourLabels) ? data.missedHourLabels : [],
+                learningNotes: Array.isArray(data.learningNotes) ? data.learningNotes : [],
+                unfinishedConcepts: Array.isArray(data.unfinishedConcepts) ? data.unfinishedConcepts : [],
+              }
+            : null,
+        );
       })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : 'Report unavailable offline.');
@@ -90,25 +103,29 @@ export function TimeTrackerReportsTab({
         <SkeletonRows />
       ) : error ? (
         <SurfaceCard className="p-6 text-sm text-[#C2410C] dark:text-[#FF9D70]">{error}</SurfaceCard>
-      ) : !report ? null : (
+      ) : !report ? (
+        <SurfaceCard className="p-6 text-sm text-[#58635A] dark:text-[#9AA39C]">
+          No time tracker report data available for this period yet.
+        </SurfaceCard>
+      ) : (
         <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <SurfaceCard className="p-5">
               <div className="text-xs font-medium text-[#58635A] dark:text-[#9AA39C]">Total Recorded</div>
               <div className="text-2xl font-bold font-display tabular-nums mt-1">
-                {formatMinutes(report.totalRecordedMinutes)}
+                {formatMinutes(report.totalRecordedMinutes || 0)}
               </div>
               <div className="text-xs text-[#58635A] dark:text-[#9AA39C] mt-0.5 tabular-nums">
-                {report.activitiesCount} activity record(s)
+                {report.activitiesCount || 0} activity record(s)
               </div>
             </SurfaceCard>
             <SurfaceCard className="p-5">
               <div className="text-xs font-medium text-[#58635A] dark:text-[#9AA39C]">Learning (4 Categories)</div>
               <div className="text-2xl font-bold font-display tabular-nums mt-1 text-[#4B8200] dark:text-[#B9FF62]">
-                {formatMinutes(report.totalLearningMinutes)}
+                {formatMinutes(report.totalLearningMinutes || 0)}
               </div>
               <div className="text-xs text-[#58635A] dark:text-[#9AA39C] mt-0.5 tabular-nums">
-                Others: {formatMinutes(report.totalOthersMinutes)}
+                Others: {formatMinutes(report.totalOthersMinutes || 0)}
               </div>
             </SurfaceCard>
             <SurfaceCard className="p-5">
@@ -116,12 +133,12 @@ export function TimeTrackerReportsTab({
                 {period === 'daily' ? 'Pending / Missed Hours' : 'Learning Consistency'}
               </div>
               <div className="text-2xl font-bold font-display tabular-nums mt-1">
-                {period === 'daily' ? report.missedHoursCount : `${report.consistencyPct}%`}
+                {period === 'daily' ? (report.missedHoursCount ?? 0) : `${report.consistencyPct ?? 0}%`}
               </div>
               <div className="text-xs text-[#58635A] dark:text-[#9AA39C] mt-0.5 tabular-nums">
                 {period === 'daily'
                   ? 'Never auto-filled'
-                  : `${report.activeDaysCount} active day(s)`}
+                  : `${report.activeDaysCount ?? 0} active day(s)`}
               </div>
             </SurfaceCard>
             <SurfaceCard className="p-5">
@@ -133,9 +150,9 @@ export function TimeTrackerReportsTab({
           </div>
 
           {/* 5 Category Totals Chart */}
-          <SurfaceCard className="p-5 space-y-3">
+          <SurfaceCard className="p-5 space-y-3 min-w-0">
             <div className="text-base font-semibold">Time Spent by Category</div>
-            <div className="h-60">
+            <div className="h-60 w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={report.categoryTotals} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
@@ -144,7 +161,7 @@ export function TimeTrackerReportsTab({
                   <Tooltip formatter={(val) => [`${val} min`, 'Recorded']} />
                   <Bar dataKey="minutes" radius={[6, 6, 0, 0]}>
                     {report.categoryTotals.map((ct) => (
-                      <Cell key={ct.category} fill={CATEGORY_META[ct.category].color} />
+                      <Cell key={ct.category} fill={(CATEGORY_META[ct.category] || CATEGORY_META.Others).color} />
                     ))}
                   </Bar>
                 </BarChart>
@@ -170,11 +187,11 @@ export function TimeTrackerReportsTab({
 
           {/* Daily Comparison / Monthly Trend Chart */}
           {period !== 'daily' && (
-            <SurfaceCard className="p-5 space-y-3">
+            <SurfaceCard className="p-5 space-y-3 min-w-0">
               <div className="text-base font-semibold">
                 {period === 'weekly' ? 'Daily Comparison (Minutes)' : 'Monthly Category Trend (Minutes)'}
               </div>
-              <div className="h-64">
+              <div className="h-64 w-full min-w-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={report.dailySeries} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />

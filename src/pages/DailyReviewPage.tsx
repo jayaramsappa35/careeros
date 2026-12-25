@@ -54,7 +54,10 @@ export function DailyReviewPage({ onDataChanged, embedded = false }: { onDataCha
 
   const loadDay = useCallback(
     async (dateStr: string) => {
-      if (!userId) return;
+      if (!userId) {
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       try {
         const [{ data: dayRes }, { data: histRes }] = await Promise.all([
@@ -462,13 +465,13 @@ export function DailyReviewPage({ onDataChanged, embedded = false }: { onDataCha
             <SurfaceCard className="p-5 space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <ShieldAlert className="w-4 h-4 text-[#D15115] dark:text-[#FF7A3D]" />
-                <span>Unfinished Tasks ({snapshot.unfinishedTasks.length})</span>
+                <span>Unfinished Tasks ({(snapshot.unfinishedTasks || []).length})</span>
               </div>
-              {snapshot.unfinishedTasks.length === 0 ? (
+              {(snapshot.unfinishedTasks || []).length === 0 ? (
                 <div className="text-xs text-[#6E7A70]">No overdue or incomplete items right now.</div>
               ) : (
                 <ul className="space-y-2 text-xs">
-                  {snapshot.unfinishedTasks.slice(0, 8).map((t) => (
+                  {(snapshot.unfinishedTasks || []).slice(0, 8).map((t) => (
                     <li
                       key={`${t.kind}-${t.id}`}
                       className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] px-3 py-2"
@@ -487,13 +490,13 @@ export function DailyReviewPage({ onDataChanged, embedded = false }: { onDataCha
           {snapshot && (
             <SurfaceCard className="p-5 space-y-3">
               <div className="text-sm font-semibold">
-                Missing Evidence ({snapshot.missingEvidence.length})
+                Missing Evidence ({(snapshot.missingEvidence || []).length})
               </div>
-              {snapshot.missingEvidence.length === 0 ? (
+              {(snapshot.missingEvidence || []).length === 0 ? (
                 <div className="text-xs text-[#6E7A70]">All tracked achievements have supporting proof attached.</div>
               ) : (
                 <ul className="space-y-2 text-xs">
-                  {snapshot.missingEvidence.slice(0, 8).map((m) => (
+                  {(snapshot.missingEvidence || []).slice(0, 8).map((m) => (
                     <li
                       key={`${m.kind}-${m.id}`}
                       className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] px-3 py-2"

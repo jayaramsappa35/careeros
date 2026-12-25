@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowRight, BookOpen, CalendarClock, Check, CheckCircle2
 import { useAuth } from '../../context/AuthContext.tsx';
 import { authFetch } from '../../lib/firebase.ts';
 import { useReminders } from '../../context/ReminderContext.tsx';
+import { handleLocalPersonalGoalsRequest } from '../../lib/localPersonalGoalsApi.ts';
 import { enqueuePgMutation, mirrorPersonalGoalsSnapshot } from '../../lib/personalGoalsOfflineSync.ts';
 import {
   computeGoalInsights,
@@ -42,20 +43,55 @@ export function PersonalGoalsHomeStrip({
 
   useEffect(() => {
     let active = true;
+    const loadFallback = async () => {
+      try {
+        const localRes = await handleLocalPersonalGoalsRequest(
+          userId || 'local-device-user',
+          'GET',
+          '/api/v1/personal-goals/state',
+          {},
+        );
+        if (localRes && localRes.ok) {
+          const localData = (await localRes.json()) as PersonalGoalsState;
+          if (active && Array.isArray(localData.goals)) setPgState(localData);
+        }
+      } catch {
+        // ignore fallback failure
+      }
+    };
+
     authFetch(`/api/v1/personal-goals/state?date=${encodeURIComponent(today)}`)
       .then(async (r) => {
         if (!r.ok) return null;
         const source = r.headers.get('x-careeros-source');
-        const data = (await r.json()) as PersonalGoalsState;
+        const data = (await r.json()) as Partial<PersonalGoalsState>;
+        if (!data || !Array.isArray(data.goals)) return null;
+        const normalized: PersonalGoalsState = {
+          goals: data.goals,
+          archivedGoals: Array.isArray(data.archivedGoals) ? data.archivedGoals : [],
+          customGoals: Array.isArray(data.customGoals) ? data.customGoals : [],
+          stages: Array.isArray(data.stages) ? data.stages : [],
+          concepts: Array.isArray(data.concepts) ? data.concepts : [],
+          verifications: Array.isArray(data.verifications) ? data.verifications : [],
+          dailyLogs: Array.isArray(data.dailyLogs) ? data.dailyLogs : [],
+          dailyPlan: data.dailyPlan ?? null,
+          source: data.source || 'postgres',
+        };
         if (source !== 'local-db') {
-          mirrorPersonalGoalsSnapshot(userId, data).catch(() => {});
+          mirrorPersonalGoalsSnapshot(userId, normalized).catch(() => {});
         }
-        return data;
+        return normalized;
       })
-      .then((d: PersonalGoalsState | null) => {
-        if (active && d) setPgState(d);
+      .then(async (d: PersonalGoalsState | null) => {
+        if (active && d) {
+          setPgState(d);
+        } else if (active) {
+          await loadFallback();
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) loadFallback();
+      });
     return () => {
       active = false;
     };
@@ -64,10 +100,10 @@ export function PersonalGoalsHomeStrip({
   const insights = useMemo(() => {
     if (!pgState) return [];
     return computeGoalInsights({
-      goals: pgState.goals,
-      stages: pgState.stages,
-      concepts: pgState.concepts,
-      dailyLogs: pgState.dailyLogs,
+      goals: Array.isArray(pgState.goals) ? pgState.goals : [],
+      stages: Array.isArray(pgState.stages) ? pgState.stages : [],
+      concepts: Array.isArray(pgState.concepts) ? pgState.concepts : [],
+      dailyLogs: Array.isArray(pgState.dailyLogs) ? pgState.dailyLogs : [],
       todayStr: today,
     });
   }, [pgState, today]);
@@ -81,7 +117,7 @@ export function PersonalGoalsHomeStrip({
       return generateSmartDailyPlan({
         insights,
         availableMinutes: 120,
-        previousLogs: pgState.dailyLogs,
+        previousLogs: Array.isArray(pgState.dailyLogs) ? pgState.dailyLogs : [],
       });
     }
     return [];
@@ -95,7 +131,30 @@ export function PersonalGoalsHomeStrip({
     [insights],
   );
 
-  if (!pgState || insights.length === 0) return null;
+  if (!pgState || insights.length === 0) {
+    return (
+      <SurfaceCard className="p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2 text-sm font-bold text-[#101411] dark:text-[#F4F6F4]">
+            <Target className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+            <span>Learning Goals &amp; Daily Plan</span>
+          </div>
+          <p className="text-xs sm:text-sm text-[#58635A] dark:text-[#9AA39C]">
+            {!pgState
+              ? 'Loading your active learning goals and focus plan…'
+              : 'No active learning goals yet. Add or unarchive a goal to generate your daily focus plan.'}
+          </p>
+        </div>
+        <Link
+          to="/goals"
+          className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-xl bg-[#B9FF62] text-[#0B0D0C] text-sm font-semibold hover:bg-[#a9f24e] transition whitespace-nowrap"
+        >
+          <span>Open Goals Hub</span>
+          <ArrowRight className="w-4 h-4" />
+        </Link>
+      </SurfaceCard>
+    );
+  }
 
   const togglePlanItem = async (id: string) => {
     const nextItems = planItems.map((it) => (it.id === id ? { ...it, done: !it.done } : it));

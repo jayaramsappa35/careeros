@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { BarChart3, CalendarCheck2, CalendarRange, HardDriveDownload, PieChart } from 'lucide-react';
 import { PageHeader } from '../components/ui/Primitives.tsx';
+import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
 import { DailyReviewPage } from './DailyReviewPage.tsx';
 import { ReportsPage } from './ReportsPage.tsx';
 import { AnalyticsPage } from './AnalyticsPage.tsx';
@@ -52,7 +53,7 @@ export function ProgressPage({
         action={
           <Link
             to="/reports?tab=backups"
-            className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-[#DCE1DB] dark:border-[#2A312C] bg-white dark:bg-[#141715] text-xs font-semibold hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-xl border border-[#DCE1DB] dark:border-[#2A312C] bg-white dark:bg-[#141715] text-xs font-semibold hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition whitespace-nowrap"
           >
             <HardDriveDownload className="w-3.5 h-3.5 text-[#4B8200] dark:text-[#B9FF62]" />
             <span>Backups &amp; Sync</span>
@@ -60,7 +61,7 @@ export function ProgressPage({
         }
       />
 
-      <div className="flex overflow-x-auto flex-nowrap sm:flex-wrap gap-2 border-b border-[#EAEEE9] dark:border-[#202621] pb-3.5 -mx-1 px-1">
+      <div className="flex overflow-x-auto no-scrollbar snap-x flex-nowrap sm:flex-wrap gap-2 border-b border-[#EAEEE9] dark:border-[#202621] pb-3.5 -mx-1 px-1">
         {TABS.map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
@@ -69,7 +70,7 @@ export function ProgressPage({
               key={item.id}
               type="button"
               onClick={() => selectTab(item.id)}
-              className={`inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+              className={`snap-start inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
                 active
                   ? 'bg-[#B9FF62] text-[#0B0D0C]'
                   : 'text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D]'
@@ -82,10 +83,12 @@ export function ProgressPage({
         })}
       </div>
 
-      {tab === 'daily' && <DailyReviewPage onDataChanged={onDataChanged} embedded />}
-      {tab === 'weekly' && <ReportsPage forcedTab="weekly" embedded />}
-      {tab === 'monthly' && <ReportsPage forcedTab="monthly" embedded />}
-      {tab === 'distribution' && <AnalyticsPage refreshKey={refreshKey} embedded />}
+      <ErrorBoundary resetKey={tab} compact fallbackTitle="Could not display this report tab">
+        {tab === 'daily' && <DailyReviewPage onDataChanged={onDataChanged} embedded />}
+        {tab === 'weekly' && <ReportsPage forcedTab="weekly" embedded />}
+        {tab === 'monthly' && <ReportsPage forcedTab="monthly" embedded />}
+        {tab === 'distribution' && <AnalyticsPage refreshKey={refreshKey} embedded />}
+      </ErrorBoundary>
     </div>
   );
 }

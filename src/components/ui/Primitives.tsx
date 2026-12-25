@@ -90,7 +90,7 @@ export function DangerButton({
   return (
     <button
       {...props}
-      className={`inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 py-2 rounded-xl border border-red-300 dark:border-red-900/60 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 font-medium text-sm transition whitespace-nowrap shrink-0 cursor-pointer ${className}`}
+      className={`inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl border border-red-300 dark:border-red-900/60 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 active:scale-[0.98] font-medium text-[15px] sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer ${className}`}
     >
       {children}
     </button>
@@ -134,7 +134,12 @@ export function ErrorBanner({ message, onDismiss }: { message: string; onDismiss
         <span>{message}</span>
       </div>
       {onDismiss && (
-        <button onClick={onDismiss} aria-label="Dismiss error" className="opacity-70 hover:opacity-100 cursor-pointer">
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss error"
+          className="min-w-[44px] min-h-[44px] -my-2 -mr-2 rounded-lg flex items-center justify-center opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+        >
           <X className="w-4 h-4" />
         </button>
       )}
@@ -227,17 +232,18 @@ export function Modal({
       <div
         role="dialog"
         aria-modal="true"
-        className={`relative w-full ${wide ? 'sm:max-w-2xl' : 'sm:max-w-lg'} max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#28302A] shadow-2xl`}
+        className={`relative w-full ${wide ? 'sm:max-w-2xl' : 'sm:max-w-lg'} max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#28302A] shadow-2xl`}
       >
         <div className="w-10 h-1 bg-[#CBD4CA] dark:bg-[#323B34] rounded-full mx-auto mt-3 sm:hidden" />
-        <div className="sticky top-0 z-10 flex items-start justify-between gap-4 px-5 sm:px-6 py-4 sm:py-5 bg-white dark:bg-[#141715] border-b border-[#EAEEE9] dark:border-[#222823]">
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-3 px-4 sm:px-6 py-3.5 sm:py-5 bg-white dark:bg-[#141715] border-b border-[#EAEEE9] dark:border-[#222823]">
           <div className="min-w-0">
-            <h2 className="text-xl font-bold leading-snug text-[#101411] dark:text-[#F4F6F4]">{title}</h2>
+            <h2 className="text-lg sm:text-xl font-bold leading-snug text-[#101411] dark:text-[#F4F6F4]">{title}</h2>
             {subtitle && (
-              <p className="mt-1 text-sm leading-relaxed text-[#5E6A60] dark:text-[#9AA39C]">{subtitle}</p>
+              <p className="mt-0.5 text-xs sm:text-sm leading-relaxed text-[#5E6A60] dark:text-[#9AA39C]">{subtitle}</p>
             )}
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close dialog"
             className="min-w-[44px] min-h-[44px] shrink-0 rounded-xl flex items-center justify-center text-[#5E6A60] dark:text-[#9AA39C] hover:bg-[#EAEEE9] dark:hover:bg-[#1E241F] cursor-pointer"
@@ -245,7 +251,7 @@ export function Modal({
             <X className="w-5 h-5" />
           </button>
         </div>
-        <div className="p-5 sm:p-6 pb-10 sm:pb-6">{children}</div>
+        <div className="p-4 sm:p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pb-6">{children}</div>
       </div>
     </div>
   );

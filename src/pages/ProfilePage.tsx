@@ -22,6 +22,7 @@ import { fetchWithOfflineCache } from '../lib/syncEngine.ts';
 import { exportBackupOffline, exportBackupOnline } from '../lib/backupAndReports.ts';
 import { FileAttachments } from '../components/FileAttachments.tsx';
 import { ReminderSettingsCard } from '../components/ReminderSettingsCard.tsx';
+import { GitHubSyncSettingsCard } from '../components/GitHubSyncSettingsCard.tsx';
 import type { EducationItem, Profile } from '../types/career.ts';
 import {
   ErrorBanner,
@@ -71,8 +72,9 @@ export function ProfilePage() {
   const [grade, setGrade] = useState('');
 
   useEffect(() => {
-    if (routeLocation.hash === '#notifications') {
-      const el = document.getElementById('notifications');
+    if (routeLocation.hash === '#notifications' || routeLocation.hash === '#github-sync') {
+      const targetId = routeLocation.hash.slice(1);
+      const el = document.getElementById(targetId);
       if (el) {
         setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
       }
@@ -253,6 +255,11 @@ export function ProfilePage() {
           </p>
         </div>
         <ReminderSettingsCard />
+      </section>
+
+      {/* GitHub Auto-Sync, Webhook Receiver & Build Status */}
+      <section id="github-sync" className="scroll-mt-20 space-y-3">
+        <GitHubSyncSettingsCard />
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

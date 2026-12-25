@@ -46,7 +46,7 @@ function getServerEncryptionKey(): Buffer {
   return FALLBACK_SECRET;
 }
 
-function encryptSecret(plaintext: string): string {
+export function encryptSecret(plaintext: string): string {
   const key = getServerEncryptionKey();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
@@ -55,7 +55,7 @@ function encryptSecret(plaintext: string): string {
   return `${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
 }
 
-function decryptSecret(payload: string): string | null {
+export function decryptSecret(payload: string): string | null {
   try {
     const parts = payload.split(':');
     if (parts.length !== 3) return null;

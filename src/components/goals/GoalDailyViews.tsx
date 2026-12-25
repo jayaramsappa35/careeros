@@ -973,9 +973,9 @@ export function GoalReviewsTab({
         </div>
       </div>
 
-      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6">
+      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 min-w-0">
         <div className="text-lg font-bold mb-4">Time Invested Across Your Goals</div>
-        <div className="h-64">
+        <div className="h-64 w-full min-w-0">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={chartData} margin={{ top: 6, right: 12, left: -12, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />

@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { Activity, Bell, BellRing, Clock, Smartphone } from 'lucide-react';
 import { useReminders } from '../context/ReminderContext.tsx';
 import { PageHeader, SecondaryButton } from '../components/ui/Primitives.tsx';
+import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
 import { TimeTrackerPage } from './TimeTrackerPage.tsx';
 import { AccountabilityPage } from './AccountabilityPage.tsx';
 import { MobileUsagePage } from './MobileUsagePage.tsx';
@@ -50,12 +51,12 @@ export function MyDayPage({ onDataChanged }: { onDataChanged: () => void }) {
           <div className="flex flex-wrap items-center gap-2">
             <Link
               to="/settings#notifications"
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-[#DCE1DB] dark:border-[#2A312C] bg-white dark:bg-[#141715] text-xs font-semibold hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-xl border border-[#DCE1DB] dark:border-[#2A312C] bg-white dark:bg-[#141715] text-xs font-semibold hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition whitespace-nowrap"
             >
               <Bell className="w-3.5 h-3.5 text-[#4B8200] dark:text-[#B9FF62]" />
               <span>Notification Settings</span>
             </Link>
-            <SecondaryButton type="button" onClick={reminders.openCheckIn} className="min-h-[42px] text-xs">
+            <SecondaryButton type="button" onClick={reminders.openCheckIn} className="min-h-[44px] text-xs">
               <BellRing className="w-3.5 h-3.5 text-[#FF7A3D]" />
               <span>Quick Check-In</span>
             </SecondaryButton>
@@ -63,7 +64,7 @@ export function MyDayPage({ onDataChanged }: { onDataChanged: () => void }) {
         }
       />
 
-      <div className="flex overflow-x-auto flex-nowrap sm:flex-wrap gap-2 border-b border-[#EAEEE9] dark:border-[#202621] pb-3.5 -mx-1 px-1">
+      <div className="flex overflow-x-auto no-scrollbar snap-x flex-nowrap sm:flex-wrap gap-2 border-b border-[#EAEEE9] dark:border-[#202621] pb-3.5 -mx-1 px-1">
         {TABS.map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
@@ -72,7 +73,7 @@ export function MyDayPage({ onDataChanged }: { onDataChanged: () => void }) {
               key={item.id}
               type="button"
               onClick={() => selectTab(item.id)}
-              className={`inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+              className={`snap-start inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
                 active
                   ? 'bg-[#B9FF62] text-[#0B0D0C]'
                   : 'text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D]'
@@ -90,10 +91,12 @@ export function MyDayPage({ onDataChanged }: { onDataChanged: () => void }) {
         })}
       </div>
 
-      {tab === 'timeline' && <TimeTrackerPage onDataChanged={onDataChanged} embedded />}
-      {tab === 'check-ins' && <AccountabilityPage onDataChanged={onDataChanged} embedded />}
-      {tab === 'mobile-usage' && <MobileUsagePage onDataChanged={onDataChanged} embedded />}
-      {tab === 'activities' && <ActivitiesPage onDataChanged={onDataChanged} embedded />}
+      <ErrorBoundary resetKey={tab} compact fallbackTitle="Could not display this My Day section">
+        {tab === 'timeline' && <TimeTrackerPage onDataChanged={onDataChanged} embedded />}
+        {tab === 'check-ins' && <AccountabilityPage onDataChanged={onDataChanged} embedded />}
+        {tab === 'mobile-usage' && <MobileUsagePage onDataChanged={onDataChanged} embedded />}
+        {tab === 'activities' && <ActivitiesPage onDataChanged={onDataChanged} embedded />}
+      </ErrorBoundary>
     </div>
   );
 }

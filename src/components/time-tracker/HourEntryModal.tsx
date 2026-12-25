@@ -283,23 +283,23 @@ export function HourEntryModal({
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="font-mono text-xs font-bold tabular-nums">{ent.durationMinutes}m</span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span className="font-mono text-xs font-bold tabular-nums mr-1">{ent.durationMinutes}m</span>
                     <button
                       type="button"
                       onClick={() => loadEntryForEdit(ent)}
                       aria-label="Edit entry"
-                      className="p-1.5 text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] cursor-pointer"
+                      className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] cursor-pointer"
                     >
-                      <Pencil className="w-3.5 h-3.5" />
+                      <Pencil className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
                       onClick={() => onDeleteEntry(ent)}
                       aria-label="Delete entry"
-                      className="p-1.5 text-[#6E7A70] hover:text-red-500 cursor-pointer"
+                      className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#6E7A70] hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
@@ -330,7 +330,7 @@ export function HourEntryModal({
                       setCategory(cat);
                       setLinkedConceptId('');
                     }}
-                    className={`h-10 px-3 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                    className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold border transition cursor-pointer ${
                       category === cat
                         ? 'bg-[#B9FF62] text-[#0B0D0C] border-[#6EA900]'
                         : 'border-[#D4DBD3] dark:border-[#2C332D] text-[#3F4A41] dark:text-[#C5CFC7] hover:border-[#B9FF62]'
@@ -358,7 +358,7 @@ export function HourEntryModal({
                   key={ex}
                   type="button"
                   onClick={() => setActivityName(ex)}
-                  className="px-2.5 py-1 rounded-lg text-xs border border-[#E2E7E1] dark:border-[#2C332D] text-[#4D584F] dark:text-[#B4BEB6] hover:border-[#B9FF62] cursor-pointer"
+                  className="min-h-[40px] px-3 py-1 rounded-xl text-xs border border-[#E2E7E1] dark:border-[#2C332D] text-[#4D584F] dark:text-[#B4BEB6] hover:border-[#B9FF62] cursor-pointer"
                 >
                   {ex}
                 </button>
@@ -394,7 +394,7 @@ export function HourEntryModal({
                           key={m}
                           type="button"
                           onClick={() => setDurationMinutes(String(m))}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold tabular-nums border cursor-pointer ${
+                          className={`min-h-[42px] px-3.5 py-1 rounded-xl text-xs font-semibold tabular-nums border cursor-pointer ${
                             Number(durationMinutes) === m
                               ? 'bg-[#B9FF62] text-[#0B0D0C] border-[#6EA900]'
                               : 'border-[#D4DBD3] dark:border-[#2C332D]'
@@ -489,7 +489,7 @@ export function HourEntryModal({
               Saving adds time to the matching category total. Time spent never marks a concept as Completed automatically.
             </p>
 
-            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#EAEEE9] dark:border-[#202621]">
+            <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2.5 pt-3 border-t border-[#EAEEE9] dark:border-[#202621]">
               <SecondaryButton type="button" onClick={onClose}>
                 Cancel
               </SecondaryButton>

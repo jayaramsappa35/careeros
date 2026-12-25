@@ -89,7 +89,10 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
   const [error, setError] = useState('');
 
   const loadSummary = useCallback(async () => {
-    if (!userId) return;
+    if (!userId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetchWithOfflineCache<AccountabilitySummary>(
@@ -97,7 +100,21 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
         `accountability:${period}:${selectedDate}`,
         `/api/v1/accountability/summary?period=${period}&date=${selectedDate}`,
       );
-      setSummary(res.data);
+      const raw = res.data;
+      setSummary(
+        raw
+          ? {
+              ...raw,
+              progressSeries: Array.isArray(raw.progressSeries) ? raw.progressSeries : [],
+              timeline: Array.isArray(raw.timeline) ? raw.timeline : [],
+              statusBreakdown: raw.statusBreakdown || ({} as AccountabilitySummary['statusBreakdown']),
+              pendingCheckIns: Array.isArray(raw.pendingCheckIns) ? raw.pendingCheckIns : [],
+              recentCheckIns: Array.isArray(raw.recentCheckIns) ? raw.recentCheckIns : [],
+              repeatedlyPostponed: Array.isArray(raw.repeatedlyPostponed) ? raw.repeatedlyPostponed : [],
+              overdueReportDates: Array.isArray(raw.overdueReportDates) ? raw.overdueReportDates : [],
+            }
+          : null,
+      );
       setFromCache(res.fromCache);
       setCachedAt(res.cachedAt);
       setError('');
@@ -185,7 +202,7 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
                     key={p}
                     type="button"
                     onClick={() => setPeriod(p)}
-                    className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold capitalize cursor-pointer ${
+                    className={`min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg text-xs font-semibold capitalize cursor-pointer ${
                       period === p
                         ? 'bg-[#B9FF62] text-[#0B0D0C]'
                         : 'text-[#5A665C] dark:text-[#9AA39C]'
@@ -195,18 +212,18 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
                   </button>
                 ))}
               </div>
-              <SecondaryButton type="button" onClick={loadSummary} className="min-h-[40px]">
+              <SecondaryButton type="button" onClick={loadSummary} className="min-h-[44px]">
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
                 <span className="hidden sm:inline">Refresh</span>
               </SecondaryButton>
               <Link
                 to="/progress?tab=weekly"
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-xs font-semibold hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition"
+                className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-xs font-semibold hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition"
               >
                 <span>Reports</span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </Link>
-              <PrimaryButton type="button" onClick={reminders.openCheckIn} className="min-h-[40px]">
+              <PrimaryButton type="button" onClick={reminders.openCheckIn} className="min-h-[44px]">
                 <BellRing className="w-4 h-4" />
                 <span>Check In</span>
               </PrimaryButton>
@@ -218,10 +235,10 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
           <p className="text-sm text-[#58635A] dark:text-[#96A198]">
             Strict hourly check-ins ({tz}). Planned, reported, evidence-submitted, and verified work stay separate.
           </p>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <input
               type="date"
-              className={`${inputClass} w-auto tabular-nums`}
+              className={`${inputClass} flex-1 sm:w-auto tabular-nums`}
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
             />
@@ -231,7 +248,7 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
                   key={p}
                   type="button"
                   onClick={() => setPeriod(p)}
-                  className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold capitalize cursor-pointer ${
+                  className={`min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg text-xs font-semibold capitalize cursor-pointer ${
                     period === p
                       ? 'bg-[#B9FF62] text-[#0B0D0C]'
                       : 'text-[#5A665C] dark:text-[#9AA39C]'
@@ -241,11 +258,11 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
                 </button>
               ))}
             </div>
-            <SecondaryButton type="button" onClick={loadSummary} className="min-h-[40px]">
+            <SecondaryButton type="button" onClick={loadSummary} className="min-h-[44px]">
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Refresh</span>
             </SecondaryButton>
-            <PrimaryButton type="button" onClick={reminders.openCheckIn} className="min-h-[40px]">
+            <PrimaryButton type="button" onClick={reminders.openCheckIn} className="min-h-[44px] flex-1 sm:flex-none">
               <BellRing className="w-4 h-4" />
               <span>Check In</span>
             </PrimaryButton>
@@ -365,7 +382,7 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
                 d.evidenceBackedMinutes > 0 ||
                 d.verifiedMinutes > 0,
             ) ? (
-              <div className="h-64 w-full">
+              <div className="h-64 w-full min-w-0">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={summary.progressSeries} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="rgba(130,145,134,0.16)" vertical={false} />
@@ -463,15 +480,15 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
                           ) : null}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                           {ci?.evidenceUrl && (
                             <a
                               href={ci.evidenceUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg border border-[#D4DBD3] dark:border-[#2C332D] text-xs hover:border-[#B9FF62]"
+                              className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[36px] px-3 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] text-xs hover:border-[#B9FF62]"
                             >
-                              <ExternalLink className="w-3 h-3" />
+                              <ExternalLink className="w-3.5 h-3.5" />
                               <span>Proof</span>
                             </a>
                           )}
@@ -479,7 +496,7 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
                             <button
                               type="button"
                               onClick={() => handleOpenSlot(slot.windowStart, slot.windowEnd, ci)}
-                              className="min-h-[34px] px-3 rounded-lg bg-[#EEF2ED] dark:bg-[#1B211C] text-xs font-semibold hover:bg-[#B9FF62] hover:text-[#0B0D0C] transition cursor-pointer"
+                              className="min-h-[44px] sm:min-h-[36px] px-3.5 rounded-xl bg-[#EEF2ED] dark:bg-[#1B211C] text-xs font-semibold hover:bg-[#B9FF62] hover:text-[#0B0D0C] transition cursor-pointer whitespace-nowrap"
                             >
                               {ci ? 'Open / Update' : 'Report Hour'}
                             </button>
@@ -559,18 +576,18 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
                               })}
                             </div>
                           )}
-                          <div className="flex flex-wrap gap-1.5 pt-1">
+                          <div className="flex flex-wrap gap-2 pt-1">
                             <button
                               type="button"
                               onClick={() => reminders.openCheckInFor(ci)}
-                              className="min-h-[34px] px-2.5 rounded-lg bg-[#B9FF62] text-[#0B0D0C] text-xs font-semibold cursor-pointer"
+                              className="min-h-[44px] sm:min-h-[36px] px-3.5 rounded-xl bg-[#B9FF62] text-[#0B0D0C] text-xs font-semibold cursor-pointer"
                             >
                               Resume & Submit
                             </button>
                             <button
                               type="button"
                               onClick={() => reminders.snoozeCheckIn(30, ci)}
-                              className="min-h-[34px] px-2.5 rounded-lg border border-[#D4DBD3] dark:border-[#2C332D] text-xs cursor-pointer"
+                              className="min-h-[44px] sm:min-h-[36px] px-3.5 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] text-xs cursor-pointer"
                             >
                               +30m
                             </button>
@@ -578,7 +595,7 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
                               <button
                                 type="button"
                                 onClick={() => handleStatusAction(ci, 'verify')}
-                                className="min-h-[34px] px-2.5 rounded-lg border border-[#B9FF62]/50 text-[#3E6E00] dark:text-[#B9FF62] text-xs font-semibold cursor-pointer"
+                                className="min-h-[44px] sm:min-h-[36px] px-3.5 rounded-xl border border-[#B9FF62]/50 text-[#3E6E00] dark:text-[#B9FF62] text-xs font-semibold cursor-pointer"
                               >
                                 Verify
                               </button>
@@ -623,29 +640,29 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
                               {ci.accountabilityStatus}
                             </span>
                           </div>
-                          <div className="flex flex-wrap gap-1.5">
+                          <div className="flex flex-wrap gap-2">
                             {ci.evidenceUrl && (
                               <a
                                 href={ci.evidenceUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg border border-[#D4DBD3] dark:border-[#2C332D] text-xs"
+                                className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[36px] px-3 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] text-xs"
                               >
-                                <ExternalLink className="w-3 h-3" />
+                                <ExternalLink className="w-3.5 h-3.5" />
                                 <span>Inspect Evidence</span>
                               </a>
                             )}
                             <button
                               type="button"
                               onClick={() => handleStatusAction(ci, 'mark_under_review')}
-                              className="min-h-[34px] px-2.5 rounded-lg border border-[#D4DBD3] dark:border-[#2C332D] text-xs cursor-pointer"
+                              className="min-h-[44px] sm:min-h-[36px] px-3 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] text-xs cursor-pointer"
                             >
                               Under review
                             </button>
                             <button
                               type="button"
                               onClick={() => handleStatusAction(ci, 'needs_correction')}
-                              className="min-h-[34px] px-2.5 rounded-lg border border-[#FF7A3D]/40 text-[#C24A10] dark:text-[#FF7A3D] text-xs cursor-pointer"
+                              className="min-h-[44px] sm:min-h-[36px] px-3 rounded-xl border border-[#FF7A3D]/40 text-[#C24A10] dark:text-[#FF7A3D] text-xs cursor-pointer"
                             >
                               Needs correction
                             </button>
@@ -653,7 +670,7 @@ export function AccountabilityPage({ onDataChanged, embedded = false }: { onData
                               type="button"
                               disabled={!hasProofAttached(ci)}
                               onClick={() => handleStatusAction(ci, 'verify')}
-                              className="min-h-[34px] px-2.5 rounded-lg bg-[#B9FF62] text-[#0B0D0C] text-xs font-semibold cursor-pointer disabled:opacity-40"
+                              className="min-h-[44px] sm:min-h-[36px] px-3.5 rounded-xl bg-[#B9FF62] text-[#0B0D0C] text-xs font-semibold cursor-pointer disabled:opacity-40"
                             >
                               Verify
                             </button>

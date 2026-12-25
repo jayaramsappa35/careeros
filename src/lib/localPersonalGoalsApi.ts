@@ -39,95 +39,25 @@ async function readOrSeedState(userId: string): Promise<PersonalGoalsState> {
   const row = await offlineDb.localKV.get(kvKey(userId));
   const nowIso = new Date().toISOString();
   if (row?.value && typeof row.value === 'object') {
-    const existing = row.value as PersonalGoalsState;
-    const goalByKey = new Map(existing.goals.map((g) => [g.goalKey, g]));
-    const stageByKey = new Map(existing.stages.map((s) => [`${s.goalId}:${s.stageKey}`, s]));
-    const conceptKeys = new Set(existing.concepts.map((c) => `${c.goalId}:${c.conceptKey}`));
-    let dirty = false;
-
-    for (const tpl of FIVE_PERSONAL_GOALS) {
-      let g = goalByKey.get(tpl.goalKey);
-      if (!g) {
-        g = {
-          id: `pg-${tpl.goalKey}`,
-          goalKey: tpl.goalKey,
-          title: tpl.title,
-          description: tpl.description,
-          category: tpl.category,
-          priority: tpl.priority,
-          status: 'Active',
-          targetDate: '',
-          progressPct: 0,
-          updatedAt: nowIso,
-        };
-        existing.goals.push(g);
-        goalByKey.set(tpl.goalKey, g);
-        dirty = true;
-      }
-      for (const st of tpl.stages) {
-        const sKey = `${g.id}:${st.stageKey}`;
-        let stage = stageByKey.get(sKey);
-        if (!stage) {
-          stage = {
-            id: `pgs-${st.stageKey}`,
-            goalId: g.id,
-            stageKey: st.stageKey,
-            stageNumber: st.stageNumber,
-            title: st.title,
-            summary: st.summary,
-            sortOrder: st.stageNumber,
-          };
-          existing.stages.push(stage);
-          stageByKey.set(sKey, stage);
-          dirty = true;
-        }
-        let idx = existing.concepts.filter((c) => c.stageId === stage!.id).length;
-        for (const c of st.concepts) {
-          const cKey = `${g.id}:${c.conceptKey}`;
-          if (conceptKeys.has(cKey)) continue;
-          idx++;
-          existing.concepts.push({
-            id: `pgc-${c.conceptKey}`,
-            goalId: g.id,
-            stageId: stage.id,
-            conceptKey: c.conceptKey,
-            title: c.title,
-            simpleExplanation: c.simpleExplanation,
-            whyLearn: c.whyLearn,
-            smallerConcepts: c.smallerConcepts,
-            practicalExamples: c.practicalExamples,
-            exercises: c.exercises,
-            commonMistakes: c.commonMistakes,
-            expectedOutcome: c.expectedOutcome,
-            outcomeChecklist: c.outcomeChecklist,
-            completionCriteria: c.completionCriteria,
-            miniCheckQuestion: c.miniCheckQuestion,
-            miniCheckOptions: c.miniCheckOptions,
-            miniCheckCorrectIndex: c.miniCheckCorrectIndex,
-            miniCheckExplanation: c.miniCheckExplanation,
-            status: 'Not Started',
-            actualMinutes: 0,
-            estimatedMinutes: c.estimatedMinutes,
-            dsaStats: {},
-            commStats: {},
-            evidenceUrl: '',
-            evidenceNotes: '',
-            revisionDueDate: '',
-            lastStudiedAt: null,
-            lastVerifiedAt: null,
-            sortOrder: idx,
-            isCustom: false,
-          });
-          conceptKeys.add(cKey);
-          dirty = true;
-        }
-      }
+    const existing = row.value as Partial<PersonalGoalsState>;
+    const normalized: PersonalGoalsState = {
+      goals: Array.isArray(existing.goals) ? existing.goals : [],
+      archivedGoals: Array.isArray(existing.archivedGoals) ? existing.archivedGoals : [],
+      customGoals: Array.isArray(existing.customGoals) ? existing.customGoals : [],
+      stages: Array.isArray(existing.stages) ? existing.stages : [],
+      concepts: Array.isArray(existing.concepts) ? existing.concepts : [],
+      verifications: Array.isArray(existing.verifications) ? existing.verifications : [],
+      dailyLogs: Array.isArray(existing.dailyLogs) ? existing.dailyLogs : [],
+      dailyPlan: existing.dailyPlan ?? null,
+      source: 'local-db',
+    };
+    if (
+      normalized.goals.length > 0 ||
+      (normalized.archivedGoals?.length ?? 0) > 0 ||
+      normalized.stages.length > 0
+    ) {
+      return normalized;
     }
-    if (dirty) {
-      for (const g of existing.goals) recalcLocal(existing, g.id);
-      await writeState(userId, existing);
-    }
-    return existing;
   }
 
   const goals: PersonalGoalRecord[] = [];
@@ -493,6 +423,130 @@ export async function handleLocalPersonalGoalsRequest(
     };
     await writeState(userId, state);
     return jsonResp({ stage: state.stages[idx] });
+  }
+
+  if (stMatch && method === 'DELETE') {
+    const id = decodeURIComponent(stMatch[1]);
+    const found = state.stages.find((s) => s.id === id);
+    if (!found) return jsonResp({ error: 'Stage not found.' }, 404);
+    state.stages = state.stages.filter((s) => s.id !== id);
+    state.concepts = state.concepts.filter((c) => c.stageId !== id);
+    const progressPct = recalcLocal(state, found.goalId);
+    await writeState(userId, state);
+    return jsonResp({ deleted: true, progressPct });
+  }
+
+  if (pathname === '/api/v1/personal-goals/stages/reorder' && method === 'POST') {
+    const orderedIds = Array.isArray(body.orderedIds) ? (body.orderedIds as string[]) : [];
+    for (let i = 0; i < orderedIds.length; i++) {
+      const idx = state.stages.findIndex((s) => s.id === orderedIds[i]);
+      if (idx >= 0) {
+        state.stages[idx] = { ...state.stages[idx], sortOrder: i + 1, stageNumber: i + 1 };
+      }
+    }
+    await writeState(userId, state);
+    return jsonResp({ ok: true });
+  }
+
+  if (pathname === '/api/v1/personal-goals/concepts/reorder' && method === 'POST') {
+    const orderedIds = Array.isArray(body.orderedIds) ? (body.orderedIds as string[]) : [];
+    for (let i = 0; i < orderedIds.length; i++) {
+      const idx = state.concepts.findIndex((c) => c.id === orderedIds[i]);
+      if (idx >= 0) {
+        state.concepts[idx] = { ...state.concepts[idx], sortOrder: i + 1 };
+      }
+    }
+    await writeState(userId, state);
+    return jsonResp({ ok: true });
+  }
+
+  if (pathname === '/api/v1/personal-goals/goals' && method === 'POST') {
+    const title = String(body.title || 'New Goal').trim();
+    const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'custom';
+    const created: PersonalGoalRecord = {
+      id: genId('pg'),
+      goalKey: `goal-${slug}-${Date.now().toString(36)}`,
+      title,
+      description: String(body.description || ''),
+      category: String(body.category || 'Personal Goal'),
+      priority: String(body.priority || 'High'),
+      status: 'Active',
+      targetDate: String(body.targetDate || ''),
+      progressPct: 0,
+      archivedAt: null,
+      updatedAt: nowIso,
+    };
+    const stage: GoalRoadmapStageRecord = {
+      id: genId('pgs'),
+      goalId: created.id,
+      stageKey: genId('st'),
+      stageNumber: 1,
+      title:
+        typeof body.initialStageTitle === 'string' && body.initialStageTitle.trim()
+          ? body.initialStageTitle.trim()
+          : 'Stage 1: Foundations',
+      summary: 'Add topics and concepts you want to master here.',
+      sortOrder: 1,
+    };
+    state.goals.push(created);
+    state.stages.push(stage);
+    await writeState(userId, state);
+    return jsonResp({ goal: created, stage }, 201);
+  }
+
+  const goalArchiveMatch = pathname.match(/^\/api\/v1\/personal-goals\/goals\/([^/]+)\/archive$/);
+  if (goalArchiveMatch && method === 'POST') {
+    const goalId = decodeURIComponent(goalArchiveMatch[1]);
+    const archive = body.archive !== false;
+    state.archivedGoals = state.archivedGoals || [];
+    if (archive) {
+      const idx = state.goals.findIndex((g) => g.id === goalId);
+      if (idx === -1) return jsonResp({ error: 'Goal not found.' }, 404);
+      const [removed] = state.goals.splice(idx, 1);
+      state.archivedGoals.push({ ...removed, status: 'Archived', archivedAt: nowIso, updatedAt: nowIso });
+    } else {
+      const idx = state.archivedGoals.findIndex((g) => g.id === goalId);
+      if (idx === -1) return jsonResp({ error: 'Goal not found.' }, 404);
+      const [restored] = state.archivedGoals.splice(idx, 1);
+      state.goals.push({ ...restored, status: 'Active', archivedAt: null, updatedAt: nowIso });
+    }
+    await writeState(userId, state);
+    return jsonResp({ ok: true, archived: archive });
+  }
+
+  const goalMatch = pathname.match(/^\/api\/v1\/personal-goals\/goals\/([^/]+)$/);
+  if (goalMatch && method === 'PATCH') {
+    const goalId = decodeURIComponent(goalMatch[1]);
+    const idx = state.goals.findIndex((g) => g.id === goalId);
+    if (idx === -1) return jsonResp({ error: 'Goal not found.' }, 404);
+    const cur = state.goals[idx];
+    const updated: PersonalGoalRecord = {
+      ...cur,
+      title: typeof body.title === 'string' ? body.title : cur.title,
+      description: typeof body.description === 'string' ? body.description : cur.description,
+      category: typeof body.category === 'string' ? body.category : cur.category,
+      priority: typeof body.priority === 'string' ? body.priority : cur.priority,
+      targetDate: typeof body.targetDate === 'string' ? body.targetDate : cur.targetDate,
+      status: typeof body.status === 'string' ? body.status : cur.status,
+      updatedAt: nowIso,
+    };
+    state.goals[idx] = updated;
+    await writeState(userId, state);
+    return jsonResp({ goal: updated });
+  }
+
+  if (goalMatch && method === 'DELETE') {
+    const goalId = decodeURIComponent(goalMatch[1]);
+    const prevLen = state.goals.length + (state.archivedGoals?.length || 0);
+    state.goals = state.goals.filter((g) => g.id !== goalId);
+    state.archivedGoals = (state.archivedGoals || []).filter((g) => g.id !== goalId);
+    state.stages = state.stages.filter((s) => s.goalId !== goalId);
+    state.concepts = state.concepts.filter((c) => c.goalId !== goalId);
+    if (state.goals.length + (state.archivedGoals?.length || 0) === prevLen) {
+      return jsonResp({ error: 'Goal not found.' }, 404);
+    }
+    await writeState(userId, state);
+    return jsonResp({ deleted: true, id: goalId });
   }
 
   if (pathname === '/api/v1/personal-goals/daily-log' && method === 'PUT') {

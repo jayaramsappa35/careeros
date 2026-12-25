@@ -109,6 +109,9 @@ jobs:
               'android.permission.RECEIVE_BOOT_COMPLETED',
               'android.permission.WAKE_LOCK',
               'android.permission.SCHEDULE_EXACT_ALARM',
+              'android.permission.USE_FULL_SCREEN_INTENT',
+              'android.permission.SYSTEM_ALERT_WINDOW',
+              'android.permission.VIBRATE',
             ];
             for (const perm of permissions) {
               if (!manifest.includes(perm)) {
@@ -122,10 +125,23 @@ jobs:
                 '    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />';
               manifest = manifest.replace('</manifest>', `${usageTag}\n</manifest>`);
             }
+            // Allow MainActivity to wake screen & display check-in modal over lockscreen on hourly alarm
+            if (!manifest.includes('android:showWhenLocked=')) {
+              manifest = manifest.replace(
+                /(<activity\b[^>]*android:name="[^"]*MainActivity"[^>]*)(>)/,
+                '$1\n            android:showWhenLocked="true"\n            android:turnScreenOn="true"$2',
+              );
+            }
+            // Register end-of-hour alarm & popup receiver
+            if (!manifest.includes('CareerOSPopupAlarmReceiver')) {
+              const receiverTag =
+                '        <receiver android:name=".CareerOSPopupAlarmReceiver" android:exported="false" />';
+              manifest = manifest.replace('</application>', `${receiverTag}\n    </application>`);
+            }
             fs.writeFileSync(manifestPath, manifest, 'utf8');
           }
 
-          // 1b. Write native Capacitor plugin CareerOSUsageStatsPlugin (aggregate foreground time only)
+          // 1b. Write native Capacitor plugins: CareerOSUsageStatsPlugin + CareerOSPopupAlarmReceiver + CareerOSHourlyPopupPlugin
           const javaBaseDir = path.join('android', 'app', 'src', 'main', 'java');
           if (fs.existsSync(javaBaseDir)) {
             const findMainActivity = (dir) => {
@@ -285,23 +301,613 @@ jobs:
           `.replace(/^          /gm, '');
               fs.writeFileSync(pluginPath, pluginJava, 'utf8');
 
-              if (!mainActivity.includes('CareerOSUsageStatsPlugin.class')) {
-                if (!mainActivity.includes('import android.os.Bundle;')) {
+              const receiverPath = path.join(pluginDir, 'CareerOSPopupAlarmReceiver.java');
+              const receiverJava = `package ${pkgName};
+
+          import android.app.AlarmManager;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.os.Build;
+          import android.provider.Settings;
+          import androidx.core.app.NotificationCompat;
+
+          public class CareerOSPopupAlarmReceiver extends BroadcastReceiver {
+              public static final String PREFS_NAME = "careeros_popup_prefs";
+              public static final String CHANNEL_ID = "careeros_hourly_urgent";
+              public static final String ACTION_HOUR_END_NOTIF = "app.careeros.mobile.ACTION_HOUR_END_NOTIF";
+              public static final String ACTION_POPUP_CHECKIN = "app.careeros.mobile.ACTION_POPUP_CHECKIN";
+              public static final String ACTION_TEST_POPUP = "app.careeros.mobile.ACTION_TEST_POPUP";
+              public static final int URGENT_POPUP_NOTIF_ID = 7999;
+
+              public static void ensureChannel(Context ctx) {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                      if (nm == null) return;
+                      NotificationChannel existing = nm.getNotificationChannel(CHANNEL_ID);
+                      if (existing == null || existing.getImportance() < NotificationManager.IMPORTANCE_HIGH) {
+                          NotificationChannel ch = new NotificationChannel(
+                              CHANNEL_ID,
+                              "CareerOS Hourly Accountability",
+                              NotificationManager.IMPORTANCE_HIGH
+                          );
+                          ch.setDescription("End-of-hour check-ins and missed-hour screen alerts");
+                          ch.enableVibration(true);
+                          ch.enableLights(true);
+                          ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                          nm.createNotificationChannel(ch);
+                      }
+                  }
+              }
+
+              public static void scheduleExact(Context ctx, long triggerAtMs, PendingIntent pi) {
+                  AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                  if (am == null) return;
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
+                          am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+                      } else {
+                          am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+                      }
+                  } catch (SecurityException se) {
+                      am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+                  } catch (Exception ignored) {}
+              }
+
+              @Override
+              public void onReceive(Context ctx, Intent intent) {
+                  if (intent == null) return;
+                  String action = intent.getAction();
+                  if (action == null) return;
+                  SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                  ensureChannel(ctx);
+
+                  String windowStart = intent.getStringExtra("windowStart");
+                  String windowEnd = intent.getStringExtra("windowEnd");
+                  String checkInDate = intent.getStringExtra("checkInDate");
+                  String windowLabel = intent.getStringExtra("windowLabel");
+                  String windowKey = intent.getStringExtra("windowKey");
+                  int reqIndex = intent.getIntExtra("reqIndex", 0);
+
+                  if (windowStart == null) windowStart = "";
+                  if (windowEnd == null) windowEnd = "";
+                  if (checkInDate == null) checkInDate = "";
+                  if (windowLabel == null || windowLabel.isEmpty()) {
+                      windowLabel = (!windowStart.isEmpty() && !windowEnd.isEmpty()) ? (windowStart + "–" + windowEnd) : "Current Hour";
+                  }
+                  if (windowKey == null) windowKey = "";
+
+                  if (ACTION_TEST_POPUP.equals(action)) {
+                      triggerScreenPopup(ctx, windowStart, windowEnd, checkInDate, windowLabel, "test_popup", prefs);
+                      return;
+                  }
+
+                  boolean scheduleEnabled = prefs.getBoolean("popup_schedule_enabled", true);
+                  boolean autoPopupEnabled = prefs.getBoolean("auto_popup_enabled", true);
+                  if (!scheduleEnabled) return;
+
+                  String completedKey = prefs.getString("completed_window_key", "");
+                  if (!windowKey.isEmpty() && windowKey.equals(completedKey)) {
+                      return;
+                  }
+
+                  long nowMs = System.currentTimeMillis();
+                  boolean isForeground = prefs.getBoolean("is_in_foreground", false);
+
+                  if (ACTION_HOUR_END_NOTIF.equals(action)) {
+                      prefs.edit()
+                          .putLong("last_notif_fired_ms", nowMs)
+                          .putString("last_notif_window_key", windowKey)
+                          .apply();
+
+                      if (isForeground) {
+                          return;
+                      }
+
+                      // 1. Post initial urgent notification
+                      postNotification(ctx, 7300 + (reqIndex % 40), windowStart, windowEnd, checkInDate, windowLabel, false);
+
+                      // 2. If auto-popup is enabled, schedule or trigger screen pop-up if user doesn't open app
+                      if (autoPopupEnabled) {
+                          int delayMins = Math.max(0, prefs.getInt("auto_popup_delay_minutes", 1));
+                          if (delayMins == 0) {
+                              triggerScreenPopup(ctx, windowStart, windowEnd, checkInDate, windowLabel, "hour_ended", prefs);
+                          } else {
+                              Intent popupIntent = new Intent(ctx, CareerOSPopupAlarmReceiver.class);
+                              popupIntent.setAction(ACTION_POPUP_CHECKIN);
+                              popupIntent.putExtra("windowStart", windowStart);
+                              popupIntent.putExtra("windowEnd", windowEnd);
+                              popupIntent.putExtra("checkInDate", checkInDate);
+                              popupIntent.putExtra("windowLabel", windowLabel);
+                              popupIntent.putExtra("windowKey", windowKey);
+                              popupIntent.putExtra("notifFiredMs", nowMs);
+                              popupIntent.putExtra("reqIndex", reqIndex);
+                              PendingIntent pi = PendingIntent.getBroadcast(
+                                  ctx,
+                                  7200 + (reqIndex % 40),
+                                  popupIntent,
+                                  PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                              );
+                              scheduleExact(ctx, nowMs + (delayMins * 60000L), pi);
+                          }
+                      }
+                      return;
+                  }
+
+                  if (ACTION_POPUP_CHECKIN.equals(action)) {
+                      if (!autoPopupEnabled) return;
+                      long lastFg = prefs.getLong("last_foreground_ms", 0L);
+                      long notifFiredAt = intent.getLongExtra("notifFiredMs", prefs.getLong("last_notif_fired_ms", 0L));
+                      boolean visitedAppAfterNotif = notifFiredAt > 0L && lastFg >= notifFiredAt;
+                      if (isForeground || visitedAppAfterNotif) {
+                          return;
+                      }
+                      triggerScreenPopup(ctx, windowStart, windowEnd, checkInDate, windowLabel, "missed_after_notif", prefs);
+                  }
+              }
+
+              private void postNotification(
+                  Context ctx,
+                  int notifId,
+                  String windowStart,
+                  String windowEnd,
+                  String checkInDate,
+                  String windowLabel,
+                  boolean fullScreen
+              ) {
+                  NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                  if (nm == null) return;
+
+                  Intent launch = new Intent(ctx, MainActivity.class);
+                  launch.addFlags(
+                      Intent.FLAG_ACTIVITY_NEW_TASK |
+                      Intent.FLAG_ACTIVITY_SINGLE_TOP |
+                      Intent.FLAG_ACTIVITY_REORDER_TO_FRONT |
+                      Intent.FLAG_ACTIVITY_CLEAR_TOP
+                  );
+                  launch.putExtra("careeros_open_checkin", true);
+                  launch.putExtra("windowStart", windowStart);
+                  launch.putExtra("windowEnd", windowEnd);
+                  launch.putExtra("checkInDate", checkInDate);
+                  launch.putExtra("windowLabel", windowLabel);
+                  launch.putExtra("reason", fullScreen ? "missed_after_notif" : "hour_ended");
+
+                  PendingIntent pi = PendingIntent.getActivity(
+                      ctx,
+                      notifId,
+                      launch,
+                      PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                  );
+
+                  String title = fullScreen
+                      ? "Check-In Required (" + windowLabel + ")"
+                      : "Hour Ended (" + windowLabel + ") — Check-In Due";
+                  String body = fullScreen
+                      ? "You haven't checked into CareerOS since the notification. Log your hour now."
+                      : "Tap to log what you worked on during " + windowLabel + ".";
+
+                  NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ID)
+                      .setSmallIcon(ctx.getApplicationInfo().icon)
+                      .setContentTitle(title)
+                      .setContentText(body)
+                      .setPriority(NotificationCompat.PRIORITY_MAX)
+                      .setCategory(NotificationCompat.CATEGORY_ALARM)
+                      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                      .setAutoCancel(true)
+                      .setDefaults(NotificationCompat.DEFAULT_ALL)
+                      .setContentIntent(pi);
+
+                  if (fullScreen) {
+                      builder.setFullScreenIntent(pi, true);
+                  }
+
+                  try {
+                      nm.notify(notifId, builder.build());
+                  } catch (SecurityException ignored) {}
+              }
+
+              private void triggerScreenPopup(
+                  Context ctx,
+                  String windowStart,
+                  String windowEnd,
+                  String checkInDate,
+                  String windowLabel,
+                  String reason,
+                  SharedPreferences prefs
+              ) {
+                  long nowMs = System.currentTimeMillis();
+                  prefs.edit()
+                      .putBoolean("pending_open_checkin", true)
+                      .putString("pending_window_start", windowStart)
+                      .putString("pending_window_end", windowEnd)
+                      .putString("pending_check_in_date", checkInDate)
+                      .putString("pending_window_label", windowLabel)
+                      .putString("pending_reason", reason)
+                      .putLong("pending_triggered_at_ms", nowMs)
+                      .apply();
+
+                  // Post full-screen intent notification (wakes lockscreen & pops on screen when asleep)
+                  postNotification(ctx, URGENT_POPUP_NOTIF_ID, windowStart, windowEnd, checkInDate, windowLabel, true);
+
+                  // If Display Over Other Apps permission is granted, immediately bring CareerOS onto the active screen
+                  boolean canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx);
+                  if (canOverlay) {
+                      Intent launch = new Intent(ctx, MainActivity.class);
+                      launch.addFlags(
+                          Intent.FLAG_ACTIVITY_NEW_TASK |
+                          Intent.FLAG_ACTIVITY_SINGLE_TOP |
+                          Intent.FLAG_ACTIVITY_REORDER_TO_FRONT |
+                          Intent.FLAG_ACTIVITY_CLEAR_TOP
+                      );
+                      launch.putExtra("careeros_open_checkin", true);
+                      launch.putExtra("windowStart", windowStart);
+                      launch.putExtra("windowEnd", windowEnd);
+                      launch.putExtra("checkInDate", checkInDate);
+                      launch.putExtra("windowLabel", windowLabel);
+                      launch.putExtra("reason", reason);
+                      try {
+                          ctx.startActivity(launch);
+                      } catch (Exception ignored) {}
+                  }
+              }
+          }
+          `.replace(/^          /gm, '');
+              fs.writeFileSync(receiverPath, receiverJava, 'utf8');
+
+              const popupPluginPath = path.join(pluginDir, 'CareerOSHourlyPopupPlugin.java');
+              const popupPluginJava = `package ${pkgName};
+
+          import android.app.AlarmManager;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.provider.Settings;
+          import com.getcapacitor.JSArray;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.lang.ref.WeakReference;
+          import org.json.JSONObject;
+
+          @CapacitorPlugin(name = "CareerOSHourlyPopup")
+          public class CareerOSHourlyPopupPlugin extends Plugin {
+              private static WeakReference<CareerOSHourlyPopupPlugin> sInstance;
+
+              @Override
+              public void load() {
+                  sInstance = new WeakReference<>(this);
+                  CareerOSPopupAlarmReceiver.ensureChannel(getContext());
+              }
+
+              public static void emitLaunchFromIntent(Intent intent) {
+                  if (intent == null || !intent.getBooleanExtra("careeros_open_checkin", false)) return;
+                  CareerOSHourlyPopupPlugin inst = sInstance != null ? sInstance.get() : null;
+                  if (inst == null) return;
+                  JSObject payload = new JSObject();
+                  payload.put("openCheckIn", true);
+                  payload.put("windowStart", intent.getStringExtra("windowStart"));
+                  payload.put("windowEnd", intent.getStringExtra("windowEnd"));
+                  payload.put("checkInDate", intent.getStringExtra("checkInDate"));
+                  payload.put("windowLabel", intent.getStringExtra("windowLabel"));
+                  payload.put("reason", intent.getStringExtra("reason"));
+                  payload.put("triggeredAtMs", System.currentTimeMillis());
+                  inst.notifyListeners("checkInLaunch", payload, true);
+              }
+
+              @PluginMethod
+              public void checkPermissions(PluginCall call) {
+                  Context ctx = getContext();
+                  boolean canDrawOverlays = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx);
+                  boolean canFullScreen = true;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                      NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                      canFullScreen = nm != null && nm.canUseFullScreenIntent();
+                  }
+                  boolean canExact = true;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                      AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                      canExact = am != null && am.canScheduleExactAlarms();
+                  }
+                  JSObject ret = new JSObject();
+                  ret.put("canDrawOverlays", canDrawOverlays);
+                  ret.put("canUseFullScreenIntent", canFullScreen);
+                  ret.put("canScheduleExactAlarms", canExact);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void openOverlaySettings(PluginCall call) {
+                  Context ctx = getContext();
+                  boolean opened = false;
+                  try {
+                      Intent intent = new Intent(
+                          Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                          Uri.parse("package:" + ctx.getPackageName())
+                      );
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      ctx.startActivity(intent);
+                      opened = true;
+                  } catch (Exception e) {
+                      try {
+                          Intent fallback = new Intent(
+                              Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                              Uri.parse("package:" + ctx.getPackageName())
+                          );
+                          fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          ctx.startActivity(fallback);
+                          opened = true;
+                      } catch (Exception ignored) {}
+                  }
+                  JSObject ret = new JSObject();
+                  ret.put("opened", opened);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void openFullScreenIntentSettings(PluginCall call) {
+                  Context ctx = getContext();
+                  boolean opened = false;
+                  try {
+                      Intent intent;
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                          intent = new Intent(
+                              Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                              Uri.parse("package:" + ctx.getPackageName())
+                          );
+                      } else {
+                          intent = new Intent(
+                              Settings.ACTION_APP_NOTIFICATION_SETTINGS
+                          ).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.getPackageName());
+                      }
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      ctx.startActivity(intent);
+                      opened = true;
+                  } catch (Exception ignored) {}
+                  JSObject ret = new JSObject();
+                  ret.put("opened", opened);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void scheduleEndOfHourAlarms(PluginCall call) {
+                  Context ctx = getContext();
+                  AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                  SharedPreferences prefs = ctx.getSharedPreferences(CareerOSPopupAlarmReceiver.PREFS_NAME, Context.MODE_PRIVATE);
+
+                  boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+                  boolean paused = Boolean.TRUE.equals(call.getBoolean("paused", false));
+                  boolean autoPopupEnabled = Boolean.TRUE.equals(call.getBoolean("autoPopupEnabled", true));
+                  int delayMinutes = call.getInt("delayMinutes", 1);
+
+                  prefs.edit()
+                      .putBoolean("popup_schedule_enabled", enabled && !paused)
+                      .putBoolean("auto_popup_enabled", autoPopupEnabled)
+                      .putInt("auto_popup_delay_minutes", Math.max(0, Math.min(30, delayMinutes)))
+                      .apply();
+
+                  // Cancel previously scheduled alarms (7100..7139 and 7200..7239)
+                  if (am != null) {
+                      for (int i = 0; i < 24; i++) {
+                          Intent i1 = new Intent(ctx, CareerOSPopupAlarmReceiver.class);
+                          i1.setAction(CareerOSPopupAlarmReceiver.ACTION_HOUR_END_NOTIF);
+                          PendingIntent pi1 = PendingIntent.getBroadcast(
+                              ctx, 7100 + i, i1, PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+                          );
+                          if (pi1 != null) am.cancel(pi1);
+
+                          Intent i2 = new Intent(ctx, CareerOSPopupAlarmReceiver.class);
+                          i2.setAction(CareerOSPopupAlarmReceiver.ACTION_POPUP_CHECKIN);
+                          PendingIntent pi2 = PendingIntent.getBroadcast(
+                              ctx, 7200 + i, i2, PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+                          );
+                          if (pi2 != null) am.cancel(pi2);
+                      }
+                  }
+
+                  int scheduled = 0;
+                  if (enabled && !paused && am != null) {
+                      JSArray slots = call.getArray("slots");
+                      if (slots != null) {
+                          long nowMs = System.currentTimeMillis();
+                          int limit = Math.min(20, slots.length());
+                          for (int i = 0; i < limit; i++) {
+                              try {
+                                  JSONObject slot = slots.getJSONObject(i);
+                                  long triggerAtMs = slot.optLong("triggerAtMs", 0L);
+                                  if (triggerAtMs <= nowMs + 2000L) continue;
+                                  String checkInDate = slot.optString("checkInDate", "");
+                                  String windowStart = slot.optString("windowStart", "");
+                                  String windowEnd = slot.optString("windowEnd", "");
+                                  String label = slot.optString("label", "");
+                                  String windowKey = checkInDate + ":" + windowStart;
+
+                                  Intent alarmIntent = new Intent(ctx, CareerOSPopupAlarmReceiver.class);
+                                  alarmIntent.setAction(CareerOSPopupAlarmReceiver.ACTION_HOUR_END_NOTIF);
+                                  alarmIntent.putExtra("checkInDate", checkInDate);
+                                  alarmIntent.putExtra("windowStart", windowStart);
+                                  alarmIntent.putExtra("windowEnd", windowEnd);
+                                  alarmIntent.putExtra("windowLabel", label);
+                                  alarmIntent.putExtra("windowKey", windowKey);
+                                  alarmIntent.putExtra("reqIndex", i);
+
+                                  PendingIntent pi = PendingIntent.getBroadcast(
+                                      ctx,
+                                      7100 + i,
+                                      alarmIntent,
+                                      PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                                  );
+                                  CareerOSPopupAlarmReceiver.scheduleExact(ctx, triggerAtMs, pi);
+                                  scheduled++;
+                              } catch (Exception ignored) {}
+                          }
+                      }
+                  }
+
+                  JSObject ret = new JSObject();
+                  ret.put("scheduledCount", scheduled);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void markWindowHandled(PluginCall call) {
+                  String windowKey = call.getString("windowKey", "");
+                  Context ctx = getContext();
+                  SharedPreferences prefs = ctx.getSharedPreferences(CareerOSPopupAlarmReceiver.PREFS_NAME, Context.MODE_PRIVATE);
+                  prefs.edit()
+                      .putString("completed_window_key", windowKey)
+                      .putBoolean("pending_open_checkin", false)
+                      .apply();
+                  NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                  if (nm != null) nm.cancel(CareerOSPopupAlarmReceiver.URGENT_POPUP_NOTIF_ID);
+                  JSObject ret = new JSObject();
+                  ret.put("ok", true);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void consumePendingLaunch(PluginCall call) {
+                  Context ctx = getContext();
+                  SharedPreferences prefs = ctx.getSharedPreferences(CareerOSPopupAlarmReceiver.PREFS_NAME, Context.MODE_PRIVATE);
+                  boolean pending = prefs.getBoolean("pending_open_checkin", false);
+                  JSObject ret = new JSObject();
+                  ret.put("openCheckIn", pending);
+                  if (pending) {
+                      ret.put("windowStart", prefs.getString("pending_window_start", ""));
+                      ret.put("windowEnd", prefs.getString("pending_window_end", ""));
+                      ret.put("checkInDate", prefs.getString("pending_check_in_date", ""));
+                      ret.put("windowLabel", prefs.getString("pending_window_label", ""));
+                      ret.put("reason", prefs.getString("pending_reason", ""));
+                      ret.put("triggeredAtMs", prefs.getLong("pending_triggered_at_ms", 0L));
+                      prefs.edit().putBoolean("pending_open_checkin", false).apply();
+                  }
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void testPopupNow(PluginCall call) {
+                  Context ctx = getContext();
+                  int delaySeconds = call.getInt("delaySeconds", 3);
+                  long triggerAtMs = System.currentTimeMillis() + Math.max(1, delaySeconds) * 1000L;
+
+                  Intent testIntent = new Intent(ctx, CareerOSPopupAlarmReceiver.class);
+                  testIntent.setAction(CareerOSPopupAlarmReceiver.ACTION_TEST_POPUP);
+                  testIntent.putExtra("windowLabel", "Test Hour Check-In");
+                  PendingIntent pi = PendingIntent.getBroadcast(
+                      ctx,
+                      7990,
+                      testIntent,
+                      PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                  );
+                  CareerOSPopupAlarmReceiver.scheduleExact(ctx, triggerAtMs, pi);
+
+                  boolean canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx);
+                  JSObject ret = new JSObject();
+                  ret.put("scheduled", true);
+                  ret.put("canDrawOverlays", canOverlay);
+                  call.resolve(ret);
+              }
+          }
+          `.replace(/^          /gm, '');
+              fs.writeFileSync(popupPluginPath, popupPluginJava, 'utf8');
+
+              // Wire MainActivity lifecycle & intent bridge
+              if (!mainActivity.includes('CareerOSHourlyPopupPlugin.class')) {
+                const extraImports = [
+                  'import android.app.NotificationManager;',
+                  'import android.content.Context;',
+                  'import android.content.Intent;',
+                  'import android.content.SharedPreferences;',
+                  'import android.os.Build;',
+                  'import android.os.Bundle;',
+                ];
+                let importBlock = '';
+                for (const imp of extraImports) {
+                  if (!mainActivity.includes(imp)) {
+                    importBlock += `\n${imp}`;
+                  }
+                }
+                if (importBlock) {
                   mainActivity = mainActivity.replace(
                     `package ${pkgName};`,
-                    `package ${pkgName};\n\nimport android.os.Bundle;`,
+                    `package ${pkgName};${importBlock}`,
                   );
                 }
+
+                const lifecycleHooks = `
+              private void recordLaunchIntent(Intent intent) {
+                  if (intent != null && intent.getBooleanExtra("careeros_open_checkin", false)) {
+                      SharedPreferences prefs = getSharedPreferences(CareerOSPopupAlarmReceiver.PREFS_NAME, Context.MODE_PRIVATE);
+                      prefs.edit()
+                          .putBoolean("pending_open_checkin", true)
+                          .putString("pending_window_start", intent.getStringExtra("windowStart"))
+                          .putString("pending_window_end", intent.getStringExtra("windowEnd"))
+                          .putString("pending_check_in_date", intent.getStringExtra("checkInDate"))
+                          .putString("pending_window_label", intent.getStringExtra("windowLabel"))
+                          .putString("pending_reason", intent.getStringExtra("reason"))
+                          .putLong("pending_triggered_at_ms", System.currentTimeMillis())
+                          .apply();
+                      CareerOSHourlyPopupPlugin.emitLaunchFromIntent(intent);
+                      intent.removeExtra("careeros_open_checkin");
+                  }
+              }
+
+              @Override
+              public void onResume() {
+                  super.onResume();
+                  SharedPreferences prefs = getSharedPreferences(CareerOSPopupAlarmReceiver.PREFS_NAME, Context.MODE_PRIVATE);
+                  prefs.edit()
+                      .putBoolean("is_in_foreground", true)
+                      .putLong("last_foreground_ms", System.currentTimeMillis())
+                      .apply();
+                  NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                  if (nm != null) nm.cancel(CareerOSPopupAlarmReceiver.URGENT_POPUP_NOTIF_ID);
+                  recordLaunchIntent(getIntent());
+              }
+
+              @Override
+              public void onPause() {
+                  SharedPreferences prefs = getSharedPreferences(CareerOSPopupAlarmReceiver.PREFS_NAME, Context.MODE_PRIVATE);
+                  prefs.edit()
+                      .putBoolean("is_in_foreground", false)
+                      .putLong("last_background_ms", System.currentTimeMillis())
+                      .apply();
+                  super.onPause();
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  recordLaunchIntent(intent);
+              }
+          `.replace(/^              /gm, '    ');
+
                 if (mainActivity.includes('super.onCreate(savedInstanceState);')) {
                   mainActivity = mainActivity.replace(
                     'super.onCreate(savedInstanceState);',
-                    'registerPlugin(CareerOSUsageStatsPlugin.class);\n        super.onCreate(savedInstanceState);',
+                    'registerPlugin(CareerOSUsageStatsPlugin.class);\n        registerPlugin(CareerOSHourlyPopupPlugin.class);\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {\n            setShowWhenLocked(true);\n            setTurnScreenOn(true);\n        }\n        super.onCreate(savedInstanceState);\n        recordLaunchIntent(getIntent());',
                   );
                 } else {
                   mainActivity = mainActivity.replace(
                     /public class MainActivity extends BridgeActivity\s*\{/,
-                    'public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(CareerOSUsageStatsPlugin.class);\n        super.onCreate(savedInstanceState);\n    }',
+                    'public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(CareerOSUsageStatsPlugin.class);\n        registerPlugin(CareerOSHourlyPopupPlugin.class);\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {\n            setShowWhenLocked(true);\n            setTurnScreenOn(true);\n        }\n        super.onCreate(savedInstanceState);\n        recordLaunchIntent(getIntent());\n    }',
                   );
+                }
+
+                const lastBrace = mainActivity.lastIndexOf('}');
+                if (lastBrace !== -1) {
+                  mainActivity = mainActivity.slice(0, lastBrace) + '\n' + lifecycleHooks + '\n}\n';
                 }
                 fs.writeFileSync(mainActivityPath, mainActivity, 'utf8');
               }

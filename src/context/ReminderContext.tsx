@@ -1,10 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { App as CapApp } from '@capacitor/app';
 import { authFetch } from '../lib/firebase.ts';
 import {
   computeCurrentWindow,
+  computeUpcomingHourEnds,
   DEFAULT_TIMEZONE,
   getNotificationPermission,
   getZonedDateParts,
+  isNativeCapacitor,
   isWithinActiveHours,
   isWithinQuietHours,
   requestNotificationPermission,
@@ -13,6 +16,18 @@ import {
   syncNativeSchedule,
   type PermissionStateLabel,
 } from '../lib/notifications.ts';
+import {
+  attachNativeCheckInLaunchListener,
+  consumePendingCheckInLaunch,
+  getNativePopupPermissions,
+  markNativeWindowHandled,
+  openFullScreenIntentSettings,
+  openOverlayPermissionSettings,
+  scheduleNativeEndOfHourPopups,
+  triggerNativePopupTest,
+  type NativeCheckInLaunchPayload,
+  type NativePopupPermissions,
+} from '../lib/nativePopup.ts';
 import { getLocalKV, queueMutation, setLocalKV } from '../lib/syncEngine.ts';
 import { offlineDb } from '../lib/offlineDb.ts';
 import type {
@@ -29,6 +44,16 @@ import {
 } from '../lib/timeTrackerSync.ts';
 import { useAuth } from './AuthContext.tsx';
 import { useToast } from './ToastContext.tsx';
+
+export interface DevicePopupSettings {
+  autoPopupOnEndOfHour: boolean;
+  autoPopupDelayMinutes: number;
+}
+
+const DEFAULT_POPUP_SETTINGS: DevicePopupSettings = {
+  autoPopupOnEndOfHour: true,
+  autoPopupDelayMinutes: 1,
+};
 
 const DEFAULT_PREFS: ReminderPreferences = {
   enabled: true,
@@ -93,15 +118,26 @@ export interface CheckInSubmitPayload {
   attachment?: PendingCheckInFile | null;
 }
 
+interface PendingPopupMeta {
+  windowKey: string;
+  checkInDate: string;
+  windowStart: string;
+  windowEnd: string;
+  notifiedAt: number;
+  wasAwayWhenNotified: boolean;
+}
+
 interface ReminderContextValue {
   preferences: ReminderPreferences;
+  popupSettings: DevicePopupSettings;
+  nativePopupPerms: NativePopupPermissions;
   permission: PermissionStateLabel;
   todayCheckIns: HourlyCheckIn[];
   pendingCheckIns: HourlyCheckIn[];
   overdueSlots: OverdueSlot[];
   overdueCount: number;
   escalationLevel: 'none' | 'warning' | 'escalated';
-  currentWindow: { checkInDate: string; windowStart: string; windowEnd: string; label: string };
+  currentWindow: { checkInDate: string; windowStart: string; windowEnd: string; label: string; endMs?: number };
   targetCheckIn: HourlyCheckIn | null;
   modalOpen: boolean;
   dueBanner: boolean;
@@ -110,8 +146,13 @@ interface ReminderContextValue {
   openOverdueSlot: (slot: OverdueSlot) => void;
   closeCheckIn: () => void;
   savePreferences: (patch: Partial<ReminderPreferences>) => Promise<void>;
+  savePopupSettings: (patch: Partial<DevicePopupSettings>) => Promise<void>;
+  refreshNativePopupPerms: () => Promise<NativePopupPermissions>;
+  openOverlayPermission: () => Promise<void>;
+  openFullScreenPermission: () => Promise<void>;
   enableNotifications: () => Promise<PermissionStateLabel>;
   sendTestNotification: () => Promise<void>;
+  sendTestPopup: () => Promise<void>;
   pauseReminders: () => Promise<void>;
   resumeReminders: () => Promise<void>;
   submitCheckIn: (payload: CheckInSubmitPayload) => Promise<{ syncedTimelineMinutes: number; appliedGoalUpdate: boolean }>;
@@ -133,6 +174,12 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
   const userId = user?.uid || '';
 
   const [preferences, setPreferences] = useState<ReminderPreferences>(DEFAULT_PREFS);
+  const [popupSettings, setPopupSettings] = useState<DevicePopupSettings>(DEFAULT_POPUP_SETTINGS);
+  const [nativePopupPerms, setNativePopupPerms] = useState<NativePopupPermissions>({
+    canDrawOverlays: false,
+    canUseFullScreenIntent: false,
+    canScheduleExactAlarms: false,
+  });
   const [permission, setPermission] = useState<PermissionStateLabel>('default');
   const [todayCheckIns, setTodayCheckIns] = useState<HourlyCheckIn[]>([]);
   const [pendingCheckIns, setPendingCheckIns] = useState<HourlyCheckIn[]>([]);
@@ -146,9 +193,18 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
   const notifiedSnoozeRef = useRef<string>('');
   const lastFollowUpAtRef = useRef<number>(0);
   const lastEscalationKeyRef = useRef<string>('');
+  const autoPopupShownKeysRef = useRef<Set<string>>(new Set());
+  const dismissedKeysRef = useRef<Set<string>>(new Set());
+  const pendingPopupMetaRef = useRef<PendingPopupMeta | null>(null);
+  const testPopupTimerRef = useRef<number | null>(null);
 
   const tz = preferences.timezone || DEFAULT_TIMEZONE;
-  const currentWindow = computeCurrentWindow(nowTick, preferences.intervalMinutes, tz);
+  const currentWindow = computeCurrentWindow(
+    nowTick,
+    preferences.intervalMinutes,
+    tz,
+    preferences.activeStartHour,
+  );
   const overdueSlots = computeOverdueSlots({
     date: getZonedDateParts(nowTick, tz).date,
     preferences,
@@ -159,15 +215,169 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
   const escalationLevel: 'none' | 'warning' | 'escalated' =
     overdueCount >= 2 ? 'escalated' : overdueCount === 1 ? 'warning' : 'none';
 
+  const isWindowAlreadyHandled = useCallback(
+    (checkInDate: string, windowStart: string, checkInsList: HourlyCheckIn[] = todayCheckIns) => {
+      const existing = checkInsList.find(
+        (c) => c.checkInDate === checkInDate && c.windowStart === windowStart,
+      );
+      if (!existing) return false;
+      const nowMs = Date.now();
+      return (
+        existing.accountabilityStatus === 'Evidence submitted' ||
+        existing.accountabilityStatus === 'Under review' ||
+        existing.accountabilityStatus === 'Verified' ||
+        existing.accountabilityStatus === 'Evidence required' ||
+        existing.accountabilityStatus === 'Needs correction' ||
+        existing.accountabilityStatus === 'On hold' ||
+        (existing.accountabilityStatus === 'Snoozed' &&
+          Boolean(existing.rescheduledFor) &&
+          Date.parse(existing.rescheduledFor as string) > nowMs)
+      );
+    },
+    [todayCheckIns],
+  );
+
+  const openWindowPopup = useCallback(
+    (opts: {
+      checkInDate?: string;
+      windowStart?: string;
+      windowEnd?: string;
+      force?: boolean;
+    } = {}) => {
+      const winDate = opts.checkInDate || currentWindow.checkInDate;
+      const winStart = opts.windowStart || currentWindow.windowStart;
+      const winEnd = opts.windowEnd || currentWindow.windowEnd;
+      const winKey = `${winDate}:${winStart}`;
+
+      if (!opts.force) {
+        if (dismissedKeysRef.current.has(winKey)) return;
+        if (isWindowAlreadyHandled(winDate, winStart)) return;
+        // Do not interrupt if user already has another dialog open
+        if (document.querySelector('[role="dialog"]')) return;
+      }
+
+      autoPopupShownKeysRef.current.add(winKey);
+      const existing =
+        todayCheckIns.find((c) => c.checkInDate === winDate && c.windowStart === winStart) ||
+        pendingCheckIns.find((c) => c.checkInDate === winDate && c.windowStart === winStart) ||
+        null;
+
+      if (existing) {
+        setTargetCheckIn(existing);
+        setModalOpen(true);
+        return;
+      }
+
+      if (opts.windowStart && opts.windowStart !== currentWindow.windowStart) {
+        setTargetCheckIn({
+          id: `local-overdue-${winDate}-${winStart}`,
+          checkInDate: winDate,
+          windowStart: winStart,
+          windowEnd: winEnd,
+          status: 'awaiting',
+          accountabilityStatus: 'Awaiting response',
+          category: 'Others',
+          summary: `End-of-hour check-in (${winStart}–${winEnd})`,
+          activityPerformed: '',
+          workCompleted: '',
+          actualMinutes: preferences.intervalMinutes || 60,
+          estimatedMinutes: preferences.intervalMinutes || 60,
+          linkedSkillId: null,
+          linkedProjectId: null,
+          linkedGoalId: null,
+          evidenceType: '',
+          evidenceUrl: '',
+          evidenceId: null,
+          noEvidenceReason: '',
+          completionStatus: 'Not Started',
+          snoozeCount: 0,
+          holdReason: '',
+          rescheduledFor: null,
+          historyJson: [
+            {
+              at: new Date().toISOString(),
+              action: 'Auto-opened after end-of-hour notification',
+              toStatus: 'Awaiting response',
+            },
+          ],
+          isSelfReported: true,
+          snoozedUntil: null,
+          createdAt: new Date().toISOString(),
+        });
+      } else {
+        setTargetCheckIn(null);
+      }
+      setModalOpen(true);
+    },
+    [
+      currentWindow.checkInDate,
+      currentWindow.windowStart,
+      currentWindow.windowEnd,
+      isWindowAlreadyHandled,
+      pendingCheckIns,
+      preferences.intervalMinutes,
+      todayCheckIns,
+    ],
+  );
+
+  const syncAllNativeAlarms = useCallback(
+    async (
+      prefs: ReminderPreferences,
+      devPopup: DevicePopupSettings,
+      checkInsList: HourlyCheckIn[] = todayCheckIns,
+    ) => {
+      if (!isNativeCapacitor()) return;
+      await syncNativeSchedule(prefs);
+      const upcoming = computeUpcomingHourEnds({
+        now: new Date(),
+        intervalMinutes: prefs.intervalMinutes,
+        activeStartHour: prefs.activeStartHour,
+        activeEndHour: prefs.activeEndHour,
+        quietStartHour: prefs.quietStartHour,
+        quietEndHour: prefs.quietEndHour,
+        timezone: prefs.timezone || DEFAULT_TIMEZONE,
+        count: 14,
+      }).filter((slot) => !isWindowAlreadyHandled(slot.checkInDate, slot.windowStart, checkInsList));
+
+      await scheduleNativeEndOfHourPopups({
+        enabled: prefs.enabled,
+        paused: prefs.paused,
+        autoPopupEnabled: devPopup.autoPopupOnEndOfHour,
+        delayMinutes: devPopup.autoPopupDelayMinutes,
+        slots: upcoming,
+      });
+    },
+    [isWindowAlreadyHandled, todayCheckIns],
+  );
+
+  const refreshNativePopupPerms = useCallback(async () => {
+    const perms = await getNativePopupPermissions();
+    setNativePopupPerms(perms);
+    return perms;
+  }, []);
+
   const loadLocalAndRemote = useCallback(async () => {
-    const perm = await getNotificationPermission();
+    const [perm, nativePerms] = await Promise.all([
+      getNotificationPermission(),
+      getNativePopupPermissions(),
+    ]);
     setPermission(perm);
+    setNativePopupPerms(nativePerms);
     if (!userId) return;
 
-    const cachedPrefs = await getLocalKV<ReminderPreferences>(userId, 'reminderPrefs');
-    const activeTz = cachedPrefs?.timezone || DEFAULT_TIMEZONE;
-    if (cachedPrefs) setPreferences({ ...DEFAULT_PREFS, ...cachedPrefs });
+    const [cachedPrefs, cachedPopup, savedPendingMeta] = await Promise.all([
+      getLocalKV<ReminderPreferences>(userId, 'reminderPrefs'),
+      getLocalKV<DevicePopupSettings>(userId, 'devicePopupSettings'),
+      getLocalKV<PendingPopupMeta | null>(userId, 'pendingPopupAfterNotif'),
+    ]);
 
+    const activePrefs = cachedPrefs ? { ...DEFAULT_PREFS, ...cachedPrefs } : DEFAULT_PREFS;
+    const activePopup = cachedPopup ? { ...DEFAULT_POPUP_SETTINGS, ...cachedPopup } : DEFAULT_POPUP_SETTINGS;
+    if (cachedPrefs) setPreferences(activePrefs);
+    if (cachedPopup) setPopupSettings(activePopup);
+    if (savedPendingMeta) pendingPopupMetaRef.current = savedPendingMeta;
+
+    const activeTz = activePrefs.timezone || DEFAULT_TIMEZONE;
     const todayStr = getZonedDateParts(new Date(), activeTz).date;
     const cachedCheckIns = await getLocalKV<HourlyCheckIn[]>(userId, `checkIns:${todayStr}`);
     if (cachedCheckIns) setTodayCheckIns(cachedCheckIns);
@@ -182,34 +392,174 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
           authFetch(`/api/v1/reminders/check-ins?date=${todayStr}`),
           authFetch('/api/v1/reminders/check-ins?status=pending'),
         ]);
+        let nextPrefs = activePrefs;
+        let nextTodayCheckIns = cachedCheckIns ?? [];
         if (pRes.ok) {
           const pData = await pRes.json();
           if (pData.preferences) {
-            const mergedPrefs = { ...DEFAULT_PREFS, ...pData.preferences };
-            setPreferences(mergedPrefs);
-            await setLocalKV(userId, 'reminderPrefs', mergedPrefs);
-            await syncNativeSchedule(mergedPrefs);
+            nextPrefs = { ...DEFAULT_PREFS, ...pData.preferences };
+            setPreferences(nextPrefs);
+            await setLocalKV(userId, 'reminderPrefs', nextPrefs);
           }
         }
         if (cRes.ok) {
           const cData = await cRes.json();
-          setTodayCheckIns(cData.items ?? []);
-          await setLocalKV(userId, `checkIns:${todayStr}`, cData.items ?? []);
+          nextTodayCheckIns = cData.items ?? [];
+          setTodayCheckIns(nextTodayCheckIns);
+          await setLocalKV(userId, `checkIns:${todayStr}`, nextTodayCheckIns);
         }
         if (pendRes.ok) {
           const pendData = await pendRes.json();
           setPendingCheckIns(pendData.items ?? []);
           await setLocalKV(userId, 'pendingCheckIns', pendData.items ?? []);
         }
+        await syncAllNativeAlarms(nextPrefs, activePopup, nextTodayCheckIns);
       } catch {
         // Offline — stay on cached prefs and check-ins
       }
+    } else {
+      await syncAllNativeAlarms(activePrefs, activePopup, cachedCheckIns ?? []);
     }
-  }, [userId]);
+  }, [userId, syncAllNativeAlarms]);
 
   useEffect(() => {
     loadLocalAndRemote();
   }, [loadLocalAndRemote]);
+
+  // Keep native Android alarms in sync whenever schedule or popup settings change
+  useEffect(() => {
+    if (!userId || !isNativeCapacitor()) return;
+    syncAllNativeAlarms(preferences, popupSettings, todayCheckIns).catch(() => {});
+  }, [userId, preferences, popupSettings, todayCheckIns, syncAllNativeAlarms]);
+
+  // Handle native Android alarm launches (cold start + warm onNewIntent) + web notification clicks
+  useEffect(() => {
+    if (!userId) return;
+
+    const handleLaunchPayload = (payload: NativeCheckInLaunchPayload | null) => {
+      if (!payload || !payload.openCheckIn) return;
+      openWindowPopup({
+        checkInDate: payload.checkInDate || currentWindow.checkInDate,
+        windowStart: payload.windowStart || currentWindow.windowStart,
+        windowEnd: payload.windowEnd || currentWindow.windowEnd,
+        force: true,
+      });
+    };
+
+    consumePendingCheckInLaunch().then(handleLaunchPayload).catch(() => {});
+    const unsubNative = attachNativeCheckInLaunchListener(handleLaunchPayload);
+
+    const onWebNotifClick = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ windowStart?: string; windowEnd?: string; checkInDate?: string }>).detail;
+      openWindowPopup({
+        checkInDate: detail?.checkInDate,
+        windowStart: detail?.windowStart,
+        windowEnd: detail?.windowEnd,
+        force: true,
+      });
+    };
+    window.addEventListener('careeros:open-checkin', onWebNotifClick);
+
+    return () => {
+      unsubNative();
+      window.removeEventListener('careeros:open-checkin', onWebNotifClick);
+    };
+  }, [userId, openWindowPopup, currentWindow.checkInDate, currentWindow.windowStart, currentWindow.windowEnd]);
+
+  // When returning to the app after an end-of-hour notification or missed hour, pop open the check-in modal
+  useEffect(() => {
+    if (!userId) return;
+
+    const evaluateAutoPopupOnReturn = async () => {
+      const now = new Date();
+      setNowTick(now);
+      const perms = await getNativePopupPermissions();
+      setNativePopupPerms(perms);
+
+      // Check if native pending launch arrived while returning
+      const pendingLaunch = await consumePendingCheckInLaunch();
+      if (pendingLaunch?.openCheckIn) {
+        openWindowPopup({
+          checkInDate: pendingLaunch.checkInDate,
+          windowStart: pendingLaunch.windowStart,
+          windowEnd: pendingLaunch.windowEnd,
+          force: true,
+        });
+        return;
+      }
+
+      if (!preferences.enabled || preferences.paused || !popupSettings.autoPopupOnEndOfHour) return;
+      const activeTz = preferences.timezone || DEFAULT_TIMEZONE;
+      if (
+        isWithinQuietHours(now, preferences.quietStartHour, preferences.quietEndHour, activeTz) ||
+        !isWithinActiveHours(now, preferences.activeStartHour, preferences.activeEndHour, activeTz)
+      ) {
+        return;
+      }
+
+      const meta = pendingPopupMetaRef.current || (await getLocalKV<PendingPopupMeta | null>(userId, 'pendingPopupAfterNotif'));
+      if (meta && !isWindowAlreadyHandled(meta.checkInDate, meta.windowStart)) {
+        const delayMs = Math.max(0, popupSettings.autoPopupDelayMinutes) * 60_000;
+        const elapsed = now.getTime() - meta.notifiedAt;
+        if (meta.wasAwayWhenNotified || elapsed >= delayMs) {
+          openWindowPopup({
+            checkInDate: meta.checkInDate,
+            windowStart: meta.windowStart,
+            windowEnd: meta.windowEnd,
+          });
+          return;
+        }
+      }
+
+      const win = computeCurrentWindow(now, preferences.intervalMinutes, activeTz, preferences.activeStartHour);
+      const winKey = `${win.checkInDate}:${win.windowStart}`;
+      if (!isWindowAlreadyHandled(win.checkInDate, win.windowStart) && !autoPopupShownKeysRef.current.has(winKey)) {
+        openWindowPopup({
+          checkInDate: win.checkInDate,
+          windowStart: win.windowStart,
+          windowEnd: win.windowEnd,
+        });
+      }
+    };
+
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        evaluateAutoPopupOnReturn().catch(() => {});
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    window.addEventListener('focus', onVisibilityOrFocus);
+
+    let capRemoved = false;
+    let capHandle: { remove: () => Promise<void> } | null = null;
+    if (isNativeCapacitor()) {
+      CapApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          evaluateAutoPopupOnReturn().catch(() => {});
+        }
+      })
+        .then((h) => {
+          if (capRemoved) h.remove().catch(() => {});
+          else capHandle = h;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      capRemoved = true;
+      capHandle?.remove().catch(() => {});
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+    };
+  }, [
+    userId,
+    preferences,
+    popupSettings.autoPopupOnEndOfHour,
+    popupSettings.autoPopupDelayMinutes,
+    isWindowAlreadyHandled,
+    openWindowPopup,
+  ]);
 
   // Periodic reminder evaluation (deduplicated per window & persisted across restarts)
   useEffect(() => {
@@ -240,12 +590,36 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         if (notifiedSnoozeRef.current !== snKey && lastSnKey !== snKey) {
           notifiedSnoozeRef.current = snKey;
           await setLocalKV(userId, 'lastNotifiedSnoozeKey', snKey);
+          const meta: PendingPopupMeta = {
+            windowKey: `${dueSnoozed.checkInDate}:${dueSnoozed.windowStart}`,
+            checkInDate: dueSnoozed.checkInDate,
+            windowStart: dueSnoozed.windowStart,
+            windowEnd: dueSnoozed.windowEnd,
+            notifiedAt: now.getTime(),
+            wasAwayWhenNotified: typeof document !== 'undefined' && document.visibilityState !== 'visible',
+          };
+          pendingPopupMetaRef.current = meta;
+          await setLocalKV(userId, 'pendingPopupAfterNotif', meta);
           if (permission === 'granted') {
             await showReminderNotification(
               'CareerOS Snoozed Check-In Due',
               `Your snoozed check-in (${dueSnoozed.windowStart}–${dueSnoozed.windowEnd}) is waiting for your report.`,
               `careeros-snooze-${snKey}`,
+              'checkin',
+              {
+                checkInDate: dueSnoozed.checkInDate,
+                windowStart: dueSnoozed.windowStart,
+                windowEnd: dueSnoozed.windowEnd,
+                windowLabel: `${dueSnoozed.windowStart}–${dueSnoozed.windowEnd}`,
+              },
             );
+          }
+          if (popupSettings.autoPopupOnEndOfHour && document.visibilityState === 'visible') {
+            openWindowPopup({
+              checkInDate: dueSnoozed.checkInDate,
+              windowStart: dueSnoozed.windowStart,
+              windowEnd: dueSnoozed.windowEnd,
+            });
           }
         }
       }
@@ -336,35 +710,28 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         const msSinceLast = now.getTime() - lastFollowUpAtRef.current;
         if (lastFollowUpAtRef.current === 0 || msSinceLast >= followUpMin * 60 * 1000) {
           lastFollowUpAtRef.current = now.getTime();
+          const latestOverdue = overdueNow[overdueNow.length - 1];
           if (permission === 'granted') {
             await showReminderNotification(
               overdueNow.length >= 2
                 ? `Urgent Catch-Up: ${overdueNow.length} Overdue Hours`
                 : `CareerOS Follow-Up: 1 Overdue Check-In`,
-              `Catch up on missed window ${overdueNow[overdueNow.length - 1].label} with report or interruption reason.`,
+              `Catch up on missed window ${latestOverdue.label} with report or interruption reason.`,
               `careeros-followup-${zonedNow.date}-${Math.floor(now.getTime() / (followUpMin * 60 * 1000))}`,
+              'checkin',
+              {
+                checkInDate: zonedNow.date,
+                windowStart: latestOverdue.windowStart,
+                windowEnd: latestOverdue.windowEnd,
+                windowLabel: latestOverdue.label,
+              },
             );
           }
         }
       }
 
-      const win = computeCurrentWindow(now, preferences.intervalMinutes, activeTz);
-      const existingWin = todayCheckIns.find(
-        (c) => c.checkInDate === win.checkInDate && c.windowStart === win.windowStart,
-      );
-      const alreadyReportedOrHeld =
-        existingWin &&
-        (existingWin.accountabilityStatus === 'Evidence submitted' ||
-          existingWin.accountabilityStatus === 'Under review' ||
-          existingWin.accountabilityStatus === 'Verified' ||
-          existingWin.accountabilityStatus === 'Evidence required' ||
-          existingWin.accountabilityStatus === 'Needs correction' ||
-          existingWin.accountabilityStatus === 'On hold' ||
-          (existingWin.accountabilityStatus === 'Snoozed' &&
-            existingWin.rescheduledFor &&
-            Date.parse(existingWin.rescheduledFor) > now.getTime()));
-
-      if (alreadyReportedOrHeld) {
+      const win = computeCurrentWindow(now, preferences.intervalMinutes, activeTz, preferences.activeStartHour);
+      if (isWindowAlreadyHandled(win.checkInDate, win.windowStart)) {
         if (!dueSnoozed) setDueBanner(false);
         return;
       }
@@ -372,30 +739,80 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
       const winKey = `${win.checkInDate}:${win.windowStart}`;
       const lastNotifWin = await getLocalKV<string>(userId, 'lastNotifiedWindowKey');
       setDueBanner(true);
+      const isHidden = typeof document !== 'undefined' && document.visibilityState !== 'visible';
+
       if (notifiedWindowRef.current !== winKey && lastNotifWin !== winKey) {
         notifiedWindowRef.current = winKey;
         await setLocalKV(userId, 'lastNotifiedWindowKey', winKey);
+        const meta: PendingPopupMeta = {
+          windowKey: winKey,
+          checkInDate: win.checkInDate,
+          windowStart: win.windowStart,
+          windowEnd: win.windowEnd,
+          notifiedAt: now.getTime(),
+          wasAwayWhenNotified: isHidden,
+        };
+        pendingPopupMetaRef.current = meta;
+        await setLocalKV(userId, 'pendingPopupAfterNotif', meta);
+
         if (permission === 'granted') {
           await showReminderNotification(
-            'What did you do during the last hour?',
+            `Hour Ended (${win.label}) — Check-In Due`,
             `Record ${win.label} under Communication, Full-Stack, AI Engineering, DSA, or Others.`,
             `careeros-checkin-${winKey}`,
+            'checkin',
+            {
+              checkInDate: win.checkInDate,
+              windowStart: win.windowStart,
+              windowEnd: win.windowEnd,
+              windowLabel: win.label,
+            },
           );
+        }
+
+        // If user is currently in the app when hour ends, pop open immediately (if auto-popup is on)
+        if (popupSettings.autoPopupOnEndOfHour && !isHidden && !autoPopupShownKeysRef.current.has(winKey)) {
+          openWindowPopup({
+            checkInDate: win.checkInDate,
+            windowStart: win.windowStart,
+            windowEnd: win.windowEnd,
+          });
+        }
+      } else if (popupSettings.autoPopupOnEndOfHour && !autoPopupShownKeysRef.current.has(winKey)) {
+        // Delayed fallback after notification if user still hasn't checked in or dismissed
+        const meta = pendingPopupMetaRef.current;
+        const delayMs = Math.max(0, popupSettings.autoPopupDelayMinutes) * 60_000;
+        if (meta && meta.windowKey === winKey && now.getTime() - meta.notifiedAt >= delayMs && !isHidden) {
+          openWindowPopup({
+            checkInDate: win.checkInDate,
+            windowStart: win.windowStart,
+            windowEnd: win.windowEnd,
+          });
         }
       }
     };
 
     check();
-    const id = window.setInterval(check, 30_000);
+    const id = window.setInterval(check, 20_000);
     return () => window.clearInterval(id);
-  }, [userId, preferences, todayCheckIns, pendingCheckIns, permission]);
+  }, [
+    userId,
+    preferences,
+    popupSettings.autoPopupOnEndOfHour,
+    popupSettings.autoPopupDelayMinutes,
+    todayCheckIns,
+    pendingCheckIns,
+    permission,
+    isWindowAlreadyHandled,
+    openWindowPopup,
+  ]);
 
   const savePreferences = useCallback(
     async (patch: Partial<ReminderPreferences>) => {
       const next = { ...preferences, ...patch };
       setPreferences(next);
       if (userId) await setLocalKV(userId, 'reminderPrefs', next);
-      await syncNativeSchedule(next);
+      await syncAllNativeAlarms(next, popupSettings, todayCheckIns);
 
       if (typeof navigator !== 'undefined' && navigator.onLine && userId) {
         try {
@@ -412,22 +829,51 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         toast.info('Saved reminder settings locally');
       }
     },
-    [preferences, userId, toast],
+    [preferences, popupSettings, todayCheckIns, syncAllNativeAlarms, userId, toast],
   );
+
+  const savePopupSettings = useCallback(
+    async (patch: Partial<DevicePopupSettings>) => {
+      const next = { ...popupSettings, ...patch };
+      setPopupSettings(next);
+      if (userId) await setLocalKV(userId, 'devicePopupSettings', next);
+      await syncAllNativeAlarms(preferences, next, todayCheckIns);
+      toast.success(
+        next.autoPopupOnEndOfHour
+          ? `Screen pop-up active (${next.autoPopupDelayMinutes === 0 ? 'immediate' : `${next.autoPopupDelayMinutes}m after notification`})`
+          : 'Auto screen pop-up turned off',
+      );
+    },
+    [popupSettings, preferences, todayCheckIns, syncAllNativeAlarms, userId, toast],
+  );
+
+  const openOverlayPermission = useCallback(async () => {
+    const opened = await openOverlayPermissionSettings();
+    if (!opened) {
+      toast.info('Open Android Settings → Apps → CareerOS → Display over other apps.');
+    }
+  }, [toast]);
+
+  const openFullScreenPermission = useCallback(async () => {
+    const opened = await openFullScreenIntentSettings();
+    if (!opened) {
+      toast.info('Open Android Settings → Apps → CareerOS → Notifications.');
+    }
+  }, [toast]);
 
   const enableNotifications = useCallback(async () => {
     const result = await requestNotificationPermission();
     setPermission(result);
     if (result === 'granted') {
       toast.success('Notifications enabled');
-      await syncNativeSchedule(preferences);
+      await syncAllNativeAlarms(preferences, popupSettings, todayCheckIns);
     } else if (result === 'denied') {
       toast.error('Notifications are blocked in your browser/OS. Background delivery is unavailable; in-app prompts remain active.');
     } else {
       toast.info('Notifications are unavailable in this browser. In-app check-ins remain active.');
     }
     return result;
-  }, [preferences, toast]);
+  }, [preferences, popupSettings, todayCheckIns, syncAllNativeAlarms, toast]);
 
   const sendTestNotification = useCallback(async () => {
     let activePerm = permission;
@@ -450,6 +896,28 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
       toast.info('Notification triggered — check your browser/OS notification tray.');
     }
   }, [permission, preferences.intervalMinutes, preferences.timezone, toast]);
+
+  const sendTestPopup = useCallback(async () => {
+    if (isNativeCapacitor()) {
+      const res = await triggerNativePopupTest(3);
+      if (res.scheduled) {
+        toast.info(
+          res.canDrawOverlays
+            ? 'Minimize or lock your phone — CareerOS check-in will pop up on screen in 3 seconds!'
+            : 'Full-screen alarm scheduled in 3s. Grant "Display over other apps" to pop over other open apps.',
+        );
+      } else {
+        openWindowPopup({ force: true });
+      }
+      return;
+    }
+
+    toast.info('Pop-up test will open Check-In on screen in 3 seconds…');
+    if (testPopupTimerRef.current) window.clearTimeout(testPopupTimerRef.current);
+    testPopupTimerRef.current = window.setTimeout(() => {
+      openWindowPopup({ force: true });
+    }, 3000);
+  }, [openWindowPopup, toast]);
 
   const pauseReminders = useCallback(async () => {
     await savePreferences({ paused: true });
@@ -602,6 +1070,10 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
       };
 
       await mergeLocalCheckIn(optimistic);
+      const handledKey = `${win.checkInDate}:${win.windowStart}`;
+      pendingPopupMetaRef.current = null;
+      if (userId) setLocalKV(userId, 'pendingPopupAfterNotif', null).catch(() => {});
+      markNativeWindowHandled(handledKey).catch(() => {});
 
       const syncCategory = normalizeToFixedCategory(payload.category, payload.activityPerformed);
       const syncSlot = parseHourSlotFromWindow(win.windowStart);
@@ -759,6 +1231,10 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
       };
 
       await mergeLocalCheckIn(optimistic);
+      const handledKey = `${win.checkInDate}:${win.windowStart}`;
+      pendingPopupMetaRef.current = null;
+      if (userId) setLocalKV(userId, 'pendingPopupAfterNotif', null).catch(() => {});
+      markNativeWindowHandled(handledKey).catch(() => {});
 
       const serverId = target?.id && !target.id.startsWith('local-') ? target.id : null;
       const body = {
@@ -863,6 +1339,10 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
       };
 
       await mergeLocalCheckIn(optimistic);
+      const handledKey = `${win.checkInDate}:${win.windowStart}`;
+      pendingPopupMetaRef.current = null;
+      if (userId) setLocalKV(userId, 'pendingPopupAfterNotif', null).catch(() => {});
+      markNativeWindowHandled(handledKey).catch(() => {});
 
       const serverId = target?.id && !target.id.startsWith('local-') ? target.id : null;
       const body = {
@@ -951,6 +1431,8 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
     <ReminderContext.Provider
       value={{
         preferences,
+        popupSettings,
+        nativePopupPerms,
         permission,
         todayCheckIns,
         pendingCheckIns,
@@ -1010,12 +1492,23 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
           setModalOpen(true);
         },
         closeCheckIn: () => {
+          const activeWin = targetCheckIn
+            ? `${targetCheckIn.checkInDate}:${targetCheckIn.windowStart}`
+            : `${currentWindow.checkInDate}:${currentWindow.windowStart}`;
+          dismissedKeysRef.current.add(activeWin);
+          pendingPopupMetaRef.current = null;
+          if (userId) setLocalKV(userId, 'pendingPopupAfterNotif', null).catch(() => {});
           setTargetCheckIn(null);
           setModalOpen(false);
         },
         savePreferences,
+        savePopupSettings,
+        refreshNativePopupPerms,
+        openOverlayPermission,
+        openFullScreenPermission,
         enableNotifications,
         sendTestNotification,
+        sendTestPopup,
         pauseReminders,
         resumeReminders,
         submitCheckIn,

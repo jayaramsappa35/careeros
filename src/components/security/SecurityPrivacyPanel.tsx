@@ -17,6 +17,7 @@ import { getOrCreateDeviceSessionKey } from '../../lib/securityClient.ts';
 import {
   ConfirmModal,
   DangerButton,
+  ErrorBanner,
   Field,
   PrimaryButton,
   SecondaryButton,
@@ -58,6 +59,7 @@ export function SecurityPrivacyPanel() {
 
   const [data, setData] = useState<SecurityOverview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [timeoutMins, setTimeoutMins] = useState('60');
 
   // 2FA setup flow state
@@ -86,11 +88,29 @@ export function SecurityPrivacyPanel() {
       const res = await authFetch('/api/v1/security/overview', {
         headers: { 'X-CareerOS-Session': sessionKey },
       });
-      if (res.ok) {
-        const json = (await res.json()) as SecurityOverview;
-        setData(json);
-        setTimeoutMins(String(json.settings.idleTimeoutMinutes));
+      if (!res.ok) {
+        setError(`Could not load security settings (HTTP ${res.status}).`);
+        return;
       }
+      const raw = (await res.json()) as Partial<SecurityOverview>;
+      const normalized: SecurityOverview = {
+        settings: {
+          idleTimeoutMinutes: raw.settings?.idleTimeoutMinutes ?? 60,
+          twoFactorEnabled: Boolean(raw.settings?.twoFactorEnabled),
+          requireMfaForSensitive: Boolean(raw.settings?.requireMfaForSensitive),
+          remainingRecoveryCodes: raw.settings?.remainingRecoveryCodes ?? 0,
+          last2faVerifiedAt: raw.settings?.last2faVerifiedAt ?? null,
+        },
+        sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
+        authProvider: raw.authProvider || 'password',
+        emailVerified: Boolean(raw.emailVerified),
+        encryptionKeyConfigured: Boolean(raw.encryptionKeyConfigured),
+      };
+      setData(normalized);
+      setTimeoutMins(String(normalized.settings.idleTimeoutMinutes));
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load security overview.');
     } finally {
       setLoading(false);
     }
@@ -219,6 +239,7 @@ export function SecurityPrivacyPanel() {
 
   return (
     <div className="space-y-5">
+      {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
       <SurfaceCard className="p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -230,7 +251,7 @@ export function SecurityPrivacyPanel() {
               Strict account isolation, optional authenticator-app 2FA, active device control, auto-expiration, and encrypted backups.
             </p>
           </div>
-          {data && (
+          {data?.settings && (
             <span
               className={`text-xs font-semibold px-3 py-1 rounded-lg ${
                 data.settings.twoFactorEnabled
@@ -255,7 +276,7 @@ export function SecurityPrivacyPanel() {
                 Works with Google Authenticator, Authy, 1Password, or Bitwarden. Secrets are encrypted at rest.
               </p>
             </div>
-            {!data?.settings.twoFactorEnabled && !setupSecret && (
+            {!data?.settings?.twoFactorEnabled && !setupSecret && (
               <SecondaryButton onClick={startTwoFactorSetup} className="text-sm">
                 Enable 2FA
               </SecondaryButton>
@@ -328,9 +349,9 @@ export function SecurityPrivacyPanel() {
             </div>
           )}
 
-          {data?.settings.twoFactorEnabled && (
+          {data?.settings?.twoFactorEnabled && (
             <form onSubmit={disable2FA} className="flex flex-wrap items-end gap-3 pt-1">
-              <Field label={`Disable 2FA (${data.settings.remainingRecoveryCodes} recovery codes left)`}>
+              <Field label={`Disable 2FA (${data?.settings?.remainingRecoveryCodes ?? 0} recovery codes left)`}>
                 <input
                   className={`${inputClass} w-52 font-mono`}
                   value={disableCode}
@@ -426,7 +447,7 @@ export function SecurityPrivacyPanel() {
                       </div>
                     </div>
                     {!s.isRevoked && !s.isCurrent && (
-                      <SecondaryButton onClick={() => revokeSession(s.id)} className="min-h-[34px] text-xs">
+                      <SecondaryButton onClick={() => revokeSession(s.id)} className="min-h-[44px] text-xs">
                         Revoke
                       </SecondaryButton>
                     )}

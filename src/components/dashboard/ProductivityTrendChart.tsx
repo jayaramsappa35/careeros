@@ -151,7 +151,7 @@ export function ProductivityTrendChart({ days }: { days: HeatmapDay[] }) {
   }, [series]);
 
   return (
-    <SurfaceCard className="p-5 flex flex-col justify-between gap-4">
+    <SurfaceCard className="p-5 flex flex-col justify-between gap-4 min-w-0">
       <div className="space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -238,7 +238,7 @@ export function ProductivityTrendChart({ days }: { days: HeatmapDay[] }) {
       </div>
 
       {stats.hasData ? (
-        <div className="h-64 w-full">
+        <div className="h-64 w-full min-w-0">
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={series} margin={{ top: 10, right: 10, left: -18, bottom: 0 }}>
               <defs>

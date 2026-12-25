@@ -382,7 +382,7 @@ export function FocusTimerDrawer({
                 </Field>
               </div>
 
-              {pgState && pgState.goals.length > 0 && (
+              {pgState && Array.isArray(pgState.goals) && pgState.goals.length > 0 && (
                 <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-3 space-y-2.5">
                   <div className="text-[11px] font-semibold inline-flex items-center gap-1.5 text-[#3E6E00] dark:text-[#B9FF62]">
                     <Target className="w-3.5 h-3.5" />
@@ -411,7 +411,7 @@ export function FocusTimerDrawer({
                       disabled={!goalId}
                     >
                       <option value="">Goal total only</option>
-                      {pgState.concepts
+                      {(Array.isArray(pgState.concepts) ? pgState.concepts : [])
                         .filter((c) => c.goalId === goalId)
                         .map((c) => (
                           <option key={c.id} value={c.id}>

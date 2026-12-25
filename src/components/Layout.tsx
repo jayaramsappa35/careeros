@@ -140,7 +140,10 @@ const PRIMARY_SECTIONS: PrimaryNavSection[] = [
     label: 'Settings',
     icon: Settings,
     matchPaths: ['/settings', '/profile'],
-    children: [{ to: '/settings#notifications', label: 'Notifications' }],
+    children: [
+      { to: '/settings#notifications', label: 'Notifications' },
+      { to: '/settings#github-sync', label: 'GitHub Sync' },
+    ],
   },
 ];
 
@@ -237,6 +240,15 @@ export function Layout({
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
+  useEffect(() => {
+    if (!notifOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNotifOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [notifOpen]);
+
   const totalQueueIssues = sync.pendingCount + sync.failedCount + sync.conflictCount;
 
   const syncChipLabel =
@@ -269,6 +281,9 @@ export function Layout({
   const isChildActive = (section: PrimaryNavSection, child: { to: string; tabParam?: string }) => {
     if (child.to.includes('#notifications')) {
       return (location.pathname === '/settings' || location.pathname === '/profile') && location.hash === '#notifications';
+    }
+    if (child.to.includes('#github-sync')) {
+      return (location.pathname === '/settings' || location.pathname === '/profile') && location.hash === '#github-sync';
     }
     if (!section.matchPaths.includes(location.pathname)) return false;
     const defaultTabMap: Record<string, string> = {
@@ -430,9 +445,9 @@ export function Layout({
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        {/* Top Bar (Desktop & Mobile compact) */}
-        <header className="sticky top-0 z-20 h-14 lg:h-16 px-4 lg:px-8 flex items-center justify-between gap-3 bg-[#F4F6F3]/90 dark:bg-[#0B0D0C]/90 backdrop-blur-md border-b border-[#E2E7E1] dark:border-[#1E241F]">
-          <div className="flex items-center gap-2.5 lg:hidden shrink-0">
+        {/* Top Bar (Desktop & Mobile compact with Android safe-area support) */}
+        <header className="sticky top-0 z-20 pt-safe min-h-14 lg:h-16 px-3 sm:px-4 lg:px-8 flex items-center justify-between gap-2 sm:gap-3 bg-[#F4F6F3]/92 dark:bg-[#0B0D0C]/92 backdrop-blur-md border-b border-[#E2E7E1] dark:border-[#1E241F]">
+          <div className="flex items-center gap-2 lg:hidden shrink-0 py-1.5">
             <img
               src="/src/assets/images/careeros_app_icon_1798127087840.jpg"
               alt="CareerOS"
@@ -482,12 +497,12 @@ export function Layout({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <button
               onClick={sync.openPanel}
               aria-label={`Sync status: ${syncChipLabel}`}
               title="Open Offline Storage & Sync Center"
-              className={`inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer border transition ${
+              className={`inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer border transition ${
                 sync.syncStatus === 'offline' || sync.syncStatus === 'failed'
                   ? 'bg-[#FF7A3D]/15 border-[#FF7A3D]/40 text-[#C24A10] dark:text-[#FF7A3D]'
                   : sync.syncStatus === 'syncing'
@@ -496,15 +511,15 @@ export function Layout({
               }`}
             >
               {sync.syncStatus === 'syncing' ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
               ) : sync.syncStatus === 'offline' ? (
-                <CloudOff className="w-3.5 h-3.5 shrink-0" />
+                <CloudOff className="w-4 h-4 shrink-0" />
               ) : sync.syncStatus === 'failed' ? (
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <AlertTriangle className="w-4 h-4 shrink-0" />
               ) : sync.syncStatus === 'synced' ? (
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#3E6E00] dark:text-[#B9FF62] shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-[#3E6E00] dark:text-[#B9FF62] shrink-0" />
               ) : (
-                <Cloud className="w-3.5 h-3.5 shrink-0" />
+                <Cloud className="w-4 h-4 shrink-0" />
               )}
               <span className="hidden sm:inline">{syncChipLabel}</span>
             </button>
@@ -512,7 +527,7 @@ export function Layout({
             {!isInstalled && isInstallable && (
               <button
                 onClick={install}
-                className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-medium border border-[#D4DBD3] dark:border-[#2C332D] hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] whitespace-nowrap cursor-pointer"
+                className="hidden sm:inline-flex items-center gap-1.5 h-10 px-3 rounded-xl text-xs font-medium border border-[#D4DBD3] dark:border-[#2C332D] hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] whitespace-nowrap cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Install App</span>
@@ -522,7 +537,7 @@ export function Layout({
             {!isInstalled && !isInstallable && isIOS && (
               <button
                 onClick={() => setShowIOSGuide(true)}
-                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-xl text-xs font-medium border border-[#D4DBD3] dark:border-[#2C332D] whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-xl text-xs font-medium border border-[#D4DBD3] dark:border-[#2C332D] whitespace-nowrap cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Install</span>
@@ -532,7 +547,7 @@ export function Layout({
             <button
               onClick={() => setMobileSearchOpen(true)}
               aria-label="Search CareerOS"
-              className="md:hidden w-10 h-10 rounded-xl flex items-center justify-center text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#E7ECE6] dark:hover:bg-[#1A201B] cursor-pointer"
+              className="md:hidden min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#E7ECE6] dark:hover:bg-[#1A201B] cursor-pointer"
             >
               <Search className="w-4 h-4" />
             </button>
@@ -541,9 +556,9 @@ export function Layout({
               onClick={focusTimer.openPanel}
               aria-label="Open focus timer"
               title="Focus Timer"
-              className={`h-10 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 ${
+              className={`min-h-[44px] sm:min-h-[40px] rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 ${
                 focusTimer.status === 'idle' && focusTimer.elapsedSeconds === 0
-                  ? 'w-10 text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#E7ECE6] dark:hover:bg-[#1A201B]'
+                  ? 'min-w-[44px] sm:min-w-[40px] text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#E7ECE6] dark:hover:bg-[#1A201B]'
                   : focusTimer.isBreak || focusTimer.status === 'completed'
                   ? 'px-3 bg-[#FF7A3D]/15 border border-[#FF7A3D]/40 text-[#C24A10] dark:text-[#FF7A3D]'
                   : 'px-3 bg-[#B9FF62]/15 border border-[#B9FF62]/45 text-[#2F5700] dark:text-[#B9FF62]'
@@ -560,7 +575,7 @@ export function Layout({
             <button
               onClick={toggleTheme}
               aria-label="Toggle color theme"
-              className="w-10 h-10 rounded-xl flex items-center justify-center text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#E7ECE6] dark:hover:bg-[#1A201B] cursor-pointer"
+              className="hidden sm:flex min-w-[40px] min-h-[40px] rounded-xl items-center justify-center text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#E7ECE6] dark:hover:bg-[#1A201B] cursor-pointer"
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -569,7 +584,7 @@ export function Layout({
               <button
                 onClick={() => setNotifOpen((v) => !v)}
                 aria-label="Notifications"
-                className="w-10 h-10 rounded-xl flex items-center justify-center text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#E7ECE6] dark:hover:bg-[#1A201B] relative cursor-pointer"
+                className="min-w-[44px] min-h-[44px] sm:min-w-[40px] sm:min-h-[40px] rounded-xl flex items-center justify-center text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#E7ECE6] dark:hover:bg-[#1A201B] relative cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
                 {activeAlertCount > 0 && (
@@ -580,10 +595,14 @@ export function Layout({
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#28302A] shadow-2xl z-40 overflow-hidden">
+                <div className="fixed sm:absolute right-3 sm:right-0 left-3 sm:left-auto top-[calc(3.75rem+env(safe-area-inset-top))] sm:top-auto sm:mt-2 sm:w-80 rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#28302A] shadow-2xl z-40 overflow-hidden">
                   <div className="px-4 py-3 border-b border-[#EAEEE9] dark:border-[#202621] flex items-center justify-between">
                     <span className="text-sm font-semibold">Notifications &amp; Alerts</span>
-                    <button onClick={() => setNotifOpen(false)} aria-label="Close notifications" className="cursor-pointer">
+                    <button
+                      onClick={() => setNotifOpen(false)}
+                      aria-label="Close notifications"
+                      className="min-w-[40px] min-h-[40px] -mr-2 rounded-xl flex items-center justify-center cursor-pointer"
+                    >
                       <X className="w-4 h-4 text-[#6E7A70]" />
                     </button>
                   </div>
@@ -694,68 +713,62 @@ export function Layout({
 
         {/* Hourly Accountability Prompt Strip */}
         {(reminders.dueBanner || (reminders.overdueCount > 0 && reminders.preferences.enabled && !reminders.preferences.paused)) && (
-          <div className="px-4 lg:px-8 pt-3">
+          <div className="px-3 sm:px-4 lg:px-8 pt-3">
             <div
-              className={`max-w-[1360px] mx-auto rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm border ${
+              className={`max-w-[1360px] mx-auto rounded-2xl px-3.5 sm:px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-sm border ${
                 reminders.escalationLevel === 'escalated'
                   ? 'bg-[#FF7A3D]/14 border-[#FF7A3D]/60'
                   : 'bg-[#B9FF62]/12 border-[#B9FF62]/35'
               }`}
             >
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
                 {reminders.escalationLevel === 'escalated' && (
                   <AlertTriangle className="w-4 h-4 text-[#C24A10] dark:text-[#FF7A3D] shrink-0" />
                 )}
                 <span
-                  className={`font-semibold ${
+                  className={`font-semibold text-xs sm:text-sm ${
                     reminders.escalationLevel === 'escalated'
                       ? 'text-[#A83C09] dark:text-[#FF9D70]'
                       : 'text-[#2F5700] dark:text-[#B9FF62]'
                   }`}
                 >
                   {reminders.escalationLevel === 'escalated'
-                    ? `ESCALATED (${reminders.overdueCount} missed hours) · Current window ${reminders.currentWindow.label}`
-                    : `Accountability check-in open for ${reminders.currentWindow.label}`}
+                    ? `ESCALATED (${reminders.overdueCount} missed hours) · ${reminders.currentWindow.label}`
+                    : `Check-in open for ${reminders.currentWindow.label}`}
                   {reminders.pendingCheckIns.length > 0 ? ` · ${reminders.pendingCheckIns.length} pending` : ''}
                 </span>
                 {reminders.overdueCount > 0 && reminders.overdueSlots.length > 0 && (
                   <button
                     type="button"
                     onClick={() => reminders.openOverdueSlot(reminders.overdueSlots[reminders.overdueSlots.length - 1])}
-                    className="px-2.5 py-1 rounded-lg bg-[#FF7A3D] text-[#0B0D0C] text-xs font-bold cursor-pointer tabular-nums whitespace-nowrap"
+                    className="min-h-[38px] px-3 py-1 rounded-xl bg-[#FF7A3D] text-[#0B0D0C] text-xs font-bold cursor-pointer tabular-nums whitespace-nowrap"
                   >
-                    Catch Up Latest ({reminders.overdueCount})
+                    Catch Up ({reminders.overdueCount})
                   </button>
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {([15, 30, 60] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => reminders.snoozeCheckIn(m)}
+                    className="min-h-[40px] sm:min-h-[36px] px-3 rounded-xl border border-[#B9FF62]/40 text-xs font-medium text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
+                  >
+                    {m}m
+                  </button>
+                ))}
                 <button
-                  onClick={() => reminders.snoozeCheckIn(15)}
-                  className="px-2.5 py-1.5 rounded-lg border border-[#B9FF62]/40 text-xs font-medium text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
-                >
-                  15m
-                </button>
-                <button
-                  onClick={() => reminders.snoozeCheckIn(30)}
-                  className="px-2.5 py-1.5 rounded-lg border border-[#B9FF62]/40 text-xs font-medium text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
-                >
-                  30m
-                </button>
-                <button
-                  onClick={() => reminders.snoozeCheckIn(60)}
-                  className="px-2.5 py-1.5 rounded-lg border border-[#B9FF62]/40 text-xs font-medium text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
-                >
-                  60m
-                </button>
-                <button
+                  type="button"
                   onClick={() => reminders.holdCheckIn('[Unavailable / Interrupted] Deferred from banner')}
-                  className="px-2.5 py-1.5 rounded-lg border border-[#FF7A3D]/40 text-xs font-medium text-[#C24A10] dark:text-[#FF7A3D] cursor-pointer"
+                  className="min-h-[40px] sm:min-h-[36px] px-3 rounded-xl border border-[#FF7A3D]/40 text-xs font-medium text-[#C24A10] dark:text-[#FF7A3D] cursor-pointer"
                 >
                   Hold
                 </button>
                 <button
+                  type="button"
                   onClick={reminders.openCheckIn}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#B9FF62] text-[#0B0D0C] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  className="flex-1 sm:flex-none min-h-[40px] sm:min-h-[36px] px-4 rounded-xl bg-[#B9FF62] text-[#0B0D0C] text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
                   Submit Report
                 </button>
@@ -765,19 +778,21 @@ export function Layout({
         )}
 
         {/* Page Viewport */}
-        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 lg:px-8 pt-6 pb-28 lg:pb-10">
+        <main className="flex-1 w-full max-w-[1360px] mx-auto px-3 sm:px-4 lg:px-8 pt-4 sm:pt-6 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-10">
           {children}
         </main>
       </div>
 
       {/* Mobile Floating Quick-Add Button */}
-      <button
-        onClick={() => setQuickAddOpen(true)}
-        aria-label="Quick log entry"
-        className="lg:hidden fixed right-4 bottom-20 z-30 w-13 h-13 rounded-2xl bg-[#B9FF62] text-[#0B0D0C] shadow-lg shadow-black/40 flex items-center justify-center active:scale-95 transition cursor-pointer"
-      >
-        <Plus className="w-6 h-6" />
-      </button>
+      {!moreOpen && !quickAddOpen && !mobileSearchOpen && !notifOpen && (
+        <button
+          onClick={() => setQuickAddOpen(true)}
+          aria-label="Quick log entry"
+          className="lg:hidden fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 w-14 h-14 rounded-2xl bg-[#B9FF62] text-[#0B0D0C] shadow-lg shadow-black/40 flex items-center justify-center active:scale-95 transition cursor-pointer"
+        >
+          <Plus className="w-6 h-6" />
+        </button>
+      )}
 
       {/* Mobile 5-Item Bottom Navigation */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#101311]/95 backdrop-blur-md border-t border-[#E2E7E1] dark:border-[#202621] pb-safe">
@@ -786,18 +801,26 @@ export function Layout({
             const Icon = tab.icon;
             const matchingSection = PRIMARY_SECTIONS.find((s) => s.to === tab.to);
             const active = matchingSection ? isSectionActive(matchingSection) : location.pathname === tab.to;
+            const showOverdueDot = tab.to === '/my-day' && reminders.overdueCount > 0;
             return (
               <NavLink
                 key={tab.to}
                 to={tab.to}
                 end={tab.to === '/'}
-                className={`flex flex-col items-center justify-center min-h-[44px] gap-1 text-[11px] font-medium transition whitespace-nowrap ${
+                className={`relative flex flex-col items-center justify-center min-h-[48px] gap-1 text-[11px] font-medium transition active:scale-95 whitespace-nowrap ${
                   active
                     ? 'text-[#3B6B00] dark:text-[#B9FF62]'
                     : 'text-[#6A766C] dark:text-[#8A958C]'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <div className="relative">
+                  <Icon className="w-5 h-5" />
+                  {showOverdueDot && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#FF7A3D] text-[#0B0D0C] text-[9px] font-bold flex items-center justify-center tabular-nums">
+                      {reminders.overdueCount}
+                    </span>
+                  )}
+                </div>
                 <span>{tab.label}</span>
               </NavLink>
             );
@@ -806,7 +829,7 @@ export function Layout({
             type="button"
             onClick={() => setMoreOpen(true)}
             aria-label="Open privacy, settings, notifications, and tools"
-            className={`flex flex-col items-center justify-center min-h-[44px] gap-1 text-[11px] font-medium transition cursor-pointer ${
+            className={`relative flex flex-col items-center justify-center min-h-[48px] gap-1 text-[11px] font-medium transition active:scale-95 cursor-pointer ${
               moreOpen ||
               location.pathname === '/privacy-security' ||
               location.pathname === '/settings' ||
@@ -816,7 +839,12 @@ export function Layout({
                 : 'text-[#6A766C] dark:text-[#8A958C]'
             }`}
           >
-            <LayoutGrid className="w-5 h-5" />
+            <div className="relative">
+              <LayoutGrid className="w-5 h-5" />
+              {totalQueueIssues > 0 && (
+                <span className="absolute -top-1 -right-2 w-2.5 h-2.5 rounded-full bg-[#FF7A3D]" />
+              )}
+            </div>
             <span>More</span>
           </button>
         </div>
@@ -826,10 +854,39 @@ export function Layout({
       <Modal
         open={moreOpen}
         onClose={() => setMoreOpen(false)}
-        title="Privacy, Settings & Tools"
-        subtitle="Notifications, security controls, sub-sections, and extra career modules"
+        title="Quick Actions & Tools"
+        subtitle="Jump directly to daily logs, privacy, settings, or career tools"
       >
         <div className="space-y-4">
+          {/* 1-Tap Daily APK Shortcuts */}
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-[#6F7B71] dark:text-[#8A958C]">My Day Direct Shortcuts</div>
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { label: '24h Timeline', to: '/my-day?tab=timeline', icon: Clock },
+                { label: 'Hourly Check-Ins', to: '/my-day?tab=check-ins', icon: BellRing },
+                { label: 'Mobile Usage', to: '/my-day?tab=mobile-usage', icon: Smartphone },
+                { label: 'Daily Activities', to: '/my-day?tab=activities', icon: Activity },
+              ].map((shortcut) => {
+                const Icon = shortcut.icon;
+                return (
+                  <button
+                    key={shortcut.to}
+                    type="button"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      navigate(shortcut.to);
+                    }}
+                    className="flex items-center gap-2.5 px-3.5 min-h-[48px] rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] text-sm font-medium text-left active:scale-[0.98] transition cursor-pointer"
+                  >
+                    <Icon className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62] shrink-0" />
+                    <span className="truncate">{shortcut.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Primary Missing Sections on Mobile Bottom Bar: Privacy & Security + Settings/Notifications */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
@@ -893,6 +950,15 @@ export function Layout({
                 </div>
               </div>
               <ChevronRight className="w-4 h-4 text-[#7D887F] shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Toggle color theme"
+              title="Switch light / dark theme"
+              className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#5E6A60] dark:text-[#9AA39C] hover:bg-[#E7ECE6] dark:hover:bg-[#1E241F] cursor-pointer shrink-0"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
             <button
               type="button"

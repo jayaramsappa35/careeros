@@ -1417,3 +1417,71 @@ export const userSessions = pgTable(
   ],
 );
 
+// ─────────────────────────────────────────────────────────────────────────────
+// GITHUB AUTO-SYNC, WEBHOOK RECEIVER & BUILD LOG VIEWER
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const githubSyncConfigs = pgTable(
+  'github_sync_configs',
+  {
+    userId: uuid('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    repoOwner: text('repo_owner').default('').notNull(),
+    repoName: text('repo_name').default('').notNull(),
+    branch: text('branch').default('main').notNull(),
+    autoSyncEnabled: boolean('auto_sync_enabled').default(true).notNull(),
+    pollIntervalMinutes: integer('poll_interval_minutes').default(5).notNull(),
+    webhookToken: text('webhook_token').notNull().unique(),
+    webhookSecretEnc: text('webhook_secret_enc').default('').notNull(),
+    accessTokenEnc: text('access_token_enc').default('').notNull(),
+    lastCommitSha: text('last_commit_sha').default('').notNull(),
+    lastCommitMessage: text('last_commit_message').default('').notNull(),
+    lastCommitAuthor: text('last_commit_author').default('').notNull(),
+    lastCommitUrl: text('last_commit_url').default('').notNull(),
+    lastCommitAt: timestamp('last_commit_at', { withTimezone: true }),
+    lastBuildStatus: text('last_build_status').default('').notNull(),
+    lastBuildName: text('last_build_name').default('').notNull(),
+    lastBuildUrl: text('last_build_url').default('').notNull(),
+    lastBuildStepsJson: jsonb('last_build_steps_json').default([]).notNull(),
+    lastEventSource: text('last_event_source').default('').notNull(),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+    lastError: text('last_error').default('').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('github_sync_configs_webhook_token_idx').on(t.webhookToken)],
+);
+
+export const githubBuildEvents = pgTable(
+  'github_build_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    deliveryId: text('delivery_id').default('').notNull(),
+    eventType: text('event_type').default('sync').notNull(),
+    source: text('source').default('webhook').notNull(), // 'webhook' | 'poll' | 'test'
+    repoFullName: text('repo_full_name').default('').notNull(),
+    branch: text('branch').default('').notNull(),
+    commitSha: text('commit_sha').default('').notNull(),
+    commitMessage: text('commit_message').default('').notNull(),
+    actor: text('actor').default('').notNull(),
+    workflowName: text('workflow_name').default('').notNull(),
+    runNumber: integer('run_number'),
+    runId: text('run_id').default('').notNull(),
+    status: text('status').default('').notNull(),
+    conclusion: text('conclusion').default('').notNull(),
+    durationSeconds: integer('duration_seconds'),
+    htmlUrl: text('html_url').default('').notNull(),
+    stepsJson: jsonb('steps_json').default([]).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('github_build_events_user_created_idx').on(t.userId, t.createdAt),
+    index('github_build_events_user_run_idx').on(t.userId, t.runId),
+  ],
+);
+
+

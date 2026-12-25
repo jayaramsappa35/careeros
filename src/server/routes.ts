@@ -44,6 +44,7 @@ import { personalGoalsRouter } from './personalGoalsRoutes.ts';
 import { timeTrackerRouter } from './timeTrackerRoutes.ts';
 import { securityRouter } from './securityRoutes.ts';
 import { mobileUsageRouter } from './mobileUsageRoutes.ts';
+import { githubSyncRouter, githubWebhookRouter } from './githubSyncRoutes.ts';
 import {
   achievementSchema,
   activitySchema,
@@ -110,6 +111,9 @@ apiRouter.get('/openapi.json', (_req, res) => {
   });
 });
 
+// Signed incoming GitHub webhooks verify HMAC-SHA256 per webhookToken without Firebase bearer auth.
+apiRouter.use(githubWebhookRouter);
+
 apiRouter.use(requireAuth);
 apiRouter.use(monitoringRouter);
 apiRouter.use(reportsRouter);
@@ -117,6 +121,7 @@ apiRouter.use(personalGoalsRouter);
 apiRouter.use(timeTrackerRouter);
 apiRouter.use(securityRouter);
 apiRouter.use(mobileUsageRouter);
+apiRouter.use(githubSyncRouter);
 
 function handleError(res: Response, error: unknown, fallback = 'An unexpected error occurred.'): void {
   console.error(fallback, error);

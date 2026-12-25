@@ -72,6 +72,22 @@ import {
   GoalDailyTrackerTab,
   GoalReviewsTab,
 } from '../components/goals/GoalDailyViews.tsx';
+import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
+import { handleLocalPersonalGoalsRequest } from '../lib/localPersonalGoalsApi.ts';
+
+function normalizePgState(raw: Partial<PersonalGoalsState> | null | undefined): PersonalGoalsState {
+  return {
+    goals: Array.isArray(raw?.goals) ? raw.goals : [],
+    archivedGoals: Array.isArray(raw?.archivedGoals) ? raw.archivedGoals : [],
+    customGoals: Array.isArray(raw?.customGoals) ? raw.customGoals : [],
+    stages: Array.isArray(raw?.stages) ? raw.stages : [],
+    concepts: Array.isArray(raw?.concepts) ? raw.concepts : [],
+    verifications: Array.isArray(raw?.verifications) ? raw.verifications : [],
+    dailyLogs: Array.isArray(raw?.dailyLogs) ? raw.dailyLogs : [],
+    dailyPlan: raw?.dailyPlan ?? null,
+    source: raw?.source,
+  };
+}
 
 type GoalsTab =
   | 'overview'
@@ -167,24 +183,56 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
+      const stateUrl = `/api/v1/personal-goals/state?date=${encodeURIComponent(today)}`;
       const [pgRes, legacyRes] = await Promise.all([
-        authFetch(`/api/v1/personal-goals/state?date=${encodeURIComponent(today)}`),
-        fetchWithOfflineCache<{ items: CareerGoal[] }>(userId, 'goals', '/api/v1/goals'),
+        authFetch(stateUrl),
+        fetchWithOfflineCache<{ items: CareerGoal[] }>(userId, 'goals', '/api/v1/goals').catch(() => ({
+          data: { items: [] as CareerGoal[] },
+          fromCache: true,
+          cachedAt: null,
+        })),
       ]);
-      if (!pgRes.ok) throw new Error(`Failed to load personal goals (HTTP ${pgRes.status}).`);
-      const pgData = (await pgRes.json()) as PersonalGoalsState;
-      if (pgRes.headers.get('x-careeros-source') !== 'local-db') {
-        mirrorPersonalGoalsSnapshot(userId, pgData).catch(() => {});
+
+      let pgData: PersonalGoalsState;
+      if (!pgRes.ok) {
+        const localRes = await handleLocalPersonalGoalsRequest(
+          userId || 'local-user',
+          'GET',
+          '/api/v1/personal-goals/state',
+          {},
+        );
+        pgData = normalizePgState(localRes ? ((await localRes.json()) as Partial<PersonalGoalsState>) : null);
+      } else {
+        pgData = normalizePgState((await pgRes.json()) as Partial<PersonalGoalsState>);
+        if (pgRes.headers.get('x-careeros-source') !== 'local-db') {
+          mirrorPersonalGoalsSnapshot(userId, pgData).catch(() => {});
+        }
       }
+
       setPgState(pgData);
       setSelectedGoalId((prev) => prev || pgData.goals[0]?.id || '');
 
       const personalIds = new Set(pgData.goals.map((g) => g.id));
-      const allLegacy = legacyRes.data.items ?? [];
+      const allLegacy = Array.isArray(legacyRes?.data?.items) ? legacyRes.data.items : [];
       setCustomItems(allLegacy.filter((g) => !personalIds.has(g.id)));
       setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load goals.');
+      try {
+        const localRes = await handleLocalPersonalGoalsRequest(
+          userId || 'local-user',
+          'GET',
+          '/api/v1/personal-goals/state',
+          {},
+        );
+        const fallbackData = normalizePgState(
+          localRes ? ((await localRes.json()) as Partial<PersonalGoalsState>) : null,
+        );
+        setPgState(fallbackData);
+        setSelectedGoalId((prev) => prev || fallbackData.goals[0]?.id || '');
+        setError('');
+      } catch {
+        setError(err instanceof Error ? err.message : 'Unable to load goals.');
+      }
     } finally {
       setLoading(false);
     }
@@ -248,8 +296,8 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
       goals.find(
         (g) =>
           g.goalKey === 'goal-system-design' ||
-          g.category.toLowerCase() === 'system design' ||
-          g.title.toLowerCase().includes('system design'),
+          (g.category || '').toLowerCase() === 'system design' ||
+          (g.title || '').toLowerCase().includes('system design'),
       ) || null,
     [goals],
   );
@@ -1158,28 +1206,30 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                 </SurfaceCard>
               )}
 
-              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                <div className="relative flex-1 min-w-[220px]">
-                  <Search className="w-[18px] h-[18px] text-[#6E7A70] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    className={`${inputClass} pl-11 min-h-[48px] text-base sm:text-sm`}
-                    value={roadmapQuery}
-                    onChange={(e) => setRoadmapQuery(e.target.value)}
-                    placeholder="Search stages, concepts, or outcomes..."
-                  />
+              {activeRoadmapGoal && (
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <div className="relative flex-1 min-w-[220px]">
+                    <Search className="w-[18px] h-[18px] text-[#6E7A70] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      className={`${inputClass} pl-11 min-h-[48px] text-base sm:text-sm`}
+                      value={roadmapQuery}
+                      onChange={(e) => setRoadmapQuery(e.target.value)}
+                      placeholder="Search stages, concepts, or outcomes..."
+                    />
+                  </div>
+                  <select
+                    className={`${inputClass} w-full sm:w-auto min-h-[48px] text-base sm:text-sm`}
+                    value={roadmapStatusFilter}
+                    onChange={(e) => setRoadmapStatusFilter(e.target.value as 'All' | ConceptStatus)}
+                  >
+                    {['All', 'Not Started', 'In Progress', 'Practice Required', 'Assessment Pending', 'Completed', 'Revision Due'].map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <select
-                  className={`${inputClass} w-full sm:w-auto min-h-[48px] text-base sm:text-sm`}
-                  value={roadmapStatusFilter}
-                  onChange={(e) => setRoadmapStatusFilter(e.target.value as 'All' | ConceptStatus)}
-                >
-                  {['All', 'Not Started', 'In Progress', 'Practice Required', 'Assessment Pending', 'Completed', 'Revision Due'].map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              )}
 
               {activeRoadmapGoal && (
                 <div className="space-y-4">
@@ -1192,10 +1242,12 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                       const matchesStatus = roadmapStatusFilter === 'All' || c.status === roadmapStatusFilter;
                       const matchesQ =
                         !q ||
-                        stage.title.toLowerCase().includes(q) ||
-                        c.title.toLowerCase().includes(q) ||
-                        c.expectedOutcome.toLowerCase().includes(q) ||
-                        c.smallerConcepts.some((sc) => sc.toLowerCase().includes(q));
+                        (stage.title || '').toLowerCase().includes(q) ||
+                        (c.title || '').toLowerCase().includes(q) ||
+                        (c.expectedOutcome || '').toLowerCase().includes(q) ||
+                        (Array.isArray(c.smallerConcepts) ? c.smallerConcepts : []).some((sc) =>
+                          (sc || '').toLowerCase().includes(q),
+                        );
                       return matchesStatus && matchesQ;
                     });
                     if ((q || roadmapStatusFilter !== 'All') && stConcepts.length === 0) return null;
@@ -1420,8 +1472,8 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                   if (notesOnlyWithContent && !hasNotes) return false;
                   if (!nq) return true;
                   return (
-                    c.title.toLowerCase().includes(nq) ||
-                    c.expectedOutcome.toLowerCase().includes(nq) ||
+                    (c.title || '').toLowerCase().includes(nq) ||
+                    (c.expectedOutcome || '').toLowerCase().includes(nq) ||
                     (n?.whatILearned || '').toLowerCase().includes(nq) ||
                     (n?.conceptsUnderstood || '').toLowerCase().includes(nq) ||
                     (n?.examplesPractised || '').toLowerCase().includes(nq) ||
@@ -1505,34 +1557,40 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
 
           {/* ── DAILY PLAN TAB ─────────────────────────────────────── */}
           {tab === 'daily-plan' && (
-            <GoalDailyPlanTab
-              insights={insights}
-              dailyLogs={dailyLogs}
-              dailyPlan={pgState?.dailyPlan || null}
-              onSavePlan={handleSaveDailyPlan}
-              onOpenConcept={(cid) => setSelectedConceptId(cid)}
-            />
+            <ErrorBoundary compact resetKey="daily-plan" fallbackTitle="Unable to render Daily Plan">
+              <GoalDailyPlanTab
+                insights={insights}
+                dailyLogs={dailyLogs}
+                dailyPlan={pgState?.dailyPlan || null}
+                onSavePlan={handleSaveDailyPlan}
+                onOpenConcept={(cid) => setSelectedConceptId(cid)}
+              />
+            </ErrorBoundary>
           )}
 
           {/* ── DAILY TRACKER TAB ──────────────────────────────────── */}
           {tab === 'tracker' && (
-            <GoalDailyTrackerTab
-              goals={goals}
-              dailyLogs={dailyLogs}
-              onSaveLog={handleSaveDailyLog}
-            />
+            <ErrorBoundary compact resetKey="tracker" fallbackTitle="Unable to render Daily Tracker">
+              <GoalDailyTrackerTab
+                goals={goals}
+                dailyLogs={dailyLogs}
+                onSaveLog={handleSaveDailyLog}
+              />
+            </ErrorBoundary>
           )}
 
           {/* ── REVIEWS TAB (DAILY / WEEKLY / MONTHLY) ─────────────── */}
           {tab === 'reviews' && (
-            <GoalReviewsTab
-              goals={goals}
-              concepts={concepts}
-              dailyLogs={dailyLogs}
-              verifications={verifications}
-              dailyPlan={pgState?.dailyPlan || null}
-              onSavePlan={handleSaveDailyPlan}
-            />
+            <ErrorBoundary compact resetKey="reviews" fallbackTitle="Unable to render Goal Reviews">
+              <GoalReviewsTab
+                goals={goals}
+                concepts={concepts}
+                dailyLogs={dailyLogs}
+                verifications={verifications}
+                dailyPlan={pgState?.dailyPlan || null}
+                onSavePlan={handleSaveDailyPlan}
+              />
+            </ErrorBoundary>
           )}
 
           {/* ── OTHER / CUSTOM CAREER GOALS (PRESERVED) ────────────── */}
@@ -1622,16 +1680,18 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
       )}
 
       {/* Concept Learning & Done Verification Modal */}
-      <ConceptDetailModal
-        concept={selectedConcept}
-        goalKey={selectedConceptGoal?.goalKey || ''}
-        goalTitle={selectedConceptGoal?.title || ''}
-        verifications={verifications}
-        onClose={() => setSelectedConceptId(null)}
-        onPatchConcept={handlePatchConcept}
-        onDeleteConcept={handleDeleteConcept}
-        onVerifyConcept={handleVerifyConcept}
-      />
+      <ErrorBoundary compact resetKey={selectedConceptId || 'modal'} fallbackTitle="Unable to open concept details">
+        <ConceptDetailModal
+          concept={selectedConcept}
+          goalKey={selectedConceptGoal?.goalKey || ''}
+          goalTitle={selectedConceptGoal?.title || ''}
+          verifications={verifications}
+          onClose={() => setSelectedConceptId(null)}
+          onPatchConcept={handlePatchConcept}
+          onDeleteConcept={handleDeleteConcept}
+          onVerifyConcept={handleVerifyConcept}
+        />
+      </ErrorBoundary>
 
       {/* Add Stage Modal */}
       <Modal open={addStageOpen} onClose={() => setAddStageOpen(false)} title="Add Roadmap Stage">

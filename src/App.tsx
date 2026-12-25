@@ -7,6 +7,7 @@ import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { SyncProvider } from './context/SyncContext.tsx';
 import { ReminderProvider, useReminders } from './context/ReminderContext.tsx';
 import { Layout } from './components/Layout.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { AuthGate } from './pages/AuthGate.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { TimelinePage } from './pages/TimelinePage.tsx';
@@ -83,6 +84,7 @@ function NativeShellBridge() {
 
 function AppShell() {
   const { user, loading } = useAuth();
+  const location = useLocation();
   const [refreshKey, setRefreshKey] = useState(0);
   const bump = useCallback(() => setRefreshKey((k) => k + 1), []);
 
@@ -123,37 +125,42 @@ function AppShell() {
 
   return (
     <Layout onDataChanged={bump}>
-      <Routes>
-        <Route path="/" element={<DashboardPage refreshKey={refreshKey} />} />
-        <Route path="/my-day" element={<MyDayPage onDataChanged={bump} />} />
-        <Route path="/goals" element={<GoalsPage onDataChanged={bump} />} />
-        <Route path="/progress" element={<ProgressPage refreshKey={refreshKey} onDataChanged={bump} />} />
-        <Route path="/privacy-security" element={<PrivacySecurityPage />} />
-        <Route path="/settings" element={<ProfilePage />} />
-        <Route path="/timeline" element={<TimelinePage refreshKey={refreshKey} />} />
-        <Route path="/analytics" element={<AnalyticsPage refreshKey={refreshKey} />} />
-        <Route path="/learning" element={<LearningPage onDataChanged={bump} />} />
-        <Route path="/curriculum" element={<Navigate to="/goals" replace />} />
-        <Route path="/lms" element={<Navigate to="/goals" replace />} />
-        <Route path="/skills" element={<SkillsPage onDataChanged={bump} />} />
-        <Route path="/projects" element={<ProjectsPage onDataChanged={bump} />} />
-        <Route path="/activities" element={<ActivitiesPage onDataChanged={bump} />} />
-        <Route path="/achievements" element={<AchievementsPage onDataChanged={bump} />} />
-        <Route path="/opportunities" element={<OpportunitiesPage onDataChanged={bump} />} />
-        <Route path="/communication" element={<CommunicationPage onDataChanged={bump} />} />
-        <Route path="/networking" element={<NetworkingPage onDataChanged={bump} />} />
-        <Route path="/time-tracker" element={<TimeTrackerPage onDataChanged={bump} />} />
-        <Route path="/mobile-usage" element={<MobileUsagePage onDataChanged={bump} />} />
-        <Route path="/knowledge" element={<KnowledgePage />} />
-        <Route path="/resumes" element={<ResumesPage />} />
-        <Route path="/daily-review" element={<DailyReviewPage onDataChanged={bump} />} />
-        <Route path="/accountability" element={<AccountabilityPage onDataChanged={bump} />} />
-        <Route path="/reports" element={<ReportsPage />} />
-        <Route path="/evidence" element={<EvidencePage onDataChanged={bump} />} />
-        <Route path="/ai-assistant" element={<AIAssistantPage />} />
-        <Route path="/profile" element={<ProfilePage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      <ErrorBoundary
+        resetKey={`${location.pathname}${location.search}`}
+        fallbackTitle="Unable to render this page"
+      >
+        <Routes>
+          <Route path="/" element={<DashboardPage refreshKey={refreshKey} />} />
+          <Route path="/my-day" element={<MyDayPage onDataChanged={bump} />} />
+          <Route path="/goals" element={<GoalsPage onDataChanged={bump} />} />
+          <Route path="/progress" element={<ProgressPage refreshKey={refreshKey} onDataChanged={bump} />} />
+          <Route path="/privacy-security" element={<PrivacySecurityPage />} />
+          <Route path="/settings" element={<ProfilePage />} />
+          <Route path="/timeline" element={<TimelinePage refreshKey={refreshKey} />} />
+          <Route path="/analytics" element={<AnalyticsPage refreshKey={refreshKey} />} />
+          <Route path="/learning" element={<LearningPage onDataChanged={bump} />} />
+          <Route path="/curriculum" element={<Navigate to="/goals" replace />} />
+          <Route path="/lms" element={<Navigate to="/goals" replace />} />
+          <Route path="/skills" element={<SkillsPage onDataChanged={bump} />} />
+          <Route path="/projects" element={<ProjectsPage onDataChanged={bump} />} />
+          <Route path="/activities" element={<ActivitiesPage onDataChanged={bump} />} />
+          <Route path="/achievements" element={<AchievementsPage onDataChanged={bump} />} />
+          <Route path="/opportunities" element={<OpportunitiesPage onDataChanged={bump} />} />
+          <Route path="/communication" element={<CommunicationPage onDataChanged={bump} />} />
+          <Route path="/networking" element={<NetworkingPage onDataChanged={bump} />} />
+          <Route path="/time-tracker" element={<TimeTrackerPage onDataChanged={bump} />} />
+          <Route path="/mobile-usage" element={<MobileUsagePage onDataChanged={bump} />} />
+          <Route path="/knowledge" element={<KnowledgePage />} />
+          <Route path="/resumes" element={<ResumesPage />} />
+          <Route path="/daily-review" element={<DailyReviewPage onDataChanged={bump} />} />
+          <Route path="/accountability" element={<AccountabilityPage onDataChanged={bump} />} />
+          <Route path="/reports" element={<ReportsPage />} />
+          <Route path="/evidence" element={<EvidencePage onDataChanged={bump} />} />
+          <Route path="/ai-assistant" element={<AIAssistantPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </ErrorBoundary>
     </Layout>
   );
 }

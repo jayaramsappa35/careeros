@@ -55,6 +55,7 @@ import {
 } from '../components/ui/Primitives.tsx';
 import { HourEntryModal } from '../components/time-tracker/HourEntryModal.tsx';
 import { TimeTrackerReportsTab } from '../components/time-tracker/TimeTrackerReportsTab.tsx';
+import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
 
 type TrackerTab = 'day' | 'history' | 'reports' | 'alerts';
 
@@ -475,7 +476,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
       )}
 
       {/* Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-[#EAEEE9] dark:border-[#202621] pb-3">
+      <div className="flex overflow-x-auto no-scrollbar snap-x flex-nowrap sm:flex-wrap gap-2 border-b border-[#EAEEE9] dark:border-[#202621] pb-3 -mx-1 px-1">
         {(
           [
             { id: 'day', label: '24-Hour Day', icon: Clock },
@@ -490,7 +491,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`inline-flex items-center gap-2 h-11 px-4 rounded-xl text-sm font-semibold whitespace-nowrap transition cursor-pointer ${
+              className={`snap-start inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
                 tab === t.id
                   ? 'bg-[#B9FF62] text-[#0B0D0C]'
                   : 'text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D]'
@@ -508,17 +509,27 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
         <div className="space-y-5">
           {/* Date Switcher */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <SecondaryButton type="button" onClick={() => setSelectedDate(shiftIsoDate(selectedDate, -1))}>
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <SecondaryButton
+                type="button"
+                onClick={() => setSelectedDate(shiftIsoDate(selectedDate, -1))}
+                aria-label="Previous day"
+                className="min-w-[44px] px-3"
+              >
                 <ChevronLeft className="w-4 h-4" />
               </SecondaryButton>
               <input
                 type="date"
-                className={`${inputClass} w-auto`}
+                className={`${inputClass} flex-1 min-w-0 sm:w-auto`}
                 value={selectedDate}
                 onChange={(e) => setSelectedDate(e.target.value)}
               />
-              <SecondaryButton type="button" onClick={() => setSelectedDate(shiftIsoDate(selectedDate, 1))}>
+              <SecondaryButton
+                type="button"
+                onClick={() => setSelectedDate(shiftIsoDate(selectedDate, 1))}
+                aria-label="Next day"
+                className="min-w-[44px] px-3"
+              >
                 <ChevronRight className="w-4 h-4" />
               </SecondaryButton>
               {selectedDate !== todayIst && (
@@ -582,7 +593,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
 
               {/* Five Category Summary Cards */}
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-                {dayData.categoryTotals.map((ct) => (
+                {(dayData.categoryTotals || []).map((ct) => (
                   <SurfaceCard key={ct.category} className="p-4 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold truncate">{ct.category}</span>
@@ -595,7 +606,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                     </div>
                     <div className="h-2 rounded-full bg-[#E8EDE7] dark:bg-[#232924] overflow-hidden">
                       <div
-                        className={`h-full rounded-full ${CATEGORY_META[ct.category].barClass}`}
+                        className={`h-full rounded-full ${(CATEGORY_META[ct.category] || CATEGORY_META.Others).barClass}`}
                         style={{ width: `${ct.percentage}%` }}
                       />
                     </div>
@@ -616,10 +627,10 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                 </div>
 
                 <div className="space-y-2">
-                  {dayData.slots.map((slot) => {
+                  {(dayData.slots || []).map((slot) => {
                     const badge = slotBadge(slot);
-                    const logged = slot.entries.filter((e) => e.entryStatus === 'logged');
-                    const marker = slot.entries.find((e) => e.entryStatus !== 'logged');
+                    const logged = (slot.entries || []).filter((e) => e.entryStatus === 'logged');
+                    const marker = (slot.entries || []).find((e) => e.entryStatus !== 'logged');
                     return (
                       <button
                         key={slot.hourSlot}
@@ -646,7 +657,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                             {logged.map((ent) => (
                               <div
                                 key={ent.id}
-                                className={CATEGORY_META[ent.category].barClass}
+                                className={(CATEGORY_META[ent.category] || CATEGORY_META.Others).barClass}
                                 style={{ width: `${Math.min(100, (ent.durationMinutes / 60) * 100)}%` }}
                                 title={`${ent.category}: ${ent.activityName} (${ent.durationMinutes}m)`}
                               />
@@ -657,7 +668,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                               {logged.map((ent) => (
                                 <span
                                   key={ent.id}
-                                  className={`px-2 py-0.5 rounded border ${CATEGORY_META[ent.category].badgeClass}`}
+                                  className={`px-2 py-0.5 rounded border ${(CATEGORY_META[ent.category] || CATEGORY_META.Others).badgeClass}`}
                                 >
                                   {ent.category}: {ent.activityName} ({ent.durationMinutes}m)
                                 </span>
@@ -682,7 +693,11 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                 </div>
               </SurfaceCard>
             </>
-          ) : null}
+          ) : (
+            <SurfaceCard className="p-6 text-center text-sm text-[#58635A] dark:text-[#9AA39C]">
+              Unable to load time tracker data for this date.
+            </SurfaceCard>
+          )}
         </div>
       )}
 
@@ -754,7 +769,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                           <span className="font-mono text-xs font-semibold tabular-nums text-[#58635A] dark:text-[#9AA39C]">
                             {ent.entryDate} · {formatHourSlot(ent.hourSlot)}
                           </span>
-                          <span className={`text-xs font-semibold px-2 py-0.5 rounded border ${CATEGORY_META[ent.category].badgeClass}`}>
+                          <span className={`text-xs font-semibold px-2 py-0.5 rounded border ${(CATEGORY_META[ent.category] || CATEGORY_META.Others).badgeClass}`}>
                             {ent.category}
                           </span>
                           <span
@@ -790,15 +805,15 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono text-sm font-bold tabular-nums text-[#4B8200] dark:text-[#B9FF62]">
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="font-mono text-sm font-bold tabular-nums text-[#4B8200] dark:text-[#B9FF62] mr-1">
                           {ent.durationMinutes}m
                         </span>
                         {ent.entryStatus === 'logged' && (
                           <button
                             type="button"
                             onClick={() => openEditFromHistory(ent)}
-                            className="p-2 rounded-lg text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] cursor-pointer"
+                            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] cursor-pointer"
                             aria-label="Edit activity"
                           >
                             <Pencil className="w-4 h-4" />
@@ -807,7 +822,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(ent)}
-                          className="p-2 rounded-lg text-[#6E7A70] hover:text-red-500 cursor-pointer"
+                          className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[#6E7A70] hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
                           aria-label="Delete activity"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -815,7 +830,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                         <button
                           type="button"
                           onClick={() => setExpandedHistoryId(expanded ? null : ent.id)}
-                          className="p-2 rounded-lg text-[#6E7A70] hover:text-[#101411] dark:hover:text-white cursor-pointer"
+                          className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[#6E7A70] hover:text-[#101411] dark:hover:text-white hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] cursor-pointer"
                           aria-label="Toggle change history"
                         >
                           {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
@@ -861,7 +876,11 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
       )}
 
       {/* ── TAB 3: REPORTS ────────────────────────────────────────────────── */}
-      {tab === 'reports' && <TimeTrackerReportsTab defaultDate={selectedDate} refreshKey={refreshTick} />}
+      {tab === 'reports' && (
+        <ErrorBoundary compact resetKey={`reports-${selectedDate}`} fallbackTitle="Unable to render Time Tracker reports">
+          <TimeTrackerReportsTab defaultDate={selectedDate} refreshKey={refreshTick} />
+        </ErrorBoundary>
+      )}
 
       {/* ── TAB 4: ALERTS & PLANNED VS ACTUAL ─────────────────────────────── */}
       {tab === 'alerts' && (
@@ -935,22 +954,24 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
       )}
 
       {/* Hour Entry Modal */}
-      <HourEntryModal
-        open={modalOpen}
-        onClose={() => {
-          setModalOpen(false);
-          setEditingEntry(null);
-        }}
-        date={editingEntry?.entryDate || selectedDate}
-        slot={activeSlot}
-        concepts={dayData?.concepts || []}
-        goals={dayData?.goals || []}
-        initialEditEntry={editingEntry}
-        onSaveNew={handleSaveNew}
-        onSaveEdit={handleSaveEdit}
-        onDeleteEntry={(ent) => setDeleteTarget(ent)}
-        onMarkHour={handleMarkHour}
-      />
+      <ErrorBoundary compact resetKey={modalOpen ? 'open' : 'closed'} fallbackTitle="Unable to open hour entry form">
+        <HourEntryModal
+          open={modalOpen}
+          onClose={() => {
+            setModalOpen(false);
+            setEditingEntry(null);
+          }}
+          date={editingEntry?.entryDate || selectedDate}
+          slot={activeSlot}
+          concepts={dayData?.concepts || []}
+          goals={dayData?.goals || []}
+          initialEditEntry={editingEntry}
+          onSaveNew={handleSaveNew}
+          onSaveEdit={handleSaveEdit}
+          onDeleteEntry={(ent) => setDeleteTarget(ent)}
+          onMarkHour={handleMarkHour}
+        />
+      </ErrorBoundary>
 
       {/* Delete Confirmation Modal */}
       <Modal

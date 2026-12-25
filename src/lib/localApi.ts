@@ -1,5 +1,6 @@
 import { offlineDb } from './offlineDb.ts';
 import { handleLocalPersonalGoalsRequest } from './localPersonalGoalsApi.ts';
+import { handleLocalFeatureRoutes } from './localFeatureFallbacks.ts';
 import type {
   AccountabilityRollup,
   AccountabilityRollupItem,
@@ -2263,6 +2264,18 @@ export async function handleLocalApiRequest(
   // ── Personal 5-Goal Roadmaps & Daily Logs (offline/standalone) ──────
   const pgResp = await handleLocalPersonalGoalsRequest(userId, method, pathname, body);
   if (pgResp) return pgResp;
+
+  // ── GitHub Sync, Time Tracker, Mobile Usage, Security Fallbacks ─────
+  const featResp = await handleLocalFeatureRoutes({
+    userId,
+    email: ctx.email,
+    method,
+    pathname,
+    sp,
+    body,
+    headers: init.headers,
+  });
+  if (featResp) return featResp;
 
   // Default clean empty response for any other read path
   return method === 'GET' ? jsonResponse({ items: [] }) : jsonResponse({ ok: true });
