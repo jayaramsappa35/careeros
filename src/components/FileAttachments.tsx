@@ -92,11 +92,6 @@ export function FileAttachments({
       }
     }
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setLoading(false);
-      return;
-    }
-
     const params = new URLSearchParams();
     if (entityType) params.set('entityType', entityType);
     if (entityId) params.set('entityId', entityId);
@@ -153,24 +148,6 @@ export function FileAttachments({
     setUploading(true);
     try {
       const dataBase64 = await readBase64(file);
-      const uid = auth.currentUser?.uid || '';
-
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        if (!uid) throw new Error('Sign in required to save files.');
-        await queuePendingFile({
-          userId: uid,
-          entityType: entityType || 'profile',
-          entityId: entityId || null,
-          fileName: file.name,
-          mimeType,
-          sizeBytes: file.size,
-          dataBase64,
-        });
-        toast.info(`${file.name} stored locally — will upload when online`);
-        await loadFiles();
-        onChanged?.();
-        return;
-      }
 
       const r = await authFetch('/api/v1/files', {
         method: 'POST',
@@ -182,9 +159,10 @@ export function FileAttachments({
           dataBase64,
         }),
       });
-      const d = await r.json();
+      const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || 'Upload failed');
-      toast.success(`Uploaded ${file.name}`);
+      const isLocal = r.headers.get('x-careeros-source') === 'local-db';
+      toast.success(isLocal ? `Saved ${file.name} on this device` : `Uploaded ${file.name}`);
       await loadFiles();
       onChanged?.();
     } catch (err) {

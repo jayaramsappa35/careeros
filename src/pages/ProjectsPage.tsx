@@ -221,10 +221,6 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const addMilestone = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected || !milestoneTitle.trim()) return;
-    if (!navigator.onLine) {
-      toast.error('Connect to the internet to add project milestones.');
-      return;
-    }
     const res = await authFetch(`/api/v1/projects/${selected.id}/milestones`, {
       method: 'POST',
       body: JSON.stringify({ title: milestoneTitle.trim() }),
@@ -239,10 +235,6 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
   };
 
   const toggleMilestone = async (projectId: string, milestoneId: string, isCompleted: boolean) => {
-    if (!navigator.onLine) {
-      toast.error('Connect to the internet to update project milestones.');
-      return;
-    }
     const res = await authFetch(`/api/v1/projects/${projectId}/milestones/${milestoneId}`, {
       method: 'PATCH',
       body: JSON.stringify({ isCompleted }),
@@ -257,10 +249,6 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const addUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected || !updateTitle.trim()) return;
-    if (!navigator.onLine) {
-      toast.error('Connect to the internet to post project updates.');
-      return;
-    }
     const res = await authFetch(`/api/v1/projects/${selected.id}/updates`, {
       method: 'POST',
       body: JSON.stringify({ updateDate: todayIso(), title: updateTitle.trim(), body: updateBody.trim(), updateType: 'Progress' }),

@@ -101,7 +101,7 @@ export function DailyReviewPage({ onDataChanged }: { onDataChanged?: () => void 
       toast.success('Draft populated from your real records');
       loadDay(selectedDate);
     } catch {
-      toast.error('Requires an internet connection to regenerate from server records');
+      toast.error('Could not generate report from records');
     } finally {
       setSaving(false);
     }
@@ -120,19 +120,6 @@ export function DailyReviewPage({ onDataChanged }: { onDataChanged?: () => void 
     };
 
     setSaving(true);
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      await queueMutation({
-        userId,
-        entityType: 'daily_review',
-        method: 'POST',
-        label: `Daily Review ${selectedDate}`,
-        payload,
-      });
-      toast.info('Daily review queued offline — will sync when online');
-      setSaving(false);
-      return;
-    }
-
     try {
       // Ensure a draft exists first when finalizing
       if (finalize) {

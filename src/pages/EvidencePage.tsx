@@ -131,22 +131,6 @@ export function EvidencePage({ onDataChanged }: { onDataChanged?: () => void }) 
       capturedDate,
     };
     setSaving(true);
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      await queueMutation({
-        userId,
-        entityType: 'evidence',
-        method: editing ? 'PATCH' : 'POST',
-        entityId: editing?.id ?? null,
-        baseUpdatedAt: editing?.updatedAt ?? null,
-        label: payload.title,
-        payload,
-      });
-      toast.info('Evidence saved offline — will sync when online');
-      setModalOpen(false);
-      setSaving(false);
-      return;
-    }
-
     try {
       const r = await authFetch(editing ? `/api/v1/evidence/${editing.id}` : '/api/v1/evidence', {
         method: editing ? 'PATCH' : 'POST',
@@ -183,19 +167,6 @@ export function EvidencePage({ onDataChanged }: { onDataChanged?: () => void }) 
   };
 
   const handleDelete = async (item: EvidenceItem) => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      await queueMutation({
-        userId,
-        entityType: 'evidence',
-        method: 'DELETE',
-        entityId: item.id,
-        label: `Delete ${item.title}`,
-        payload: {},
-      });
-      setItems((prev) => prev.filter((x) => x.id !== item.id));
-      toast.info('Delete queued offline');
-      return;
-    }
     try {
       const r = await authFetch(`/api/v1/evidence/${item.id}`, { method: 'DELETE' });
       if (!r.ok) throw new Error('Delete failed');

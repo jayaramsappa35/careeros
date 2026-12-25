@@ -143,10 +143,6 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const addMilestone = async (goalId: string) => {
     const mTitle = (milestoneInputs[goalId] ?? '').trim();
     if (!mTitle) return;
-    if (!navigator.onLine) {
-      toast.error('Connect to the internet to add goal milestones.');
-      return;
-    }
     const res = await authFetch(`/api/v1/goals/${goalId}/milestones`, {
       method: 'POST',
       body: JSON.stringify({ title: mTitle }),
@@ -162,10 +158,6 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   };
 
   const toggleMilestone = async (goalId: string, milestoneId: string, isCompleted: boolean) => {
-    if (!navigator.onLine) {
-      toast.error('Connect to the internet to update goal milestones.');
-      return;
-    }
     const res = await authFetch(`/api/v1/goals/${goalId}/milestones/${milestoneId}`, {
       method: 'PATCH',
       body: JSON.stringify({ isCompleted }),

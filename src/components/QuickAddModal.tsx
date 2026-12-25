@@ -1,7 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { auth, authFetch } from '../lib/firebase.ts';
-import { saveOfflineDraft } from '../lib/offlineQueue.ts';
-import { queueMutation } from '../lib/syncEngine.ts';
+import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
 import type { QuickAddPrefill } from '../context/FocusTimerContext.tsx';
 import {
@@ -149,15 +147,6 @@ export function QuickAddModal({
       nextActions: '',
     };
 
-    if (!navigator.onLine) {
-      saveOfflineDraft(payload);
-      setOfflineNote('Saved offline. It will sync once you reconnect.');
-      toast.info('Activity saved as offline draft');
-      onSaved();
-      setTimeout(resetAndClose, 700);
-      return;
-    }
-
     setSaving(true);
     try {
       const res = await authFetch('/api/v1/activities', {
@@ -166,16 +155,14 @@ export function QuickAddModal({
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || 'Failed to save activity.');
+        throw new Error(body.error || 'Could not save activity. Please check your inputs.');
       }
-      toast.success('Activity logged');
+      const isLocal = res.headers.get('x-careeros-source') === 'local-db';
+      toast.success(isLocal ? 'Activity saved on this device' : 'Activity logged');
       onSaved();
       resetAndClose();
     } catch (err) {
-      saveOfflineDraft(payload);
-      setError(err instanceof Error ? `${err.message} Saved as an offline draft so nothing is lost.` : 'Saved as an offline draft.');
-      toast.info('Saved as offline draft');
-      onSaved();
+      setError(err instanceof Error ? err.message : 'Could not save activity.');
     } finally {
       setSaving(false);
     }
@@ -194,20 +181,6 @@ export function QuickAddModal({
       durationMinutes: Number(learnMinutes) || 30,
       keyTakeaways: learnTakeaways.trim(),
     };
-    const uid = auth.currentUser?.uid || '';
-    if (!navigator.onLine && uid) {
-      await queueMutation({
-        userId: uid,
-        entityType: 'learning_session',
-        method: 'POST',
-        label: payload.topicCovered,
-        payload,
-      });
-      toast.info('Study session queued offline');
-      onSaved();
-      resetAndClose();
-      return;
-    }
     setSaving(true);
     try {
       const res = await authFetch('/api/v1/learning/sessions', {
@@ -216,26 +189,14 @@ export function QuickAddModal({
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || 'Failed to save study session.');
+        throw new Error(body.error || 'Could not save study session.');
       }
-      toast.success('Study session logged');
+      const isLocal = res.headers.get('x-careeros-source') === 'local-db';
+      toast.success(isLocal ? 'Study session saved on this device' : 'Study session logged');
       onSaved();
       resetAndClose();
     } catch (err) {
-      if (uid) {
-        await queueMutation({
-          userId: uid,
-          entityType: 'learning_session',
-          method: 'POST',
-          label: payload.topicCovered,
-          payload,
-        });
-        toast.info('Study session saved offline');
-        onSaved();
-        resetAndClose();
-        return;
-      }
-      setError(err instanceof Error ? err.message : 'Failed to save study session.');
+      setError(err instanceof Error ? err.message : 'Could not save study session.');
     } finally {
       setSaving(false);
     }
@@ -260,20 +221,6 @@ export function QuickAddModal({
       feedback: '',
       nextFocus: '',
     };
-    const uid = auth.currentUser?.uid || '';
-    if (!navigator.onLine && uid) {
-      await queueMutation({
-        userId: uid,
-        entityType: 'communication',
-        method: 'POST',
-        label: payload.topic,
-        payload,
-      });
-      toast.info('Speaking session queued offline');
-      onSaved();
-      resetAndClose();
-      return;
-    }
     setSaving(true);
     try {
       const res = await authFetch('/api/v1/communication', {
@@ -282,13 +229,14 @@ export function QuickAddModal({
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || 'Failed to save speaking session.');
+        throw new Error(body.error || 'Could not save speaking session.');
       }
-      toast.success('Speaking session logged');
+      const isLocal = res.headers.get('x-careeros-source') === 'local-db';
+      toast.success(isLocal ? 'Speaking session saved on this device' : 'Speaking session logged');
       onSaved();
       resetAndClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save speaking session.');
+      setError(err instanceof Error ? err.message : 'Could not save speaking session.');
     } finally {
       setSaving(false);
     }
@@ -309,20 +257,6 @@ export function QuickAddModal({
       evidenceUrl: achUrl.trim(),
       evidenceStatus: achUrl.trim() ? 'Pending Verification' : 'Not Attached',
     };
-    const uid = auth.currentUser?.uid || '';
-    if (!navigator.onLine && uid) {
-      await queueMutation({
-        userId: uid,
-        entityType: 'achievement',
-        method: 'POST',
-        label: payload.title,
-        payload,
-      });
-      toast.info('Achievement queued offline');
-      onSaved();
-      resetAndClose();
-      return;
-    }
     setSaving(true);
     try {
       const res = await authFetch('/api/v1/achievements', {
@@ -331,13 +265,14 @@ export function QuickAddModal({
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || 'Failed to save achievement.');
+        throw new Error(body.error || 'Could not save achievement.');
       }
-      toast.success('Achievement saved');
+      const isLocal = res.headers.get('x-careeros-source') === 'local-db';
+      toast.success(isLocal ? 'Achievement saved on this device' : 'Achievement saved');
       onSaved();
       resetAndClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save achievement.');
+      setError(err instanceof Error ? err.message : 'Could not save achievement.');
     } finally {
       setSaving(false);
     }

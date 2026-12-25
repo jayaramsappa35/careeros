@@ -143,10 +143,6 @@ export function NetworkingPage({ onDataChanged }: { onDataChanged: () => void })
   const logOutreach = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!outreachContact) return;
-    if (!navigator.onLine) {
-      toast.error('Connect to the internet to log outreach messages.');
-      return;
-    }
     const res = await authFetch(`/api/v1/contacts/${outreachContact.id}/outreach`, {
       method: 'POST',
       body: JSON.stringify({

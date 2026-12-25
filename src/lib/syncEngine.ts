@@ -284,6 +284,20 @@ export async function runFullSync(userId: string): Promise<SyncRunResult> {
           }),
         });
 
+        if (res.headers.get('x-careeros-source') === 'local-db') {
+          for (const item of batch) {
+            if (item.id !== undefined) {
+              await offlineDb.syncQueue.update(item.id, {
+                status: 'pending',
+                errorMessage: '',
+                updatedAt: new Date().toISOString(),
+              });
+            }
+          }
+          emitSyncUpdated();
+          return { synced: 0, failed: 0, conflicts: 0, filesUploaded: 0, filesFailed: 0 };
+        }
+
         if (!res.ok) {
           const errBody = await res.json().catch(() => ({}));
           const msg = errBody.error || `Server returned ${res.status}`;
@@ -369,6 +383,10 @@ export async function runFullSync(userId: string): Promise<SyncRunResult> {
               clientMutationId: file.clientMutationId,
             }),
           });
+          if (r.headers.get('x-careeros-source') === 'local-db') {
+            await offlineDb.pendingFiles.update(file.id, { status: 'pending', errorMessage: '' });
+            break;
+          }
           if (!r.ok) {
             const err = await r.json().catch(() => ({}));
             throw new Error(err.error || `Upload failed (${r.status})`);
@@ -467,15 +485,16 @@ export async function fetchWithOfflineCache<T>(
     if (res.ok) {
       if (!contentType.includes('application/json')) {
         lastError = new Error(
-          'CareerOS API returned an unexpected non-JSON response. Verify the server is running and VITE_API_BASE_URL is configured correctly on mobile.',
+          'CareerOS API returned an unexpected non-JSON response. Using on-device storage.',
         );
         shouldUseCacheOnFailure = true;
       } else {
+        const isLocalDb = res.headers.get('x-careeros-source') === 'local-db';
         const json = (await res.json()) as T;
-        if (userId) {
+        if (userId && !isLocalDb) {
           await cacheSnapshot(userId, collection, json);
         }
-        return { data: json, fromCache: false, cachedAt: new Date().toISOString() };
+        return { data: json, fromCache: isLocalDb, cachedAt: new Date().toISOString() };
       }
     } else {
       let serverMsg = '';
@@ -544,34 +563,31 @@ export interface OfflineMutateResult<T = Record<string, unknown>> {
 export async function mutateWithOfflineQueue<T = Record<string, unknown>>(
   opts: OfflineMutateOptions,
 ): Promise<OfflineMutateResult<T>> {
-  const isOnline = typeof navigator === 'undefined' || navigator.onLine;
   const payload = opts.payload ?? {};
 
-  if (isOnline) {
-    let response: Response | null = null;
-    try {
-      response = await authFetch(opts.url, {
-        method: opts.method,
-        body: opts.method === 'DELETE' ? undefined : JSON.stringify(payload),
-      });
-    } catch {
-      response = null;
-    }
+  let response: Response | null = null;
+  try {
+    response = await authFetch(opts.url, {
+      method: opts.method,
+      body: opts.method === 'DELETE' ? undefined : JSON.stringify(payload),
+    });
+  } catch {
+    response = null;
+  }
 
-    if (response) {
-      if (response.ok) {
-        const json = (await response.json().catch(() => undefined)) as T | undefined;
-        return { queued: false, data: json };
-      }
-      const errBody = await response.json().catch(() => ({}));
-      if (response.status === 409) {
-        throw new Error(
-          errBody.error ||
-            'This record changed on the server while you were editing. Refresh and try again.',
-        );
-      }
-      throw new Error(errBody.error || `Request failed (${response.status})`);
+  if (response) {
+    if (response.ok) {
+      const json = (await response.json().catch(() => undefined)) as T | undefined;
+      return { queued: false, data: json };
     }
+    const errBody = await response.json().catch(() => ({}));
+    if (response.status === 409) {
+      throw new Error(
+        errBody.error ||
+          'This record changed on the server while you were editing. Refresh and try again.',
+      );
+    }
+    throw new Error(errBody.error || `Request failed (${response.status})`);
   }
 
   if (!opts.userId) {

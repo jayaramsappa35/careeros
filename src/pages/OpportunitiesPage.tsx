@@ -184,10 +184,6 @@ export function OpportunitiesPage({ onDataChanged }: { onDataChanged: () => void
   const submitApplication = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!applyTarget) return;
-    if (!navigator.onLine) {
-      toast.error('Connect to the internet to log job applications.');
-      return;
-    }
     const res = await authFetch('/api/v1/applications', {
       method: 'POST',
       body: JSON.stringify({ opportunityId: applyTarget.id, appliedDate, currentStage: stage, interviewDate, outcomeNotes }),

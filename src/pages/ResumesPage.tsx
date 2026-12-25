@@ -102,10 +102,6 @@ export function ResumesPage() {
   };
 
   const handleAutofill = async () => {
-    if (!navigator.onLine) {
-      toast.error('Connect to the internet to auto-fill from CareerOS records.');
-      return;
-    }
     setAutofilling(true);
     try {
       const res = await authFetch('/api/v1/resumes/autofill');

@@ -151,10 +151,6 @@ export function SkillsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const submitAssessment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!assessSkill) return;
-    if (!navigator.onLine) {
-      toast.error('Connect to the internet to record skill assessments.');
-      return;
-    }
     const res = await authFetch(`/api/v1/skills/${assessSkill.id}/assessments`, {
       method: 'POST',
       body: JSON.stringify({
