@@ -37,6 +37,31 @@ export interface CommTopicStats {
   sessionHistory: { date: string; durationMinutes: number; fluency: number; note: string }[];
 }
 
+export interface ConceptLearningNoteSnapshot {
+  savedAt: string;
+  whatILearned: string;
+  conceptsUnderstood: string;
+  examplesPractised: string;
+  problemsSolved: string;
+  mistakesMade: string;
+  couldNotUnderstand: string;
+  nextAction: string;
+  evidenceLinks: string;
+}
+
+export interface ConceptLearningNotes {
+  whatILearned: string;
+  conceptsUnderstood: string;
+  examplesPractised: string;
+  problemsSolved: string;
+  mistakesMade: string;
+  couldNotUnderstand: string;
+  nextAction: string;
+  evidenceLinks: string;
+  updatedAt?: string;
+  noteHistory: ConceptLearningNoteSnapshot[];
+}
+
 export interface PersonalGoalRecord {
   id: string;
   goalKey: PersonalGoalKey | string;
@@ -84,6 +109,7 @@ export interface GoalConceptRecord {
   estimatedMinutes: number;
   dsaStats: Partial<DsaTopicStats>;
   commStats: Partial<CommTopicStats>;
+  learningNotes?: Partial<ConceptLearningNotes>;
   evidenceUrl: string;
   evidenceNotes: string;
   revisionDueDate: string;
@@ -133,6 +159,9 @@ export interface GoalDailyPlanItem {
   plannedMinutes: number;
   reason: string;
   category: 'continue' | 'practice' | 'revision' | 'weak-area' | 'custom';
+  taskType?: 'learning' | 'practice' | 'assessment' | 'revision' | 'carry-over';
+  completionCriteria?: string;
+  expectedOutcome?: string;
   done: boolean;
   rescheduledTo?: string | null;
 }
@@ -142,6 +171,8 @@ export interface GoalDailyPlanRecord {
   availableMinutes: number;
   items: GoalDailyPlanItem[];
   notes: string;
+  missedReasons?: string;
+  confirmedAt?: string | null;
   updatedAt: string;
 }
 

@@ -468,41 +468,52 @@ export function Layout({
         </header>
 
         {/* Hourly Accountability Prompt Strip */}
-        {reminders.dueBanner && (
+        {(reminders.dueBanner || (reminders.overdueCount > 0 && reminders.preferences.enabled && !reminders.preferences.paused)) && (
           <div className="px-4 lg:px-8 pt-3">
-            <div className="max-w-[1360px] mx-auto rounded-xl bg-[#B9FF62]/12 border border-[#B9FF62]/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-[#2F5700] dark:text-[#B9FF62]">
-                Accountability check-in open for {reminders.currentWindow.label}
-                {reminders.pendingCheckIns.length > 0 ? ` · ${reminders.pendingCheckIns.length} pending` : ''}
-              </span>
+            <div className="max-w-[1360px] mx-auto rounded-xl bg-[#B9FF62]/12 border border-[#B9FF62]/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="font-medium text-[#2F5700] dark:text-[#B9FF62]">
+                  Accountability check-in open for {reminders.currentWindow.label}
+                  {reminders.pendingCheckIns.length > 0 ? ` · ${reminders.pendingCheckIns.length} pending` : ''}
+                </span>
+                {reminders.overdueCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => reminders.openOverdueSlot(reminders.overdueSlots[reminders.overdueSlots.length - 1])}
+                    className="px-2.5 py-1 rounded-lg bg-[#FF7A3D]/20 border border-[#FF7A3D]/50 text-[#A83C09] dark:text-[#FF9D70] text-xs font-semibold cursor-pointer tabular-nums"
+                  >
+                    {reminders.overdueCount} OVERDUE · Catch up
+                  </button>
+                )}
+              </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   onClick={() => reminders.snoozeCheckIn(15)}
-                  className="px-2.5 py-1.5 rounded-lg border border-[#B9FF62]/40 text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg border border-[#B9FF62]/40 text-xs font-medium text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
                 >
                   15m
                 </button>
                 <button
                   onClick={() => reminders.snoozeCheckIn(30)}
-                  className="px-2.5 py-1.5 rounded-lg border border-[#B9FF62]/40 text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg border border-[#B9FF62]/40 text-xs font-medium text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
                 >
                   30m
                 </button>
                 <button
                   onClick={() => reminders.snoozeCheckIn(60)}
-                  className="px-2.5 py-1.5 rounded-lg border border-[#B9FF62]/40 text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg border border-[#B9FF62]/40 text-xs font-medium text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
                 >
                   60m
                 </button>
                 <button
-                  onClick={() => reminders.holdCheckIn('Deferred from banner')}
-                  className="px-2.5 py-1.5 rounded-lg border border-[#FF7A3D]/40 text-[#C24A10] dark:text-[#FF7A3D] cursor-pointer"
+                  onClick={() => reminders.holdCheckIn('[Unavailable / Interrupted] Deferred from banner')}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#FF7A3D]/40 text-xs font-medium text-[#C24A10] dark:text-[#FF7A3D] cursor-pointer"
                 >
                   Hold
                 </button>
                 <button
                   onClick={reminders.openCheckIn}
-                  className="px-3 py-1.5 rounded-lg bg-[#B9FF62] text-[#0B0D0C] font-semibold cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#B9FF62] text-[#0B0D0C] text-xs font-semibold cursor-pointer"
                 >
                   Submit Report
                 </button>

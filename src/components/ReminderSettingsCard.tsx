@@ -53,10 +53,10 @@ export function ReminderSettingsCard() {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <Field label="Interval (minutes)">
           <select
-            className={`${inputClass} tabular-nums`}
+            className={`${inputClass} tabular-nums text-sm`}
             value={preferences.intervalMinutes}
             onChange={(e) => savePreferences({ intervalMinutes: Number(e.target.value) })}
           >
@@ -65,9 +65,40 @@ export function ReminderSettingsCard() {
             ))}
           </select>
         </Field>
+        <Field label="Overdue Follow-Up">
+          <select
+            className={`${inputClass} tabular-nums text-sm`}
+            value={preferences.followUpMinutes ?? 15}
+            onChange={(e) => savePreferences({ followUpMinutes: Number(e.target.value) })}
+          >
+            <option value={0}>Off</option>
+            {[10, 15, 30, 45].map((m) => (
+              <option key={m} value={m}>Every {m} min</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Daily Plan Time">
+          <input
+            type="time"
+            className={`${inputClass} tabular-nums text-sm`}
+            value={preferences.dailyPlanTime || '08:30'}
+            onChange={(e) => savePreferences({ dailyPlanTime: e.target.value })}
+          />
+        </Field>
+        <Field label="Evening Report Time">
+          <input
+            type="time"
+            className={`${inputClass} tabular-nums text-sm`}
+            value={preferences.dailyReviewTime}
+            onChange={(e) => savePreferences({ dailyReviewTime: e.target.value })}
+          />
+        </Field>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3.5">
         <Field label="Active Start">
           <select
-            className={`${inputClass} tabular-nums`}
+            className={`${inputClass} tabular-nums text-sm`}
             value={preferences.activeStartHour}
             onChange={(e) => savePreferences({ activeStartHour: Number(e.target.value) })}
           >
@@ -78,7 +109,7 @@ export function ReminderSettingsCard() {
         </Field>
         <Field label="Active End">
           <select
-            className={`${inputClass} tabular-nums`}
+            className={`${inputClass} tabular-nums text-sm`}
             value={preferences.activeEndHour}
             onChange={(e) => savePreferences({ activeEndHour: Number(e.target.value) })}
           >
@@ -87,31 +118,9 @@ export function ReminderSettingsCard() {
             ))}
           </select>
         </Field>
-        <Field label="Daily Report Time">
-          <input
-            type="time"
-            className={`${inputClass} tabular-nums`}
-            value={preferences.dailyReviewTime}
-            onChange={(e) => savePreferences({ dailyReviewTime: e.target.value })}
-          />
-        </Field>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <Field label="Timezone">
+        <Field label="Quiet Start">
           <select
-            className={inputClass}
-            value={preferences.timezone || 'Asia/Kolkata'}
-            onChange={(e) => savePreferences({ timezone: e.target.value })}
-          >
-            {TIMEZONES.map((tz) => (
-              <option key={tz} value={tz}>{tz}</option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Quiet Hours Start">
-          <select
-            className={`${inputClass} tabular-nums`}
+            className={`${inputClass} tabular-nums text-sm`}
             value={preferences.quietStartHour}
             onChange={(e) => savePreferences({ quietStartHour: Number(e.target.value) })}
           >
@@ -120,9 +129,9 @@ export function ReminderSettingsCard() {
             ))}
           </select>
         </Field>
-        <Field label="Quiet Hours End">
+        <Field label="Quiet End">
           <select
-            className={`${inputClass} tabular-nums`}
+            className={`${inputClass} tabular-nums text-sm`}
             value={preferences.quietEndHour}
             onChange={(e) => savePreferences({ quietEndHour: Number(e.target.value) })}
           >
@@ -131,33 +140,53 @@ export function ReminderSettingsCard() {
             ))}
           </select>
         </Field>
+        <Field label="Timezone">
+          <select
+            className={`${inputClass} text-sm`}
+            value={preferences.timezone || 'Asia/Kolkata'}
+            onChange={(e) => savePreferences({ timezone: e.target.value })}
+          >
+            {TIMEZONES.map((tz) => (
+              <option key={tz} value={tz}>{tz}</option>
+            ))}
+          </select>
+        </Field>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#EAEEE9] dark:border-[#202621]">
-        <div className="space-y-1 text-xs">
-          <label className="flex items-center gap-2 cursor-pointer">
+        <div className="space-y-2 text-sm">
+          <label className="flex items-center gap-2.5 cursor-pointer">
             <input
               type="checkbox"
               checked={preferences.enabled}
               onChange={(e) => savePreferences({ enabled: e.target.checked })}
-              className="accent-[#B9FF62]"
+              className="w-4 h-4 accent-[#B9FF62]"
             />
-            <span>Enable hourly accountability check-ins</span>
+            <span>Enable mandatory hourly check-ins</span>
           </label>
-          <label className="flex items-center gap-2 cursor-pointer">
+          <label className="flex items-center gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={preferences.dailyPlanEnabled ?? true}
+              onChange={(e) => savePreferences({ dailyPlanEnabled: e.target.checked })}
+              className="w-4 h-4 accent-[#B9FF62]"
+            />
+            <span>Morning daily plan reminder ({preferences.dailyPlanTime || '08:30'})</span>
+          </label>
+          <label className="flex items-center gap-2.5 cursor-pointer">
             <input
               type="checkbox"
               checked={preferences.dailyReviewEnabled}
               onChange={(e) => savePreferences({ dailyReviewEnabled: e.target.checked })}
-              className="accent-[#B9FF62]"
+              className="w-4 h-4 accent-[#B9FF62]"
             />
-            <span>Enable daily accountability report reminder (default 21:30)</span>
+            <span>Evening accountability report reminder ({preferences.dailyReviewTime || '21:30'})</span>
           </label>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <SecondaryButton type="button" className="min-h-[36px] text-xs" onClick={enableNotifications}>
-            <Bell className="w-3.5 h-3.5" />
+          <SecondaryButton type="button" className="min-h-[40px] text-sm" onClick={enableNotifications}>
+            <Bell className="w-4 h-4" />
             <span>
               {permission === 'granted'
                 ? 'Notifications On'
@@ -168,7 +197,7 @@ export function ReminderSettingsCard() {
                 : 'Enable Notifications'}
             </span>
           </SecondaryButton>
-          <SecondaryButton type="button" className="min-h-[36px] text-xs" onClick={openPanel}>
+          <SecondaryButton type="button" className="min-h-[40px] text-sm" onClick={openPanel}>
             <span>
               Offline Queue ({pendingCount + failedCount + conflictCount})
             </span>
@@ -176,7 +205,7 @@ export function ReminderSettingsCard() {
         </div>
       </div>
 
-      <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-3.5 flex items-start gap-2.5 text-xs text-[#5A665C] dark:text-[#9AA39C]">
+      <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-4 flex items-start gap-3 text-sm text-[#5A665C] dark:text-[#9AA39C]">
         <Smartphone className="w-4 h-4 shrink-0 mt-0.5 text-[#D15115] dark:text-[#FF7A3D]" />
         <p>
           {nativeMode

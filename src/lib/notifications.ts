@@ -53,7 +53,7 @@ export async function showReminderNotification(
   title: string,
   body: string,
   tag: string,
-  target: 'checkin' | 'daily-review' = 'checkin',
+  target: 'checkin' | 'daily-review' | 'daily-plan' = 'checkin',
 ): Promise<boolean> {
   if (isNativeCapacitor()) {
     try {
@@ -177,6 +177,8 @@ export async function syncNativeSchedule(params: {
   quietStartHour: number;
   quietEndHour: number;
   timezone?: string;
+  dailyPlanEnabled?: boolean;
+  dailyPlanTime?: string;
   dailyReviewEnabled: boolean;
   dailyReviewTime: string;
 }): Promise<void> {
@@ -217,6 +219,22 @@ export async function syncNativeSchedule(params: {
         });
       }
       cursor = new Date(cursor.getTime() + stepMs);
+    }
+
+    if (params.dailyPlanEnabled) {
+      const [ph, pm] = (params.dailyPlanTime || '08:30').split(':').map((x) => Number(x) || 0);
+      const zonedNow = getZonedDateParts(now, tz);
+      const targetMins = ph * 60 + pm;
+      const nowMins = zonedNow.hour * 60 + zonedNow.minute;
+      const deltaMins = targetMins > nowMins ? targetMins - nowMins : 1440 - nowMins + targetMins;
+      const planAt = new Date(now.getTime() + deltaMins * 60 * 1000);
+      notifications.push({
+        id: 4998,
+        title: 'CareerOS Daily Study Plan Ready',
+        body: 'Review today’s 5-goal plan, priorities, and completion criteria before starting.',
+        schedule: { at: planAt, repeats: true, allowWhileIdle: true },
+        extra: { target: 'daily-plan' },
+      });
     }
 
     if (params.dailyReviewEnabled) {

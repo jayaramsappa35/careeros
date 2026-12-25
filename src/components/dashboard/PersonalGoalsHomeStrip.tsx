@@ -1,19 +1,26 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, CalendarClock, Check, Target } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CalendarClock, Check, Clock, Play, Target } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
-import { computeGoalInsights, generateSmartDailyPlan } from '../../lib/personalGoalsEngine.ts';
+import { useReminders } from '../../context/ReminderContext.tsx';
+import {
+  computeGoalInsights,
+  computeResumeTarget,
+  generateSmartDailyPlan,
+  getTodayInTimezone,
+} from '../../lib/personalGoalsEngine.ts';
 import type { GoalDailyPlanItem, PersonalGoalsState } from '../../types/personalGoals.ts';
 import { SurfaceCard } from '../ui/Primitives.tsx';
 
 export function PersonalGoalsHomeStrip({ refreshKey }: { refreshKey: number }) {
+  const { overdueCount, overdueSlots, openOverdueSlot } = useReminders();
   const [pgState, setPgState] = useState<PersonalGoalsState | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getTodayInTimezone('Asia/Kolkata');
 
   useEffect(() => {
     let active = true;
-    authFetch('/api/v1/personal-goals/state')
+    authFetch(`/api/v1/personal-goals/state?date=${encodeURIComponent(today)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d: PersonalGoalsState | null) => {
         if (active && d) setPgState(d);
@@ -22,7 +29,7 @@ export function PersonalGoalsHomeStrip({ refreshKey }: { refreshKey: number }) {
     return () => {
       active = false;
     };
-  }, [refreshKey]);
+  }, [refreshKey, today]);
 
   const insights = useMemo(() => {
     if (!pgState) return [];
@@ -82,8 +89,84 @@ export function PersonalGoalsHomeStrip({ refreshKey }: { refreshKey: number }) {
     }
   };
 
+  const resumeTarget = computeResumeTarget(pgState.concepts);
+  const plannedMinutes = planItems.reduce((s, it) => s + it.plannedMinutes, 0);
+  const actualMinutesToday = insights.reduce((s, ins) => s + ins.todayMinutes, 0);
+  const completedTasks = planItems.filter((it) => it.done).length;
+  const pendingTasks = planItems.length - completedTasks;
+  const nextScheduled = planItems.find((it) => !it.done) || null;
+
   return (
     <div className="space-y-5">
+      {/* Strict Daily Accountability Snapshot Bar */}
+      <SurfaceCard className="p-5">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 items-center">
+          <button
+            type="button"
+            onClick={() => {
+              if (overdueSlots.length > 0) {
+                openOverdueSlot(overdueSlots[overdueSlots.length - 1]);
+              }
+            }}
+            className={`text-left rounded-xl p-3.5 border transition ${
+              overdueCount > 0
+                ? 'bg-[#FF7A3D]/10 border-[#FF7A3D]/45 hover:border-[#FF7A3D] cursor-pointer'
+                : 'bg-[#F4F6F3] dark:bg-[#0E110F] border-[#E2E7E1] dark:border-[#232924]'
+            }`}
+          >
+            <div className="text-xs font-medium text-[#58635A] dark:text-[#9AA39C] flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5" />
+              <span>Overdue Check-Ins</span>
+            </div>
+            <div
+              className={`text-2xl font-bold font-display tabular-nums mt-1 ${
+                overdueCount > 0 ? 'text-[#C2410C] dark:text-[#FF7A3D]' : 'text-[#3E6E00] dark:text-[#B9FF62]'
+              }`}
+            >
+              {overdueCount}
+            </div>
+          </button>
+
+          <div className="rounded-xl p-3.5 bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924]">
+            <div className="text-xs font-medium text-[#58635A] dark:text-[#9AA39C]">Actual / Planned</div>
+            <div className="text-2xl font-bold font-display tabular-nums mt-1">
+              {actualMinutesToday}m <span className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">/ {plannedMinutes}m</span>
+            </div>
+          </div>
+
+          <div className="rounded-xl p-3.5 bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924]">
+            <div className="text-xs font-medium text-[#58635A] dark:text-[#9AA39C]">Today Tasks</div>
+            <div className="text-2xl font-bold font-display tabular-nums mt-1">
+              {completedTasks} <span className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">done · {pendingTasks} left</span>
+            </div>
+          </div>
+
+          <div className="rounded-xl p-3.5 bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] min-w-0">
+            <div className="text-xs font-medium text-[#58635A] dark:text-[#9AA39C]">Next Scheduled</div>
+            <div className="text-sm font-semibold truncate mt-1.5">
+              {nextScheduled ? nextScheduled.title : 'All plan items checked'}
+            </div>
+          </div>
+
+          {resumeTarget ? (
+            <Link
+              to={`/goals?concept=${encodeURIComponent(resumeTarget.id)}`}
+              className="col-span-2 lg:col-span-1 inline-flex items-center justify-center gap-2 h-12 px-4 rounded-xl bg-[#B9FF62] text-[#0B0D0C] font-semibold text-sm hover:bg-[#a9f24e] transition"
+            >
+              <Play className="w-4 h-4 shrink-0" />
+              <span className="truncate">Resume Last Concept</span>
+            </Link>
+          ) : (
+            <Link
+              to="/goals"
+              className="col-span-2 lg:col-span-1 inline-flex items-center justify-center gap-2 h-12 px-4 rounded-xl bg-[#B9FF62] text-[#0B0D0C] font-semibold text-sm hover:bg-[#a9f24e] transition"
+            >
+              <span>Open Goals</span>
+            </Link>
+          )}
+        </div>
+      </SurfaceCard>
+
       {/* Five Personal Goals Grid */}
       <SurfaceCard className="p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">

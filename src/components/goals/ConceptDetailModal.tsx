@@ -6,19 +6,23 @@ import {
   CheckCircle2,
   Clock,
   Code2,
+  History,
   MessageSquare,
+  NotebookPen,
   Pencil,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import type {
   CommTopicStats,
+  ConceptLearningNotes,
   ConceptStatus,
   DsaTopicStats,
   GoalConceptRecord,
   GoalVerificationRecord,
 } from '../../types/personalGoals.ts';
 import { getDeepPracticeGuide } from '../../data/personalGoals/deepPractice.ts';
+import { getGoalAssessmentProfile } from '../../lib/personalGoalsEngine.ts';
 import {
   Field,
   Modal,
@@ -97,8 +101,21 @@ export function ConceptDetailModal({
   onDeleteConcept,
   onVerifyConcept,
 }: ConceptDetailModalProps) {
-  const [mode, setMode] = useState<'learn' | 'verify' | 'edit'>('learn');
+  const [mode, setMode] = useState<'learn' | 'notes' | 'verify' | 'edit'>('learn');
   const [busy, setBusy] = useState(false);
+
+  // Structured Learning Record notes state
+  const [notesDraft, setNotesDraft] = useState<Omit<ConceptLearningNotes, 'noteHistory' | 'updatedAt'>>({
+    whatILearned: '',
+    conceptsUnderstood: '',
+    examplesPractised: '',
+    problemsSolved: '',
+    mistakesMade: '',
+    couldNotUnderstand: '',
+    nextAction: '',
+    evidenceLinks: '',
+  });
+  const [showNoteHistory, setShowNoteHistory] = useState(true);
 
   // Study time / evidence
   const [addMins, setAddMins] = useState('30');
@@ -177,6 +194,16 @@ export function ConceptDetailModal({
     setEditMistakes(concept.commonMistakes.join('\n'));
     setEditCriteria(concept.completionCriteria.join('\n'));
     setEditEstMins(String(concept.estimatedMinutes || 45));
+    setNotesDraft({
+      whatILearned: concept.learningNotes?.whatILearned || '',
+      conceptsUnderstood: concept.learningNotes?.conceptsUnderstood || '',
+      examplesPractised: concept.learningNotes?.examplesPractised || '',
+      problemsSolved: concept.learningNotes?.problemsSolved || '',
+      mistakesMade: concept.learningNotes?.mistakesMade || '',
+      couldNotUnderstand: concept.learningNotes?.couldNotUnderstand || '',
+      nextAction: concept.learningNotes?.nextAction || '',
+      evidenceLinks: concept.learningNotes?.evidenceLinks || '',
+    });
     setDsa({
       attempted: concept.dsaStats?.attempted ?? 0,
       solvedIndependently: concept.dsaStats?.solvedIndependently ?? 0,
@@ -211,6 +238,10 @@ export function ConceptDetailModal({
   const isComm = goalKey === 'goal-communication';
   const hasQuiz = Boolean(concept.miniCheckQuestion) && concept.miniCheckOptions.length > 0;
   const conceptHistory = verifications.filter((v) => v.conceptId === concept.id);
+  const assessmentProfile = getGoalAssessmentProfile(goalKey);
+  const noteHistory = Array.isArray(concept.learningNotes?.noteHistory)
+    ? concept.learningNotes!.noteHistory
+    : [];
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -296,11 +327,14 @@ export function ConceptDetailModal({
             <span>Back to concept details</span>
           </button>
 
-          <div className="rounded-xl bg-[#101412] text-[#F4F6F4] p-5 space-y-1.5">
+          <div className="rounded-xl bg-[#101412] text-[#F4F6F4] p-5 space-y-2">
             <div className="text-xs font-semibold uppercase tracking-wide text-[#B9FF62]">
-              Expected Learning Outcome
+              {assessmentProfile.methodTitle}
             </div>
             <p className="text-base leading-relaxed">{concept.expectedOutcome}</p>
+            <p className="text-sm text-[#C7D2C9] leading-relaxed border-t border-[#232924] pt-2">
+              {assessmentProfile.taskPrompt}
+            </p>
           </div>
 
           {verifyError && (
@@ -395,13 +429,16 @@ export function ConceptDetailModal({
 
           {/* Practical exercise proof */}
           <div className="space-y-2 pt-2 border-t border-[#EAEEE9] dark:border-[#202621]">
-            <Field label={`${hasQuiz ? '3' : '2'}. Practical exercise / proof of what you built or practiced`}>
+            <Field label={`${hasQuiz ? '3' : '2'}. ${assessmentProfile.proofLabel}`}>
               <textarea
                 className={textareaClass}
                 value={practiceNote}
                 onChange={(e) => setPracticeNote(e.target.value)}
-                placeholder="Describe what you coded, solved, wrote, or spoke aloud (required to move past Practice Required)..."
+                placeholder={assessmentProfile.proofPlaceholder}
               />
+              <p className="text-xs text-[#58635A] dark:text-[#9AA39C] mt-1">
+                {assessmentProfile.requiredHint}
+              </p>
             </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Confidence (1–5)">
@@ -513,6 +550,178 @@ export function ConceptDetailModal({
         </form>
       )}
 
+      {/* ── MY LEARNING RECORD MODE (EDITABLE + IMMUTABLE HISTORY) ── */}
+      {mode === 'notes' && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await run(() =>
+              onPatchConcept(concept.id, {
+                learningNotes: notesDraft,
+              }),
+            );
+          }}
+          className="space-y-5 text-sm leading-relaxed"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#EAEEE9] dark:border-[#202621]">
+            <button
+              type="button"
+              onClick={() => setMode('learn')}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-[#556157] dark:text-[#A4AEA6] hover:underline cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to concept</span>
+            </button>
+            <div className="flex items-center gap-2">
+              <span className="text-sm text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+                {concept.actualMinutes}m logged
+              </span>
+              <input
+                type="number"
+                min={5}
+                max={240}
+                className={`${inputClass} w-20 tabular-nums`}
+                value={addMins}
+                onChange={(e) => setAddMins(e.target.value)}
+              />
+              <SecondaryButton
+                type="button"
+                disabled={busy}
+                onClick={() => run(() => onPatchConcept(concept.id, { addMinutes: Math.max(5, Number(addMins) || 30) }))}
+              >
+                +Min
+              </SecondaryButton>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 text-sm text-[#4D584F] dark:text-[#B4BEB6]">
+            Every time you update this record, your previous saved version is preserved below as a timestamped revision snapshot — original history is never deleted.
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Field label="What I learned">
+              <textarea
+                className={`${textareaClass} text-sm min-h-[96px]`}
+                value={notesDraft.whatILearned}
+                onChange={(e) => setNotesDraft((p) => ({ ...p, whatILearned: e.target.value }))}
+                placeholder="Key takeaways in your own words..."
+              />
+            </Field>
+            <Field label="Concepts I understood">
+              <textarea
+                className={`${textareaClass} text-sm min-h-[96px]`}
+                value={notesDraft.conceptsUnderstood}
+                onChange={(e) => setNotesDraft((p) => ({ ...p, conceptsUnderstood: e.target.value }))}
+                placeholder="Sub-concepts you can confidently explain..."
+              />
+            </Field>
+            <Field label="Examples I practised">
+              <textarea
+                className={`${textareaClass} text-sm min-h-[96px]`}
+                value={notesDraft.examplesPractised}
+                onChange={(e) => setNotesDraft((p) => ({ ...p, examplesPractised: e.target.value }))}
+                placeholder="Code snippets, dry runs, or speaking examples tried..."
+              />
+            </Field>
+            <Field label="Problems I solved">
+              <textarea
+                className={`${textareaClass} text-sm min-h-[96px]`}
+                value={notesDraft.problemsSolved}
+                onChange={(e) => setNotesDraft((p) => ({ ...p, problemsSolved: e.target.value }))}
+                placeholder="Problem names, difficulty, solo/hinted, time/space complexity..."
+              />
+            </Field>
+            <Field label="Mistakes I made">
+              <textarea
+                className={`${textareaClass} text-sm min-h-[96px]`}
+                value={notesDraft.mistakesMade}
+                onChange={(e) => setNotesDraft((p) => ({ ...p, mistakesMade: e.target.value }))}
+                placeholder="Bugs, wrong assumptions, edge cases missed, grammar slips..."
+              />
+            </Field>
+            <Field label="What I could not understand">
+              <textarea
+                className={`${textareaClass} text-sm min-h-[96px]`}
+                value={notesDraft.couldNotUnderstand}
+                onChange={(e) => setNotesDraft((p) => ({ ...p, couldNotUnderstand: e.target.value }))}
+                placeholder="Specific doubts to revisit during next study block..."
+              />
+            </Field>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Field label="Next action">
+              <input
+                className={`${inputClass} text-sm`}
+                value={notesDraft.nextAction}
+                onChange={(e) => setNotesDraft((p) => ({ ...p, nextAction: e.target.value }))}
+                placeholder="e.g. Re-solve medium problem without hints tomorrow"
+              />
+            </Field>
+            <Field label="Evidence / reference links">
+              <input
+                className={`${inputClass} text-sm`}
+                value={notesDraft.evidenceLinks}
+                onChange={(e) => setNotesDraft((p) => ({ ...p, evidenceLinks: e.target.value }))}
+                placeholder="GitHub PR, commit, notes URL, recording ref..."
+              />
+            </Field>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#EAEEE9] dark:border-[#202621]">
+            <span className="text-xs text-[#58635A] dark:text-[#9AA39C]">
+              {concept.learningNotes?.updatedAt
+                ? `Last saved: ${new Date(concept.learningNotes.updatedAt).toLocaleString()}`
+                : 'Not saved yet'}
+            </span>
+            <div className="flex gap-2">
+              <SecondaryButton type="button" onClick={() => setMode('learn')}>
+                Cancel
+              </SecondaryButton>
+              <PrimaryButton type="submit" disabled={busy}>
+                <NotebookPen className="w-4 h-4" />
+                <span>{busy ? 'Saving…' : 'Save Learning Record'}</span>
+              </PrimaryButton>
+            </div>
+          </div>
+
+          {noteHistory.length > 0 && (
+            <div className="space-y-2.5 pt-3 border-t border-[#EAEEE9] dark:border-[#202621]">
+              <button
+                type="button"
+                onClick={() => setShowNoteHistory((v) => !v)}
+                className="inline-flex items-center gap-2 text-sm font-semibold text-[#3F4A41] dark:text-[#DCE4DD] cursor-pointer"
+              >
+                <History className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+                <span>Immutable Revision History ({noteHistory.length})</span>
+              </button>
+              {showNoteHistory && (
+                <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                  {noteHistory.map((snap, idx) => (
+                    <div
+                      key={`${snap.savedAt}-${idx}`}
+                      className="rounded-xl border border-[#E2E7E1] dark:border-[#242A25] bg-[#FAFBF9] dark:bg-[#0E110F] p-3.5 space-y-1.5 text-sm"
+                    >
+                      <div className="text-xs font-semibold text-[#4B8200] dark:text-[#B9FF62] tabular-nums">
+                        Revision saved {new Date(snap.savedAt).toLocaleString()}
+                      </div>
+                      {snap.whatILearned && <div><span className="font-semibold">Learned:</span> {snap.whatILearned}</div>}
+                      {snap.conceptsUnderstood && <div><span className="font-semibold">Understood:</span> {snap.conceptsUnderstood}</div>}
+                      {snap.examplesPractised && <div><span className="font-semibold">Examples:</span> {snap.examplesPractised}</div>}
+                      {snap.problemsSolved && <div><span className="font-semibold">Solved:</span> {snap.problemsSolved}</div>}
+                      {snap.mistakesMade && <div><span className="font-semibold">Mistakes:</span> {snap.mistakesMade}</div>}
+                      {snap.couldNotUnderstand && <div><span className="font-semibold">Unclear:</span> {snap.couldNotUnderstand}</div>}
+                      {snap.nextAction && <div><span className="font-semibold">Next:</span> {snap.nextAction}</div>}
+                      {snap.evidenceLinks && <div className="break-all"><span className="font-semibold">Links:</span> {snap.evidenceLinks}</div>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </form>
+      )}
+
       {/* ── LEARN MODE ──────────────────────────────────────────────── */}
       {mode === 'learn' && (
         <div className="space-y-5 text-sm leading-relaxed">
@@ -534,6 +743,13 @@ export function ConceptDetailModal({
                 onClick={() => run(() => onPatchConcept(concept.id, { status: 'In Progress' }))}
               >
                 Start Learning
+              </SecondaryButton>
+              <SecondaryButton
+                type="button"
+                onClick={() => setMode('notes')}
+              >
+                <NotebookPen className="w-4 h-4" />
+                <span>My Learning Record{noteHistory.length > 0 ? ` (${noteHistory.length})` : ''}</span>
               </SecondaryButton>
               <button
                 type="button"

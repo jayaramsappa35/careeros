@@ -16,10 +16,11 @@ import {
   Target,
   Trash2,
 } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
-import { computeGoalInsights } from '../lib/personalGoalsEngine.ts';
+import { computeGoalInsights, getTodayInTimezone } from '../lib/personalGoalsEngine.ts';
 import {
   cacheSnapshot,
   fetchWithOfflineCache,
@@ -62,8 +63,15 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const { user } = useAuth();
   const userId = user?.uid || null;
   const { toast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [tab, setTab] = useState<GoalsTab>('overview');
+  const [tab, setTab] = useState<GoalsTab>(() => {
+    const qp = searchParams.get('tab');
+    if (qp === 'roadmaps' || qp === 'daily-plan' || qp === 'tracker' || qp === 'reviews' || qp === 'custom') {
+      return qp;
+    }
+    return 'overview';
+  });
   const [pgState, setPgState] = useState<PersonalGoalsState | null>(null);
   const [customItems, setCustomItems] = useState<CareerGoal[]>([]);
   const [loading, setLoading] = useState(true);
@@ -104,13 +112,13 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const [status, setStatus] = useState('Active');
   const [targetDate, setTargetDate] = useState('');
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getTodayInTimezone('Asia/Kolkata');
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
       const [pgRes, legacyRes] = await Promise.all([
-        authFetch('/api/v1/personal-goals/state'),
+        authFetch(`/api/v1/personal-goals/state?date=${encodeURIComponent(today)}`),
         fetchWithOfflineCache<{ items: CareerGoal[] }>(userId, 'goals', '/api/v1/goals'),
       ]);
       if (!pgRes.ok) throw new Error(`Failed to load personal goals (HTTP ${pgRes.status}).`);
@@ -127,11 +135,26 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
     } finally {
       setLoading(false);
     }
-  }, [userId]);
+  }, [userId, today]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // Honor ?concept=<id> deep-link (e.g. Resume Last Concept from Home)
+  useEffect(() => {
+    const cid = searchParams.get('concept');
+    if (!cid || !pgState) return;
+    const match = pgState.concepts.find((c) => c.id === cid);
+    if (match) {
+      setSelectedConceptId(match.id);
+      setSelectedGoalId(match.goalId);
+      setExpandedStageId(match.stageId);
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('concept');
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [searchParams, pgState, setSearchParams]);
 
   const goals = pgState?.goals || [];
   const stages = pgState?.stages || [];
@@ -820,6 +843,8 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
               concepts={concepts}
               dailyLogs={dailyLogs}
               verifications={verifications}
+              dailyPlan={pgState?.dailyPlan || null}
+              onSavePlan={handleSaveDailyPlan}
             />
           )}
 

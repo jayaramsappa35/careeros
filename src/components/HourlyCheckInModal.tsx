@@ -105,6 +105,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
   const [alsoLogActivity, setAlsoLogActivity] = useState(true);
 
   const [showHoldBox, setShowHoldBox] = useState(false);
+  const [holdMode, setHoldMode] = useState<'hold' | 'unavailable'>('hold');
   const [holdReason, setHoldReason] = useState('');
   const [showHistory, setShowHistory] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -299,9 +300,23 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
   };
 
   const handleHoldConfirm = async () => {
+    const clean = holdReason.trim();
+    if (!clean) {
+      setValidationError(
+        holdMode === 'unavailable'
+          ? 'Please explain why you were unavailable or interrupted.'
+          : 'Please provide a reason for keeping this check-in on hold.',
+      );
+      return;
+    }
+    setValidationError('');
     setSaving(true);
     try {
-      await holdCheckIn(holdReason, targetCheckIn);
+      const formattedReason =
+        holdMode === 'unavailable' && !clean.startsWith('[Unavailable / Interrupted]')
+          ? `[Unavailable / Interrupted] ${clean}`
+          : clean;
+      await holdCheckIn(formattedReason, targetCheckIn);
       onLogged?.();
     } finally {
       setSaving(false);
@@ -320,6 +335,15 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
       subtitle={`Interval: ${windowTitle} (${preferences.timezone || 'Asia/Kolkata'})`}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        {targetCheckIn && targetCheckIn.id.startsWith('local-overdue-') && (
+          <div className="rounded-xl bg-[#FF7A3D]/12 border border-[#FF7A3D]/40 p-3.5 text-sm text-[#A83C09] dark:text-[#FF9D70]">
+            <div className="font-semibold">OVERDUE Check-In — Catch-Up Required</div>
+            <p className="text-xs mt-1">
+              Window {targetCheckIn.windowStart}–{targetCheckIn.windowEnd} elapsed without a report. Submit what you did or log &ldquo;Unavailable / Interrupted&rdquo; with an honest reason. It will never be marked completed automatically.
+            </p>
+          </div>
+        )}
+
         {targetCheckIn && (
           <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="space-y-0.5">
@@ -345,7 +369,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
         )}
 
         {showHistory && targetCheckIn && targetCheckIn.historyJson.length > 0 && (
-          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-3 space-y-1.5 max-h-36 overflow-y-auto text-[11px]">
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-3 space-y-1.5 max-h-36 overflow-y-auto text-xs">
             {targetCheckIn.historyJson.map((h, i) => (
               <div key={`${h.at}-${i}`} className="flex items-start justify-between gap-2">
                 <span className="font-medium">
@@ -521,7 +545,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
               <ShieldCheck className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
               Supporting Evidence
             </span>
-            <span className="text-[11px] font-medium text-[#647066] dark:text-[#8E9890]">
+            <span className="text-xs font-medium text-[#647066] dark:text-[#8E9890]">
               {hasEvidence ? 'Will submit as: Evidence submitted' : 'Will submit as: Evidence required'}
             </span>
           </div>
@@ -605,7 +629,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
             />
           </Field>
 
-          <p className="text-[11px] text-[#647066] dark:text-[#8A958C]">
+          <p className="text-xs text-[#647066] dark:text-[#8A958C]">
             Nothing is labeled Verified without real attached evidence and explicit review.
           </p>
         </div>
@@ -620,16 +644,26 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
           <span>Also record in Daily Log & Analytics (keeps exact evidence status)</span>
         </label>
 
-        {/* Inline Hold Box */}
+        {/* Inline Hold / Unavailable Box */}
         {showHoldBox && (
-          <div className="rounded-xl bg-[#FF7A3D]/10 border border-[#FF7A3D]/35 p-3 space-y-2">
-            <Field label="Reason for keeping on hold (preserved in Progress Monitor)">
+          <div className="rounded-xl bg-[#FF7A3D]/10 border border-[#FF7A3D]/35 p-3.5 space-y-2.5">
+            <Field
+              label={
+                holdMode === 'unavailable'
+                  ? 'Why were you unavailable or interrupted? * (kept non-completed)'
+                  : 'Reason for keeping on hold * (preserved in Progress Monitor)'
+              }
+            >
               <input
                 type="text"
                 className={inputClass}
                 value={holdReason}
                 onChange={(e) => setHoldReason(e.target.value)}
-                placeholder="e.g. In class / travel / awaiting lab result"
+                placeholder={
+                  holdMode === 'unavailable'
+                    ? 'e.g. College exam, power cut, medical appointment, family work'
+                    : 'e.g. In class / travel / awaiting lab result'
+                }
               />
             </Field>
             <div className="flex justify-end gap-2">
@@ -637,16 +671,16 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
                 Cancel
               </SecondaryButton>
               <PrimaryButton type="button" onClick={handleHoldConfirm} disabled={saving}>
-                Confirm Keep on Hold
+                {holdMode === 'unavailable' ? 'Log Unavailable / Interrupted' : 'Confirm Keep on Hold'}
               </PrimaryButton>
             </div>
           </div>
         )}
 
-        {/* Footer Controls: Snooze 15 / 30 / 60, Hold, Pause, Submit */}
+        {/* Footer Controls: Snooze 15 / 30 / 60, Unavailable/Interrupted, Hold, Pause, Submit */}
         <div className="space-y-3 pt-3 border-t border-[#EAEEE9] dark:border-[#202621]">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-[#6E7A70] mr-1">Can’t respond now?</span>
+            <span className="text-xs text-[#6E7A70] mr-1">Can’t respond now?</span>
             {([15, 30, 60] as const).map((m) => (
               <button
                 key={m}
@@ -662,7 +696,22 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
             <button
               type="button"
               disabled={saving}
-              onClick={() => setShowHoldBox((v) => !v)}
+              onClick={() => {
+                setHoldMode('unavailable');
+                setShowHoldBox(true);
+              }}
+              className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-[#FF7A3D]/50 bg-[#FF7A3D]/10 text-xs font-semibold text-[#A83C09] dark:text-[#FF9D70] hover:bg-[#FF7A3D]/20 cursor-pointer"
+            >
+              <AlertCircle className="w-3.5 h-3.5" />
+              <span>Unavailable / Interrupted</span>
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                setHoldMode('hold');
+                setShowHoldBox((v) => !v);
+              }}
               className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-[#FF7A3D]/40 text-xs font-medium text-[#C24A10] dark:text-[#FF7A3D] hover:bg-[#FF7A3D]/10 cursor-pointer"
             >
               <PauseCircle className="w-3.5 h-3.5" />

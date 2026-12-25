@@ -21,6 +21,7 @@ import type {
   HourlyCheckIn,
   ReminderPreferences,
 } from '../types/career.ts';
+import { computeOverdueSlots, type OverdueSlot } from '../lib/personalGoalsEngine.ts';
 import { useAuth } from './AuthContext.tsx';
 import { useToast } from './ToastContext.tsx';
 
@@ -28,11 +29,14 @@ const DEFAULT_PREFS: ReminderPreferences = {
   enabled: true,
   paused: false,
   intervalMinutes: 60,
+  followUpMinutes: 15,
   activeStartHour: 8,
   activeEndHour: 22,
   quietStartHour: 22,
   quietEndHour: 8,
   timezone: DEFAULT_TIMEZONE,
+  dailyPlanEnabled: true,
+  dailyPlanTime: '08:30',
   dailyReviewEnabled: true,
   dailyReviewTime: '21:30',
 };
@@ -76,12 +80,15 @@ interface ReminderContextValue {
   permission: PermissionStateLabel;
   todayCheckIns: HourlyCheckIn[];
   pendingCheckIns: HourlyCheckIn[];
+  overdueSlots: OverdueSlot[];
+  overdueCount: number;
   currentWindow: { checkInDate: string; windowStart: string; windowEnd: string; label: string };
   targetCheckIn: HourlyCheckIn | null;
   modalOpen: boolean;
   dueBanner: boolean;
   openCheckIn: () => void;
   openCheckInFor: (record: HourlyCheckIn) => void;
+  openOverdueSlot: (slot: OverdueSlot) => void;
   closeCheckIn: () => void;
   savePreferences: (patch: Partial<ReminderPreferences>) => Promise<void>;
   enableNotifications: () => Promise<PermissionStateLabel>;
@@ -115,10 +122,19 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
   const [nowTick, setNowTick] = useState(() => new Date());
   const notifiedWindowRef = useRef<string>('');
   const notifiedReviewRef = useRef<string>('');
+  const notifiedPlanRef = useRef<string>('');
   const notifiedSnoozeRef = useRef<string>('');
+  const lastFollowUpAtRef = useRef<number>(0);
 
   const tz = preferences.timezone || DEFAULT_TIMEZONE;
   const currentWindow = computeCurrentWindow(nowTick, preferences.intervalMinutes, tz);
+  const overdueSlots = computeOverdueSlots({
+    date: getZonedDateParts(nowTick, tz).date,
+    preferences,
+    checkIns: todayCheckIns,
+    now: nowTick,
+  });
+  const overdueCount = overdueSlots.length;
 
   const loadLocalAndRemote = useCallback(async () => {
     const perm = await getNotificationPermission();
@@ -211,7 +227,32 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // 2. Daily Accountability Report notification at configured time (default 21:30 Asia/Kolkata)
+      // 2a. Morning Daily Plan notification at configured time (default 08:30)
+      if (preferences.dailyPlanEnabled) {
+        const [ph, pm] = (preferences.dailyPlanTime || '08:30').split(':').map((x) => Number(x) || 0);
+        const nowMins = zonedNow.hour * 60 + zonedNow.minute;
+        const targetMins = ph * 60 + pm;
+        const lastPlanNotif = await getLocalKV<string>(userId, 'lastNotifiedPlanDate');
+        if (
+          nowMins >= targetMins &&
+          nowMins < targetMins + 90 &&
+          notifiedPlanRef.current !== zonedNow.date &&
+          lastPlanNotif !== zonedNow.date
+        ) {
+          notifiedPlanRef.current = zonedNow.date;
+          await setLocalKV(userId, 'lastNotifiedPlanDate', zonedNow.date);
+          if (permission === 'granted') {
+            await showReminderNotification(
+              'CareerOS Daily Study Plan Ready',
+              'Review today’s 5-goal plan, priorities, and completion criteria.',
+              `careeros-plan-${zonedNow.date}`,
+              'daily-plan',
+            );
+          }
+        }
+      }
+
+      // 2b. Daily Accountability Report notification at configured time (default 21:30 Asia/Kolkata)
       if (preferences.dailyReviewEnabled) {
         const [rh, rm] = (preferences.dailyReviewTime || '21:30').split(':').map((x) => Number(x) || 0);
         const nowMins = zonedNow.hour * 60 + zonedNow.minute;
@@ -236,12 +277,33 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // 3. Regular hourly accountability check-in
+      // 3. Regular hourly accountability check-in & follow-up reminders for overdue slots
       const inQuiet = isWithinQuietHours(now, preferences.quietStartHour, preferences.quietEndHour, activeTz);
       const inActive = isWithinActiveHours(now, preferences.activeStartHour, preferences.activeEndHour, activeTz);
       if (inQuiet || !inActive) {
         if (!dueSnoozed) setDueBanner(false);
         return;
+      }
+
+      const overdueNow = computeOverdueSlots({
+        date: zonedNow.date,
+        preferences,
+        checkIns: todayCheckIns,
+        now,
+      });
+      const followUpMin = Math.max(0, preferences.followUpMinutes ?? 15);
+      if (overdueNow.length > 0 && followUpMin > 0) {
+        const msSinceLast = now.getTime() - lastFollowUpAtRef.current;
+        if (lastFollowUpAtRef.current === 0 || msSinceLast >= followUpMin * 60 * 1000) {
+          lastFollowUpAtRef.current = now.getTime();
+          if (permission === 'granted') {
+            await showReminderNotification(
+              `CareerOS Follow-Up: ${overdueNow.length} Overdue Check-In${overdueNow.length > 1 ? 's' : ''}`,
+              `Catch up on missed window ${overdueNow[overdueNow.length - 1].label} with report or interruption reason.`,
+              `careeros-followup-${zonedNow.date}-${Math.floor(now.getTime() / (followUpMin * 60 * 1000))}`,
+            );
+          }
+        }
       }
 
       const win = computeCurrentWindow(now, preferences.intervalMinutes, activeTz);
@@ -796,6 +858,8 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         permission,
         todayCheckIns,
         pendingCheckIns,
+        overdueSlots,
+        overdueCount,
         currentWindow,
         targetCheckIn,
         modalOpen,
@@ -806,6 +870,46 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         },
         openCheckInFor: (record: HourlyCheckIn) => {
           setTargetCheckIn(record);
+          setModalOpen(true);
+        },
+        openOverdueSlot: (slot: OverdueSlot) => {
+          const checkInDate = getZonedDateParts(nowTick, tz).date;
+          const synthetic: HourlyCheckIn = {
+            id: `local-overdue-${checkInDate}-${slot.windowStart}`,
+            checkInDate,
+            windowStart: slot.windowStart,
+            windowEnd: slot.windowEnd,
+            status: 'awaiting',
+            accountabilityStatus: 'Awaiting response',
+            category: 'Other',
+            summary: `Overdue catch-up (${slot.label})`,
+            activityPerformed: '',
+            workCompleted: '',
+            actualMinutes: preferences.intervalMinutes || 60,
+            estimatedMinutes: preferences.intervalMinutes || 60,
+            linkedSkillId: null,
+            linkedProjectId: null,
+            linkedGoalId: null,
+            evidenceType: '',
+            evidenceUrl: '',
+            evidenceId: null,
+            noEvidenceReason: '',
+            completionStatus: 'Not Started',
+            snoozeCount: 0,
+            holdReason: '',
+            rescheduledFor: null,
+            historyJson: [
+              {
+                at: new Date().toISOString(),
+                action: 'Marked overdue — awaiting catch-up explanation',
+                toStatus: 'Awaiting response',
+              },
+            ],
+            isSelfReported: true,
+            snoozedUntil: null,
+            createdAt: new Date().toISOString(),
+          };
+          setTargetCheckIn(synthetic);
           setModalOpen(true);
         },
         closeCheckIn: () => {

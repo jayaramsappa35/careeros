@@ -1,4 +1,6 @@
 import type {
+  ConceptLearningNoteSnapshot,
+  ConceptLearningNotes,
   ConceptStatus,
   GoalConceptRecord,
   GoalDailyLogRecord,
@@ -7,6 +9,249 @@ import type {
   GoalVerificationRecord,
   PersonalGoalRecord,
 } from '../types/personalGoals.ts';
+import type { HourlyCheckIn, ReminderPreferences } from '../types/career.ts';
+
+export function getTodayInTimezone(timeZone = 'Asia/Kolkata', now = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+
+export interface GoalAssessmentProfile {
+  methodTitle: string;
+  taskPrompt: string;
+  proofLabel: string;
+  proofPlaceholder: string;
+  requiredHint: string;
+}
+
+export function getGoalAssessmentProfile(goalKey?: string): GoalAssessmentProfile {
+  switch (goalKey) {
+    case 'goal-ai-engineer':
+      return {
+        methodTitle: 'AI Engineering Coding & Implementation Check',
+        taskPrompt: 'Implement the concept in Python/code, run it on a real input, and summarize the output and edge cases.',
+        proofLabel: 'Implementation / evaluation proof',
+        proofPlaceholder: 'e.g. Implemented vector cosine similarity in Python using NumPy, tested on 3 query pairs, handled zero-vector division safely...',
+        requiredHint: 'Include what you coded, input tested, and measured result (min 8 chars).',
+      };
+    case 'goal-fullstack-dev':
+      return {
+        methodTitle: 'Full-Stack Feature & Debugging Check',
+        taskPrompt: 'Build, wire, or debug a working route/component/query and confirm both happy-path and error handling.',
+        proofLabel: 'Feature / debugging proof',
+        proofPlaceholder: 'e.g. Built POST /api/notes with Zod validation + optimistic UI update, verified 400 error on blank title and persistence after reload...',
+        requiredHint: 'Include the feature/route built or bug fixed and how you tested it.',
+      };
+    case 'goal-dsa-cpp':
+      return {
+        methodTitle: 'DSA Solo Solve & Complexity Check',
+        taskPrompt: 'Solve at least one problem independently in C++, dry-run edge cases, and record time/space complexity.',
+        proofLabel: 'Problem solved + complexity proof',
+        proofPlaceholder: 'e.g. Solved Subarray Sum Equals K solo in C++ in 24m using prefix sum + unordered_map. Time O(n), Space O(n). Edge case: negative nums...',
+        requiredHint: 'Mention problem name, solo/hinted status, and Time/Space complexity.',
+      };
+    case 'goal-communication':
+      return {
+        methodTitle: 'Recorded / Transcribed Speaking Drill Check',
+        taskPrompt: 'Complete a timed speaking drill, review grammar/filler words/clarity, and log one concrete improvement.',
+        proofLabel: 'Speaking drill transcript / self-review',
+        proofPlaceholder: 'e.g. Spoke 2 min on REST vs GraphQL without notes. Caught 4 "um" fillers and fixed past-tense slip; re-recorded intro cleanly...',
+        requiredHint: 'Include drill duration, topic spoken, and one specific speaking fix.',
+      };
+    case 'goal-essential-ai':
+      return {
+        methodTitle: 'Concept Explanation & Quiz Check',
+        taskPrompt: 'Explain the concept in plain language with one real-world use case and one limitation/risk.',
+        proofLabel: 'Plain-language explanation + use case',
+        proofPlaceholder: 'e.g. Explained RAG in 3 sentences as open-book lookup for LLMs; example: support bot over docs; risk: stale or wrongly chunked docs...',
+        requiredHint: 'Include a plain-language summary, concrete example, and risk/limit.',
+      };
+    default:
+      return {
+        methodTitle: 'Hands-on Outcome Verification',
+        taskPrompt: 'Provide concrete evidence of what you built, solved, practiced, or explained.',
+        proofLabel: 'Practical work / proof',
+        proofPlaceholder: 'Summarize the code written, problem solved, or practice completed...',
+        requiredHint: 'Minimum 8 characters describing real work completed.',
+      };
+  }
+}
+
+export interface OverdueSlot {
+  windowStart: string;
+  windowEnd: string;
+  label: string;
+}
+
+function getLocalClock(now: Date, timeZone: string): { date: string; hour: number; minute: number } {
+  try {
+    const date = getTodayInTimezone(timeZone, now);
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(now);
+    const hourRaw = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+    const hour = hourRaw === 24 ? 0 : hourRaw;
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+    return { date, hour, minute };
+  } catch {
+    return { date: now.toISOString().slice(0, 10), hour: now.getHours(), minute: now.getMinutes() };
+  }
+}
+
+function isQuietHourLocal(hour: number, quietStart: number, quietEnd: number): boolean {
+  if (quietStart === quietEnd) return false;
+  if (quietStart > quietEnd) return hour >= quietStart || hour < quietEnd;
+  return hour >= quietStart && hour < quietEnd;
+}
+
+/**
+ * Computes elapsed active check-in windows today that have zero acknowledged/submitted record.
+ * Strictly based on real checkIns stored for `date`; never fabricates missing or completed counts.
+ */
+export function computeOverdueSlots({
+  date,
+  preferences,
+  checkIns,
+  now = new Date(),
+}: {
+  date?: string;
+  preferences: ReminderPreferences;
+  checkIns: HourlyCheckIn[];
+  now?: Date;
+}): OverdueSlot[] {
+  if (!preferences.enabled || preferences.paused) return [];
+  const tz = preferences.timezone || 'Asia/Kolkata';
+  const clock = getLocalClock(now, tz);
+  const targetDate = date || clock.date;
+  if (targetDate > clock.date) return [];
+
+  const stepMin = Math.max(30, Math.min(180, preferences.intervalMinutes || 60));
+  const startMin = Math.max(0, preferences.activeStartHour) * 60;
+  const endMin = Math.min(24, preferences.activeEndHour) * 60;
+  const nowTotalMin = targetDate === clock.date ? clock.hour * 60 + clock.minute : 24 * 60;
+
+  const acknowledgedStarts = new Set(
+    checkIns
+      .filter((c) => c.checkInDate === targetDate && c.accountabilityStatus !== 'Awaiting response')
+      .map((c) => c.windowStart),
+  );
+
+  const fmt = (m: number) => {
+    const h = Math.floor(m / 60) % 24;
+    const mm = m % 60;
+    return `${String(h).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  };
+
+  const overdue: OverdueSlot[] = [];
+  for (let m = startMin; m + stepMin <= endMin; m += stepMin) {
+    // Only mark a window overdue once it has actually ended
+    if (m + stepMin > nowTotalMin) break;
+    const hour = Math.floor(m / 60);
+    if (isQuietHourLocal(hour, preferences.quietStartHour, preferences.quietEndHour)) continue;
+    const ws = fmt(m);
+    const we = fmt(m + stepMin);
+    if (!acknowledgedStarts.has(ws)) {
+      overdue.push({ windowStart: ws, windowEnd: we, label: `${ws} - ${we}` });
+    }
+  }
+  return overdue;
+}
+
+export function computeResumeTarget(concepts: GoalConceptRecord[]): GoalConceptRecord | null {
+  if (concepts.length === 0) return null;
+  const incomplete = concepts.filter((c) => c.status !== 'Completed');
+  const studied = incomplete
+    .filter((c) => Boolean(c.lastStudiedAt))
+    .sort((a, b) => (b.lastStudiedAt || '').localeCompare(a.lastStudiedAt || ''));
+  if (studied.length > 0) return studied[0];
+
+  const active = incomplete.find(
+    (c) =>
+      c.status === 'In Progress' ||
+      c.status === 'Practice Required' ||
+      c.status === 'Assessment Pending' ||
+      c.status === 'Revision Due',
+  );
+  if (active) return active;
+
+  return incomplete[0] || concepts[0];
+}
+
+export function mergeLearningNotesSnapshot(
+  existingRaw: Partial<ConceptLearningNotes> | null | undefined,
+  incoming: Partial<Omit<ConceptLearningNotes, 'noteHistory' | 'updatedAt'>>,
+  nowIso = new Date().toISOString(),
+): ConceptLearningNotes {
+  const prev: ConceptLearningNotes = {
+    whatILearned: existingRaw?.whatILearned || '',
+    conceptsUnderstood: existingRaw?.conceptsUnderstood || '',
+    examplesPractised: existingRaw?.examplesPractised || '',
+    problemsSolved: existingRaw?.problemsSolved || '',
+    mistakesMade: existingRaw?.mistakesMade || '',
+    couldNotUnderstand: existingRaw?.couldNotUnderstand || '',
+    nextAction: existingRaw?.nextAction || '',
+    evidenceLinks: existingRaw?.evidenceLinks || '',
+    updatedAt: existingRaw?.updatedAt,
+    noteHistory: Array.isArray(existingRaw?.noteHistory) ? existingRaw!.noteHistory : [],
+  };
+
+  const fields: (keyof Omit<ConceptLearningNotes, 'noteHistory' | 'updatedAt'>)[] = [
+    'whatILearned',
+    'conceptsUnderstood',
+    'examplesPractised',
+    'problemsSolved',
+    'mistakesMade',
+    'couldNotUnderstand',
+    'nextAction',
+    'evidenceLinks',
+  ];
+
+  const hasPrevContent = fields.some((f) => prev[f].trim().length > 0);
+  const nextVals = {
+    whatILearned: incoming.whatILearned ?? prev.whatILearned,
+    conceptsUnderstood: incoming.conceptsUnderstood ?? prev.conceptsUnderstood,
+    examplesPractised: incoming.examplesPractised ?? prev.examplesPractised,
+    problemsSolved: incoming.problemsSolved ?? prev.problemsSolved,
+    mistakesMade: incoming.mistakesMade ?? prev.mistakesMade,
+    couldNotUnderstand: incoming.couldNotUnderstand ?? prev.couldNotUnderstand,
+    nextAction: incoming.nextAction ?? prev.nextAction,
+    evidenceLinks: incoming.evidenceLinks ?? prev.evidenceLinks,
+  };
+  const changed = fields.some((f) => nextVals[f] !== prev[f]);
+
+  let nextHistory = prev.noteHistory;
+  if (hasPrevContent && changed) {
+    const snap: ConceptLearningNoteSnapshot = {
+      savedAt: prev.updatedAt || nowIso,
+      whatILearned: prev.whatILearned,
+      conceptsUnderstood: prev.conceptsUnderstood,
+      examplesPractised: prev.examplesPractised,
+      problemsSolved: prev.problemsSolved,
+      mistakesMade: prev.mistakesMade,
+      couldNotUnderstand: prev.couldNotUnderstand,
+      nextAction: prev.nextAction,
+      evidenceLinks: prev.evidenceLinks,
+    };
+    nextHistory = [snap, ...prev.noteHistory].slice(0, 200);
+  }
+
+  return {
+    ...nextVals,
+    updatedAt: nowIso,
+    noteHistory: nextHistory,
+  };
+}
 
 export const CONCEPT_STATUS_LIST: ConceptStatus[] = [
   'Not Started',
@@ -193,26 +438,42 @@ export function generateSmartDailyPlan({
         plannedMinutes: allocated,
         reason: `Weak / revision-due concept (${target.status})`,
         category: 'revision',
+        taskType: 'revision',
+        completionCriteria:
+          target.completionCriteria?.[0] || 'Re-solve exercise & pass mini-check without hints',
+        expectedOutcome: target.expectedOutcome || `Demonstrate ${target.title} accurately`,
         done: false,
       };
     }
 
     if (prevLog && prevLog.pendingActivitiesText.trim()) {
+      const unfinished = prevLog.pendingActivitiesText.trim().slice(0, 90);
       return {
         id: `gdp-${ins.goal.goalKey}`,
         goalId: ins.goal.id,
         goalKey: ins.goal.goalKey,
         goalTitle: ins.goal.title,
         conceptId: ins.currentConcept?.id || null,
-        title: `Carry-over: ${prevLog.pendingActivitiesText.trim().slice(0, 70)}`,
+        title: `Carry-over: ${unfinished}`,
         plannedMinutes: allocated,
         reason: `Unfinished task from ${prevLog.logDate}`,
         category: 'weak-area',
+        taskType: 'carry-over',
+        completionCriteria: 'Finish carry-over work and log proof before starting new topic',
+        expectedOutcome: ins.currentConcept?.expectedOutcome || `Clear unfinished work for ${ins.goal.title}`,
         done: false,
       };
     }
 
     const concept = ins.currentConcept;
+    const isPracticeGoal =
+      ins.goal.goalKey === 'goal-dsa-cpp' || ins.goal.goalKey === 'goal-communication';
+    const taskType: GoalDailyPlanItem['taskType'] =
+      concept?.status === 'Assessment Pending'
+        ? 'assessment'
+        : concept?.status === 'Practice Required' || isPracticeGoal
+          ? 'practice'
+          : 'learning';
     return {
       id: `gdp-${ins.goal.goalKey}`,
       goalId: ins.goal.id,
@@ -222,10 +483,15 @@ export function generateSmartDailyPlan({
       title: concept ? concept.title : ins.goal.title,
       plannedMinutes: allocated,
       reason: ins.nextRecommendedAction,
-      category:
-        ins.goal.goalKey === 'goal-dsa-cpp' || ins.goal.goalKey === 'goal-communication'
-          ? 'practice'
-          : 'continue',
+      category: isPracticeGoal ? 'practice' : 'continue',
+      taskType,
+      completionCriteria:
+        concept?.completionCriteria?.[0] ||
+        (taskType === 'practice'
+          ? 'Complete hands-on exercise and record proof'
+          : 'Study concept, practice example, and pass Done verification'),
+      expectedOutcome:
+        concept?.expectedOutcome || `Explain and apply ${concept?.title || ins.goal.title}`,
       done: false,
     };
   });

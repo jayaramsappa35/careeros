@@ -340,6 +340,9 @@ export interface ReminderPreferences {
   timezone: string;
   dailyReviewEnabled: boolean;
   dailyReviewTime: string;
+  followUpMinutes?: number;
+  dailyPlanEnabled?: boolean;
+  dailyPlanTime?: string;
   updatedAt?: string;
 }
 

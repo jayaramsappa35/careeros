@@ -567,6 +567,9 @@ export const reminderPreferences = pgTable('reminder_preferences', {
   timezone: text('timezone').default('Asia/Kolkata').notNull(),
   dailyReviewEnabled: boolean('daily_review_enabled').default(true).notNull(),
   dailyReviewTime: text('daily_review_time').default('21:30').notNull(),
+  followUpMinutes: integer('follow_up_minutes').default(15).notNull(),
+  dailyPlanEnabled: boolean('daily_plan_enabled').default(true).notNull(),
+  dailyPlanTime: text('daily_plan_time').default('08:30').notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -1194,6 +1197,7 @@ export const goalConcepts = pgTable(
     estimatedMinutes: integer('estimated_minutes').default(45).notNull(),
     dsaStatsJson: jsonb('dsa_stats_json').default({}).notNull(),
     commStatsJson: jsonb('comm_stats_json').default({}).notNull(),
+    learningNotesJson: jsonb('learning_notes_json').default({}).notNull(),
     evidenceUrl: text('evidence_url').default('').notNull(),
     evidenceNotes: text('evidence_notes').default('').notNull(),
     revisionDueDate: text('revision_due_date').default('').notNull(),
@@ -1279,6 +1283,8 @@ export const goalDailyPlans = pgTable(
     availableMinutes: integer('available_minutes').default(180).notNull(),
     itemsJson: jsonb('items_json').default([]).notNull(),
     notes: text('notes').default('').notNull(),
+    missedReasons: text('missed_reasons').default('').notNull(),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },

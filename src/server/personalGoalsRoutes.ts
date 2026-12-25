@@ -12,9 +12,14 @@ import {
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import { FIVE_PERSONAL_GOALS, PERSONAL_GOAL_KEYS } from '../data/personalGoals/index.ts';
-import { evaluateDoneVerification } from '../lib/personalGoalsEngine.ts';
+import {
+  evaluateDoneVerification,
+  getTodayInTimezone,
+  mergeLearningNotesSnapshot,
+} from '../lib/personalGoalsEngine.ts';
 import type {
   CommTopicStats,
+  ConceptLearningNotes,
   ConceptStatus,
   DsaTopicStats,
   GoalConceptRecord,
@@ -57,6 +62,17 @@ function serializeConcept(row: typeof goalConcepts.$inferSelect): GoalConceptRec
     estimatedMinutes: row.estimatedMinutes,
     dsaStats: (row.dsaStatsJson as Partial<DsaTopicStats>) || {},
     commStats: (row.commStatsJson as Partial<CommTopicStats>) || {},
+    learningNotes: (row.learningNotesJson as Partial<ConceptLearningNotes>) || {
+      whatILearned: '',
+      conceptsUnderstood: '',
+      examplesPractised: '',
+      problemsSolved: '',
+      mistakesMade: '',
+      couldNotUnderstand: '',
+      nextAction: '',
+      evidenceLinks: '',
+      noteHistory: [],
+    },
     evidenceUrl: row.evidenceUrl,
     evidenceNotes: row.evidenceNotes,
     revisionDueDate: row.revisionDueDate,
@@ -199,7 +215,10 @@ personalGoalsRouter.get('/personal-goals/state', async (req: AuthRequest, res) =
   try {
     const userId = req.dbUserId!;
     await ensurePersonalGoalsSeeded(userId);
-    const today = new Date().toISOString().slice(0, 10);
+    const qDate = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+      ? req.query.date
+      : getTodayInTimezone('Asia/Kolkata');
+    const today = qDate;
 
     const [allGoals, stageRows, conceptRows, verifRows, logRows, planRows] = await Promise.all([
       db.select().from(careerGoals).where(eq(careerGoals.userId, userId)),
@@ -306,6 +325,8 @@ personalGoalsRouter.get('/personal-goals/state', async (req: AuthRequest, res) =
             availableMinutes: planRows[0].availableMinutes,
             items: (planRows[0].itemsJson as GoalDailyPlanItem[]) || [],
             notes: planRows[0].notes,
+            missedReasons: planRows[0].missedReasons || '',
+            confirmedAt: planRows[0].confirmedAt ? planRows[0].confirmedAt.toISOString() : null,
             updatedAt: planRows[0].updatedAt.toISOString(),
           }
         : null,
@@ -343,6 +364,18 @@ const conceptPatchSchema = z.object({
   revisionDueDate: z.string().max(20).optional(),
   dsaStats: z.record(z.string(), z.unknown()).optional(),
   commStats: z.record(z.string(), z.unknown()).optional(),
+  learningNotes: z
+    .object({
+      whatILearned: z.string().max(4000).optional(),
+      conceptsUnderstood: z.string().max(4000).optional(),
+      examplesPractised: z.string().max(4000).optional(),
+      problemsSolved: z.string().max(4000).optional(),
+      mistakesMade: z.string().max(4000).optional(),
+      couldNotUnderstand: z.string().max(4000).optional(),
+      nextAction: z.string().max(2000).optional(),
+      evidenceLinks: z.string().max(2000).optional(),
+    })
+    .optional(),
 });
 
 personalGoalsRouter.patch('/personal-goals/concepts/:id', async (req: AuthRequest, res) => {
@@ -371,6 +404,13 @@ personalGoalsRouter.patch('/personal-goals/concepts/:id', async (req: AuthReques
         ? d.actualMinutes
         : existing.actualMinutes;
 
+    const nextLearningNotes = d.learningNotes
+      ? mergeLearningNotesSnapshot(
+          existing.learningNotesJson as Partial<ConceptLearningNotes> | undefined,
+          d.learningNotes,
+        )
+      : existing.learningNotesJson;
+
     const [updated] = await db
       .update(goalConcepts)
       .set({
@@ -390,6 +430,7 @@ personalGoalsRouter.patch('/personal-goals/concepts/:id', async (req: AuthReques
         revisionDueDate: d.revisionDueDate ?? existing.revisionDueDate,
         dsaStatsJson: d.dsaStats ?? existing.dsaStatsJson,
         commStatsJson: d.commStats ?? existing.commStatsJson,
+        learningNotesJson: nextLearningNotes,
         lastStudiedAt: new Date(),
         updatedAt: new Date(),
       })
@@ -548,7 +589,7 @@ personalGoalsRouter.post('/personal-goals/concepts/:id/verify', async (req: Auth
     const progressPct = await recalcGoalProgress(userId, concept.goalId);
 
     // Auto-log verification into today's date-indexed daily log (never overwrites previous days)
-    const todayDate = new Date().toISOString().slice(0, 10);
+    const todayDate = getTodayInTimezone('Asia/Kolkata');
     const [existingLog] = await db
       .select()
       .from(goalDailyLogs)
@@ -803,11 +844,16 @@ const dailyPlanSchema = z.object({
       plannedMinutes: z.number().int().min(0).max(480),
       reason: z.string().max(400),
       category: z.enum(['continue', 'practice', 'revision', 'weak-area', 'custom']),
+      taskType: z.enum(['learning', 'practice', 'assessment', 'revision', 'carry-over']).optional(),
+      completionCriteria: z.string().max(500).optional(),
+      expectedOutcome: z.string().max(500).optional(),
       done: z.boolean(),
       rescheduledTo: z.string().nullable().optional(),
     }),
   ),
   notes: z.string().max(2000).default(''),
+  missedReasons: z.string().max(4000).optional(),
+  confirmedAt: z.string().nullable().optional(),
 });
 
 personalGoalsRouter.put('/personal-goals/daily-plan', async (req: AuthRequest, res) => {
@@ -819,6 +865,25 @@ personalGoalsRouter.put('/personal-goals/daily-plan', async (req: AuthRequest, r
       return;
     }
     const d = parsed.data;
+    const confirmedDate =
+      typeof d.confirmedAt === 'string' && d.confirmedAt.trim()
+        ? new Date(d.confirmedAt)
+        : d.confirmedAt === null
+          ? null
+          : undefined;
+    const validConfirmedDate =
+      confirmedDate instanceof Date && Number.isNaN(confirmedDate.getTime()) ? null : confirmedDate;
+
+    const [existingPlan] = await db
+      .select()
+      .from(goalDailyPlans)
+      .where(and(eq(goalDailyPlans.userId, userId), eq(goalDailyPlans.planDate, d.planDate)))
+      .limit(1);
+
+    const nextMissedReasons = d.missedReasons ?? existingPlan?.missedReasons ?? '';
+    const nextConfirmedAt =
+      validConfirmedDate !== undefined ? validConfirmedDate : existingPlan?.confirmedAt ?? null;
+
     const [saved] = await db
       .insert(goalDailyPlans)
       .values({
@@ -827,6 +892,8 @@ personalGoalsRouter.put('/personal-goals/daily-plan', async (req: AuthRequest, r
         availableMinutes: d.availableMinutes,
         itemsJson: d.items,
         notes: d.notes,
+        missedReasons: nextMissedReasons,
+        confirmedAt: nextConfirmedAt,
         updatedAt: new Date(),
       })
       .onConflictDoUpdate({
@@ -835,6 +902,8 @@ personalGoalsRouter.put('/personal-goals/daily-plan', async (req: AuthRequest, r
           availableMinutes: d.availableMinutes,
           itemsJson: d.items,
           notes: d.notes,
+          missedReasons: nextMissedReasons,
+          confirmedAt: nextConfirmedAt,
           updatedAt: new Date(),
         },
       })
@@ -846,6 +915,8 @@ personalGoalsRouter.put('/personal-goals/daily-plan', async (req: AuthRequest, r
         availableMinutes: saved.availableMinutes,
         items: (saved.itemsJson as GoalDailyPlanItem[]) || [],
         notes: saved.notes,
+        missedReasons: saved.missedReasons || '',
+        confirmedAt: saved.confirmedAt ? saved.confirmedAt.toISOString() : null,
         updatedAt: saved.updatedAt.toISOString(),
       },
     });
@@ -871,7 +942,7 @@ personalGoalsRouter.post('/personal-goals/log-time', async (req: AuthRequest, re
       return;
     }
     const { goalId, conceptId, minutes, note, source } = parsed.data;
-    const todayDate = new Date().toISOString().slice(0, 10);
+    const todayDate = getTodayInTimezone('Asia/Kolkata');
     let conceptTitle = '';
 
     if (conceptId) {

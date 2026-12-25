@@ -1,7 +1,12 @@
 import { offlineDb } from './offlineDb.ts';
 import { FIVE_PERSONAL_GOALS } from '../data/personalGoals/index.ts';
-import { evaluateDoneVerification } from './personalGoalsEngine.ts';
+import {
+  evaluateDoneVerification,
+  getTodayInTimezone,
+  mergeLearningNotesSnapshot,
+} from './personalGoalsEngine.ts';
 import type {
+  ConceptLearningNotes,
   ConceptStatus,
   GoalConceptRecord,
   GoalDailyLogRecord,
@@ -295,7 +300,7 @@ export async function handleLocalPersonalGoalsRequest(
     state.concepts[idx] = updatedConcept;
     state.verifications.unshift(verification);
 
-    const todayDate = nowIso.slice(0, 10);
+    const todayDate = getTodayInTimezone('Asia/Kolkata');
     const logIdx = state.dailyLogs.findIndex(
       (l) => l.goalId === concept.goalId && l.logDate === todayDate,
     );
@@ -384,6 +389,14 @@ export async function handleLocalPersonalGoalsRequest(
         typeof body.revisionDueDate === 'string' ? body.revisionDueDate : cur.revisionDueDate,
       dsaStats: (body.dsaStats as GoalConceptRecord['dsaStats']) || cur.dsaStats,
       commStats: (body.commStats as GoalConceptRecord['commStats']) || cur.commStats,
+      learningNotes:
+        body.learningNotes && typeof body.learningNotes === 'object'
+          ? mergeLearningNotesSnapshot(
+              cur.learningNotes,
+              body.learningNotes as Partial<Omit<ConceptLearningNotes, 'noteHistory' | 'updatedAt'>>,
+              nowIso,
+            )
+          : cur.learningNotes,
       lastStudiedAt: nowIso,
     };
     state.concepts[idx] = next;
@@ -509,11 +522,28 @@ export async function handleLocalPersonalGoalsRequest(
   }
 
   if (pathname === '/api/v1/personal-goals/daily-plan' && method === 'PUT') {
+    const prev = state.dailyPlan;
+    const planDate = String(body.planDate || getTodayInTimezone('Asia/Kolkata'));
+    const sameDay = prev?.planDate === planDate;
     const plan: GoalDailyPlanRecord = {
-      planDate: String(body.planDate || nowIso.slice(0, 10)),
+      planDate,
       availableMinutes: typeof body.availableMinutes === 'number' ? body.availableMinutes : 180,
       items: Array.isArray(body.items) ? (body.items as GoalDailyPlanRecord['items']) : [],
       notes: String(body.notes || ''),
+      missedReasons:
+        typeof body.missedReasons === 'string'
+          ? body.missedReasons
+          : sameDay
+            ? prev?.missedReasons || ''
+            : '',
+      confirmedAt:
+        body.confirmedAt === null
+          ? null
+          : typeof body.confirmedAt === 'string'
+            ? body.confirmedAt
+            : sameDay
+              ? prev?.confirmedAt || null
+              : null,
       updatedAt: nowIso,
     };
     state.dailyPlan = plan;
@@ -527,7 +557,7 @@ export async function handleLocalPersonalGoalsRequest(
     const minutes = Math.max(1, Math.min(480, Number(body.minutes) || 0));
     const note = String(body.note || '').trim();
     const source = String(body.source || 'manual');
-    const todayDate = nowIso.slice(0, 10);
+    const todayDate = getTodayInTimezone('Asia/Kolkata');
     let conceptTitle = '';
 
     if (conceptId) {

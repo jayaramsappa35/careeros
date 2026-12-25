@@ -338,6 +338,13 @@ export const reminderPreferencesSchema = z.object({
     .trim()
     .regex(/^\d{2}:\d{2}$/, 'Use HH:MM format')
     .optional(),
+  followUpMinutes: z.coerce.number().int().min(0).max(120).optional(),
+  dailyPlanEnabled: z.boolean().optional(),
+  dailyPlanTime: z
+    .string()
+    .trim()
+    .regex(/^\d{2}:\d{2}$/, 'Use HH:MM format')
+    .optional(),
 });
 
 export const ACCOUNTABILITY_STATUS_VALUES = [

@@ -8,13 +8,25 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { CalendarClock, Check, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  CalendarClock,
+  Check,
+  Pencil,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import {
   addDaysIso,
   buildPeriodReview,
   generateSmartDailyPlan,
+  getTodayInTimezone,
   type GoalInsightSummary,
 } from '../../lib/personalGoalsEngine.ts';
+import { useReminders } from '../../context/ReminderContext.tsx';
 import type {
   GoalConceptRecord,
   GoalDailyLogRecord,
@@ -39,7 +51,7 @@ export function GoalDailyPlanTab({
   onSavePlan: (plan: GoalDailyPlanRecord) => Promise<void>;
   onOpenConcept: (conceptId: string) => void;
 }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getTodayInTimezone('Asia/Kolkata');
   const [availMins, setAvailMins] = useState(dailyPlan?.availableMinutes || 180);
   const [items, setItems] = useState<GoalDailyPlanItem[]>(dailyPlan?.items || []);
   const [notes, setNotes] = useState(dailyPlan?.notes || '');
@@ -63,7 +75,15 @@ export function GoalDailyPlanTab({
       setItems(dailyPlan.items);
       setNotes(dailyPlan.notes || '');
     } else if (insights.length > 0 && items.length === 0) {
-      setItems(generateSmartDailyPlan({ insights, availableMinutes: availMins, previousLogs: dailyLogs }));
+      const auto = generateSmartDailyPlan({ insights, availableMinutes: availMins, previousLogs: dailyLogs });
+      setItems(auto);
+      onSavePlan({
+        planDate: today,
+        availableMinutes: availMins,
+        items: auto,
+        notes: '',
+        updatedAt: new Date().toISOString(),
+      }).catch(() => {});
     }
     if (!customGoalId && insights[0]?.goal.id) setCustomGoalId(insights[0].goal.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -77,11 +97,23 @@ export function GoalDailyPlanTab({
         availableMinutes: nextAvail,
         items: nextItems,
         notes: nextNotes,
+        missedReasons: dailyPlan?.missedReasons,
+        confirmedAt: dailyPlan?.confirmedAt,
         updatedAt: new Date().toISOString(),
       });
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleMove = async (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= items.length) return;
+    const next = [...items];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    setItems(next);
+    await persist(next);
   };
 
   const handleGenerate = async () => {
@@ -161,6 +193,9 @@ export function GoalDailyPlanTab({
 
   const plannedTotal = items.reduce((s, i) => s + i.plannedMinutes, 0);
   const doneTotal = items.filter((i) => i.done).reduce((s, i) => s + i.plannedMinutes, 0);
+  const completedCount = items.filter((i) => i.done).length;
+  const postponedCount = items.filter((i) => !i.done && Boolean(i.rescheduledTo)).length;
+  const pendingCount = items.length - completedCount - postponedCount;
 
   return (
     <div className="space-y-5">
@@ -172,7 +207,7 @@ export function GoalDailyPlanTab({
               <span>Smart Daily Plan ({today})</span>
             </div>
             <p className="text-sm text-[#58635A] dark:text-[#9AA39C] tabular-nums">
-              Adapts to your roadmap position, unfinished tasks, weak concepts, and revisions · {doneTotal}m done / {plannedTotal}m planned
+              {completedCount} completed · {pendingCount} pending · {postponedCount} postponed · {doneTotal}m done / {plannedTotal}m planned
             </p>
           </div>
           <div className="flex items-center gap-2.5">
@@ -195,7 +230,7 @@ export function GoalDailyPlanTab({
       </div>
 
       <div className="space-y-3">
-        {items.map((item) => (
+        {items.map((item, idx) => (
           <div
             key={item.id}
             className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-4 space-y-3"
@@ -213,20 +248,55 @@ export function GoalDailyPlanTab({
                 >
                   {item.done && <Check className="w-4 h-4" />}
                 </button>
-                <div className="min-w-0 space-y-0.5">
-                  <div className={`text-base font-semibold leading-snug ${item.done ? 'line-through opacity-70' : ''}`}>
-                    {item.goalTitle}: {item.title}
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`text-base font-semibold leading-snug ${item.done ? 'line-through opacity-70' : ''}`}>
+                      {item.goalTitle}: {item.title}
+                    </span>
+                    {item.taskType && (
+                      <span className="text-xs font-semibold uppercase px-2 py-0.5 rounded bg-[#EEF2ED] dark:bg-[#1C211D] text-[#3F4A41] dark:text-[#C5CFC7]">
+                        {item.taskType}
+                      </span>
+                    )}
                   </div>
                   <div className="text-sm text-[#58635A] dark:text-[#9AA39C]">
                     {item.reason}
-                    {item.rescheduledTo ? ` · Rescheduled to ${item.rescheduledTo}` : ''}
+                    {item.rescheduledTo ? ` · Postponed to ${item.rescheduledTo}` : ''}
                   </div>
+                  {(item.completionCriteria || item.expectedOutcome) && (
+                    <div className="text-xs text-[#4D584F] dark:text-[#B4BEB6] space-y-0.5 pt-0.5">
+                      {item.completionCriteria && (
+                        <div><span className="font-semibold">Done when:</span> {item.completionCriteria}</div>
+                      )}
+                      {item.expectedOutcome && (
+                        <div><span className="font-semibold">Demonstrate:</span> {item.expectedOutcome}</div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="text-sm font-semibold tabular-nums text-[#4B8200] dark:text-[#B9FF62]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-sm font-semibold tabular-nums text-[#4B8200] dark:text-[#B9FF62] mr-1">
                   {item.plannedMinutes}m
                 </span>
+                <button
+                  type="button"
+                  disabled={idx === 0 || saving}
+                  onClick={() => handleMove(idx, -1)}
+                  className="p-2 text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] disabled:opacity-30 cursor-pointer"
+                  aria-label="Move task up"
+                >
+                  <ArrowUp className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === items.length - 1 || saving}
+                  onClick={() => handleMove(idx, 1)}
+                  className="p-2 text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] disabled:opacity-30 cursor-pointer"
+                  aria-label="Move task down"
+                >
+                  <ArrowDown className="w-4 h-4" />
+                </button>
                 {item.conceptId && (
                   <SecondaryButton type="button" onClick={() => onOpenConcept(item.conceptId!)}>
                     Open
@@ -554,14 +624,28 @@ export function GoalReviewsTab({
   concepts,
   dailyLogs,
   verifications,
+  dailyPlan,
+  onSavePlan,
 }: {
   goals: PersonalGoalRecord[];
   concepts: GoalConceptRecord[];
   dailyLogs: GoalDailyLogRecord[];
   verifications: GoalVerificationRecord[];
+  dailyPlan?: GoalDailyPlanRecord | null;
+  onSavePlan?: (plan: GoalDailyPlanRecord) => Promise<void>;
 }) {
-  const [period, setPeriod] = useState<'daily' | 'weekly' | 'monthly'>('weekly');
-  const [anchorDate, setAnchorDate] = useState(new Date().toISOString().slice(0, 10));
+  const { todayCheckIns, overdueSlots } = useReminders();
+  const today = getTodayInTimezone('Asia/Kolkata');
+  const [period, setPeriod] = useState<'daily' | 'weekly' | 'monthly'>('daily');
+  const [anchorDate, setAnchorDate] = useState(today);
+  const [missedReasons, setMissedReasons] = useState(dailyPlan?.missedReasons || '');
+  const [honestAck, setHonestAck] = useState(Boolean(dailyPlan?.confirmedAt));
+  const [confirming, setConfirming] = useState(false);
+
+  useEffect(() => {
+    setMissedReasons(dailyPlan?.missedReasons || '');
+    setHonestAck(Boolean(dailyPlan?.confirmedAt));
+  }, [dailyPlan?.planDate, dailyPlan?.missedReasons, dailyPlan?.confirmedAt]);
 
   const review = useMemo(
     () =>
@@ -582,8 +666,121 @@ export function GoalReviewsTab({
     concepts: b.conceptsCompleted,
   }));
 
+  // Live check-in accountability figures for today
+  const checkInsCompletedCount = todayCheckIns.filter(
+    (c) =>
+      c.accountabilityStatus === 'Evidence submitted' ||
+      c.accountabilityStatus === 'Under review' ||
+      c.accountabilityStatus === 'Verified' ||
+      c.accountabilityStatus === 'Evidence required',
+  ).length;
+  const unavailableCount = todayCheckIns.filter(
+    (c) => c.accountabilityStatus === 'On hold' || (c.holdReason || '').includes('Unavailable'),
+  ).length;
+  const plannedItems = dailyPlan?.items || [];
+  const plannedDone = plannedItems.filter((i) => i.done).length;
+  const plannedMinutes = plannedItems.reduce((s, i) => s + i.plannedMinutes, 0);
+  const evidenceSubmittedToday = todayCheckIns.filter((c) => Boolean(c.evidenceUrl || c.hasUploadedFile)).length +
+    dailyLogs.filter((l) => l.logDate === today && l.evidenceSubmittedText.trim().length > 0).length;
+
+  const handleConfirmEod = async () => {
+    if (!onSavePlan || !honestAck) return;
+    setConfirming(true);
+    try {
+      await onSavePlan({
+        planDate: dailyPlan?.planDate || today,
+        availableMinutes: dailyPlan?.availableMinutes || 180,
+        items: plannedItems,
+        notes: dailyPlan?.notes || '',
+        missedReasons: missedReasons.trim(),
+        confirmedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+    } finally {
+      setConfirming(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
+      {/* End-of-Day Accountability Report & Explicit Confirmation */}
+      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="text-base font-bold inline-flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
+              <span>End-of-Day Accountability Report ({today})</span>
+            </div>
+            <p className="text-sm text-[#58635A] dark:text-[#9AA39C]">
+              Live figures from your saved plan, hourly check-ins, daily logs, and concept verifications.
+            </p>
+          </div>
+          {dailyPlan?.confirmedAt ? (
+            <span className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#B9FF62]/20 text-[#2F5700] dark:text-[#B9FF62]">
+              Confirmed {new Date(dailyPlan.confirmedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            </span>
+          ) : (
+            <span className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#FF7A3D]/15 text-[#A83C09] dark:text-[#FF9D70]">
+              Awaiting confirmation
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-3.5">
+            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Plan Tasks Done</div>
+            <div className="text-2xl font-bold tabular-nums mt-0.5">{plannedDone}/{plannedItems.length}</div>
+            <div className="text-xs text-[#58635A] dark:text-[#9AA39C] tabular-nums">{plannedMinutes}m planned</div>
+          </div>
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-3.5">
+            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Check-Ins Completed</div>
+            <div className="text-2xl font-bold tabular-nums mt-0.5 text-[#4B8200] dark:text-[#B9FF62]">{checkInsCompletedCount}</div>
+            <div className="text-xs text-[#58635A] dark:text-[#9AA39C] tabular-nums">{unavailableCount} interrupted / hold</div>
+          </div>
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-3.5">
+            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Overdue / Missed</div>
+            <div className={`text-2xl font-bold tabular-nums mt-0.5 ${overdueSlots.length > 0 ? 'text-[#C2410C] dark:text-[#FF7A3D]' : ''}`}>
+              {overdueSlots.length}
+            </div>
+            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Never auto-completed</div>
+          </div>
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-3.5">
+            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Evidence Submitted</div>
+            <div className="text-2xl font-bold tabular-nums mt-0.5">{evidenceSubmittedToday}</div>
+            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Check-ins &amp; daily logs</div>
+          </div>
+        </div>
+
+        <Field label="Reasons for missed tasks / overdue check-ins / interruptions (saved permanently)">
+          <textarea
+            className={`${textareaClass} text-sm`}
+            value={missedReasons}
+            onChange={(e) => setMissedReasons(e.target.value)}
+            placeholder="Record honest reasons for any skipped tasks, unfinished exercises, or overdue check-ins..."
+          />
+        </Field>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#EAEEE9] dark:border-[#202621]">
+          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={honestAck}
+              onChange={(e) => setHonestAck(e.target.checked)}
+              className="w-4 h-4 accent-[#B9FF62]"
+            />
+            <span>I reviewed this report honestly without fabricating completion or evidence.</span>
+          </label>
+          <PrimaryButton
+            type="button"
+            disabled={!onSavePlan || !honestAck || confirming}
+            onClick={handleConfirmEod}
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>{confirming ? 'Saving…' : 'Confirm & Save Daily Report'}</span>
+          </PrimaryButton>
+        </div>
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
           {(['daily', 'weekly', 'monthly'] as const).map((p) => (
@@ -674,7 +871,7 @@ export function GoalReviewsTab({
         <ReviewCard title="What Improved" items={review.improvements} empty="Complete verification checks with practice notes to track improvements." />
         <ReviewCard title="Unfinished / Failed to Complete" items={review.unfinishedItems} empty="No unfinished tasks logged." />
         <ReviewCard title="Weak Areas & Revisions" items={review.weakAreas} empty="No weak areas flagged right now." />
-        <ReviewCard title="Next Recommended Steps" items={review.nextSteps} empty="Keep progressing through your roadmaps." />
+        <ReviewCard title="Tomorrow's Recommended Priorities" items={review.nextSteps} empty="Keep progressing through your roadmaps." />
       </div>
     </div>
   );
