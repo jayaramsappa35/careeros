@@ -120,13 +120,12 @@ jobs:
           if (fs.existsSync(stylesPath)) {
             let styles = fs.readFileSync(stylesPath, 'utf8');
             if (!styles.includes('android:windowBackground')) {
-              styles = styles.replace(
-                '</style>',
+              const themeItems =
                 '        <item name="android:windowBackground">#0B0D0C</item>\n' +
-                  '        <item name="android:statusBarColor">#0B0D0C</item>\n' +
-                  '        <item name="android:navigationBarColor">#0B0D0C</item>\n' +
-                  '    </style>'
-              );
+                '        <item name="android:statusBarColor">#0B0D0C</item>\n' +
+                '        <item name="android:navigationBarColor">#0B0D0C</item>\n' +
+                '    </style>';
+              styles = styles.replace(/<\/style>/g, themeItems);
               fs.writeFileSync(stylesPath, styles, 'utf8');
             }
           }
@@ -199,7 +198,7 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
             echo "signed=true" >> "$GITHUB_OUTPUT"
-            echo "$KEYSTORE_B64" | base64 -d > android/app/careeros-signing.jks
+            printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > android/app/careeros-signing.jks
             echo "Custom signing keystore decoded for reproducible APK upgrades."
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
@@ -237,6 +236,11 @@ jobs:
             echo "APK_PATH=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
             echo "ARTIFACT_NAME=careeros-android-debug-apk" >> "$GITHUB_ENV"
           fi
+
+      - name: Verify generated APK file
+        run: |
+          test -f "$APK_PATH"
+          ls -lh "$APK_PATH"
 
       - name: Remove temporary keystore file
         if: always()
