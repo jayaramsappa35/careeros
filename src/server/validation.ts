@@ -314,7 +314,7 @@ export const ALLOWED_UPLOAD_MIMES = [
 
 export const fileUploadSchema = z.object({
   entityType: z
-    .enum(['achievement', 'knowledge', 'skill', 'project', 'resume', 'profile', 'evidence', 'activity', 'goal', 'check_in', 'general'])
+    .enum(['achievement', 'knowledge', 'skill', 'project', 'resume', 'profile', 'evidence', 'activity', 'goal', 'check_in', 'curriculum', 'general'])
     .default('general'),
   entityId: z.string().uuid().nullable().optional(),
   fileName: z.string().trim().min(1).max(200),
@@ -384,6 +384,8 @@ export const hourlyCheckInSchema = z.object({
   linkedSkillId: z.string().uuid().nullable().optional(),
   linkedProjectId: z.string().uuid().nullable().optional(),
   linkedGoalId: z.string().uuid().nullable().optional(),
+  linkedTrackSlug: z.string().trim().max(80).nullable().optional(),
+  linkedTopicSlug: z.string().trim().max(160).nullable().optional(),
   evidenceType: z.enum(CHECK_IN_EVIDENCE_TYPE_VALUES).default(''),
   evidenceUrl: safeUrlSchema.default(''),
   evidenceId: z.string().uuid().nullable().optional(),
@@ -417,6 +419,8 @@ export const hourlyCheckInUpdateSchema = z.object({
   linkedSkillId: z.string().uuid().nullable().optional(),
   linkedProjectId: z.string().uuid().nullable().optional(),
   linkedGoalId: z.string().uuid().nullable().optional(),
+  linkedTrackSlug: z.string().trim().max(80).nullable().optional(),
+  linkedTopicSlug: z.string().trim().max(160).nullable().optional(),
   evidenceType: z.enum(CHECK_IN_EVIDENCE_TYPE_VALUES).optional(),
   evidenceUrl: safeUrlSchema.optional(),
   evidenceId: z.string().uuid().nullable().optional(),

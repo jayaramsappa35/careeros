@@ -1,4 +1,5 @@
 import { offlineDb } from './offlineDb.ts';
+import { handleLocalPersonalGoalsRequest } from './localPersonalGoalsApi.ts';
 import type {
   AccountabilityRollup,
   AccountabilityRollupItem,
@@ -2255,6 +2256,10 @@ export async function handleLocalApiRequest(
       })),
     });
   }
+
+  // ── Personal 5-Goal Roadmaps & Daily Logs (offline/standalone) ──────
+  const pgResp = await handleLocalPersonalGoalsRequest(userId, method, pathname, body);
+  if (pgResp) return pgResp;
 
   // Default clean empty response for any other read path
   return method === 'GET' ? jsonResponse({ items: [] }) : jsonResponse({ ok: true });

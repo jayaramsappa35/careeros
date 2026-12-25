@@ -123,6 +123,8 @@ function AppShell() {
         <Route path="/timeline" element={<TimelinePage refreshKey={refreshKey} />} />
         <Route path="/analytics" element={<AnalyticsPage refreshKey={refreshKey} />} />
         <Route path="/learning" element={<LearningPage onDataChanged={bump} />} />
+        <Route path="/curriculum" element={<Navigate to="/goals" replace />} />
+        <Route path="/lms" element={<Navigate to="/goals" replace />} />
         <Route path="/skills" element={<SkillsPage onDataChanged={bump} />} />
         <Route path="/projects" element={<ProjectsPage onDataChanged={bump} />} />
         <Route path="/activities" element={<ActivitiesPage onDataChanged={bump} />} />

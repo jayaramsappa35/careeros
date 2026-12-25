@@ -39,6 +39,7 @@ import {
 } from '../components/ui/Primitives.tsx';
 import { MonthlyConsistencyHeatmap } from '../components/dashboard/MonthlyConsistencyHeatmap.tsx';
 import { ProductivityTrendChart } from '../components/dashboard/ProductivityTrendChart.tsx';
+import { PersonalGoalsHomeStrip } from '../components/dashboard/PersonalGoalsHomeStrip.tsx';
 
 interface TodayReviewSummary {
   review: DailyReview | null;
@@ -135,6 +136,9 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
         <SkeletonRows count={5} />
       ) : data ? (
         <div className="space-y-6">
+          {/* Five Personal Goals, Today's Plan & Weak Areas */}
+          <PersonalGoalsHomeStrip refreshKey={refreshKey} />
+
           {/* Primary KPI Row */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <SurfaceCard className="p-5 flex flex-col justify-between">

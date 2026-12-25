@@ -15,7 +15,9 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { useReminders, type PendingCheckInFile } from '../context/ReminderContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { fetchWithOfflineCache } from '../lib/syncEngine.ts';
+import { authFetch } from '../lib/firebase.ts';
 import type { CheckInCompletionStatus, CareerGoal, Project, Skill } from '../types/career.ts';
+import type { PersonalGoalsState } from '../types/personalGoals.ts';
 import {
   Field,
   Modal,
@@ -94,6 +96,8 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
   const [linkedSkillId, setLinkedSkillId] = useState('');
   const [linkedProjectId, setLinkedProjectId] = useState('');
   const [linkedGoalId, setLinkedGoalId] = useState('');
+  const [linkedTrackSlug, setLinkedTrackSlug] = useState('');
+  const [linkedTopicSlug, setLinkedTopicSlug] = useState('');
   const [evidenceType, setEvidenceType] = useState<string>('GitHub Link');
   const [evidenceUrl, setEvidenceUrl] = useState('');
   const [noEvidenceReason, setNoEvidenceReason] = useState('');
@@ -109,6 +113,8 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [goals, setGoals] = useState<CareerGoal[]>([]);
+  const [pgState, setPgState] = useState<PersonalGoalsState | null>(null);
+  const [linkedConceptId, setLinkedConceptId] = useState('');
 
   // Populate form when opening for a specific pending/snoozed/on-hold record or fresh window
   useEffect(() => {
@@ -133,6 +139,8 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
       setLinkedSkillId(targetCheckIn.linkedSkillId || '');
       setLinkedProjectId(targetCheckIn.linkedProjectId || '');
       setLinkedGoalId(targetCheckIn.linkedGoalId || '');
+      setLinkedTrackSlug(targetCheckIn.linkedTrackSlug || '');
+      setLinkedTopicSlug(targetCheckIn.linkedTopicSlug || '');
       setEvidenceType(targetCheckIn.evidenceType || 'GitHub Link');
       setEvidenceUrl(targetCheckIn.evidenceUrl || '');
       setNoEvidenceReason(targetCheckIn.noEvidenceReason || '');
@@ -147,6 +155,9 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
       setLinkedSkillId('');
       setLinkedProjectId('');
       setLinkedGoalId('');
+      setLinkedConceptId('');
+      setLinkedTrackSlug('');
+      setLinkedTopicSlug('');
       setEvidenceType('GitHub Link');
       setEvidenceUrl('');
       setNoEvidenceReason('');
@@ -162,11 +173,15 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
       fetchWithOfflineCache<{ items: Skill[] }>(userId, 'skills', '/api/v1/skills'),
       fetchWithOfflineCache<{ items: Project[] }>(userId, 'projects', '/api/v1/projects'),
       fetchWithOfflineCache<{ items: CareerGoal[] }>(userId, 'goals', '/api/v1/goals'),
-    ]).then(([sRes, pRes, gRes]) => {
+      authFetch('/api/v1/personal-goals/state').then((r) => (r.ok ? r.json() : null)),
+    ]).then(([sRes, pRes, gRes, pgRes]) => {
       if (!active) return;
       if (sRes.status === 'fulfilled') setSkills(sRes.value.data.items ?? []);
       if (pRes.status === 'fulfilled') setProjects(pRes.value.data.items ?? []);
       if (gRes.status === 'fulfilled') setGoals(gRes.value.data.items ?? []);
+      if (pgRes.status === 'fulfilled' && pgRes.value) {
+        setPgState(pgRes.value as PersonalGoalsState);
+      }
     });
     return () => {
       active = false;
@@ -229,17 +244,20 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
 
     setSaving(true);
     try {
+      const minsNum = Math.max(1, Math.min(240, Number(actualMinutes) || 30));
       await submitCheckIn({
         category,
         activityPerformed: activityPerformed.trim(),
         workCompleted: workCompleted.trim(),
-        actualMinutes: Math.max(1, Math.min(240, Number(actualMinutes) || 30)),
+        actualMinutes: minsNum,
         estimatedMinutes: estimatedMinutes.trim()
           ? Math.max(0, Math.min(240, Number(estimatedMinutes) || 0))
           : null,
         linkedSkillId: linkedSkillId || null,
         linkedProjectId: linkedProjectId || null,
         linkedGoalId: linkedGoalId || null,
+        linkedTrackSlug: linkedTrackSlug || null,
+        linkedTopicSlug: linkedTopicSlug || null,
         evidenceType: evidenceType || 'GitHub Link',
         evidenceUrl: evidenceUrl.trim(),
         noEvidenceReason: noEvidenceReason.trim(),
@@ -247,6 +265,21 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
         alsoLogActivity,
         attachment,
       });
+
+      // Sync check-in minutes directly into Personal Goal & concept tracker
+      if (linkedGoalId && pgState?.goals.some((g) => g.id === linkedGoalId)) {
+        await authFetch('/api/v1/personal-goals/log-time', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            goalId: linkedGoalId,
+            conceptId: linkedConceptId || null,
+            minutes: minsNum,
+            note: activityPerformed.trim(),
+            source: 'check-in',
+          }),
+        }).catch(() => {});
+      }
       onLogged?.();
     } catch (err) {
       setValidationError(err instanceof Error ? err.message : 'Unable to save check-in.');
@@ -443,10 +476,16 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
             <select
               className={inputClass}
               value={linkedGoalId}
-              onChange={(e) => setLinkedGoalId(e.target.value)}
+              onChange={(e) => {
+                setLinkedGoalId(e.target.value);
+                setLinkedConceptId('');
+              }}
             >
               <option value="">None</option>
-              {goals.map((g) => (
+              {[
+                ...(pgState?.goals || []),
+                ...goals.filter((g) => !(pgState?.goals || []).some((pg) => pg.id === g.id)),
+              ].map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.title}
                 </option>
@@ -454,6 +493,26 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
             </select>
           </Field>
         </div>
+
+        {/* Linked Personal Goal Concept */}
+        {pgState && linkedGoalId && pgState.goals.some((g) => g.id === linkedGoalId) && (
+          <Field label="Goal Concept worked on (auto-syncs minutes to Goals tracker)">
+            <select
+              className={inputClass}
+              value={linkedConceptId}
+              onChange={(e) => setLinkedConceptId(e.target.value)}
+            >
+              <option value="">General goal progress</option>
+              {pgState.concepts
+                .filter((c) => c.goalId === linkedGoalId)
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title}
+                  </option>
+                ))}
+            </select>
+          </Field>
+        )}
 
         {/* Strict Evidence Block */}
         <div className="rounded-2xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-4 space-y-3">

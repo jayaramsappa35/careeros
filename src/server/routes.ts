@@ -40,6 +40,7 @@ import { recordAudit } from './audit.ts';
 import { runCareerAI } from './gemini.ts';
 import { monitoringRouter } from './monitoringRoutes.ts';
 import { reportsRouter } from './reportsRoutes.ts';
+import { personalGoalsRouter } from './personalGoalsRoutes.ts';
 import {
   achievementSchema,
   activitySchema,
@@ -109,6 +110,7 @@ apiRouter.get('/openapi.json', (_req, res) => {
 apiRouter.use(requireAuth);
 apiRouter.use(monitoringRouter);
 apiRouter.use(reportsRouter);
+apiRouter.use(personalGoalsRouter);
 
 function handleError(res: Response, error: unknown, fallback = 'An unexpected error occurred.'): void {
   console.error(fallback, error);

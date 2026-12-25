@@ -31,7 +31,6 @@ import {
   CloudOff,
   AlertTriangle,
   CheckCircle2,
-  ClipboardCheck,
   ShieldCheck,
   RefreshCw,
   LogOut,
@@ -75,6 +74,7 @@ const SIDEBAR_GROUPS = [
     heading: 'Overview',
     items: [
       { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+      { to: '/goals', label: 'Goals & Roadmaps', icon: Target },
       { to: '/timeline', label: 'Timeline', icon: Clock },
       { to: '/analytics', label: 'Analytics', icon: BarChart3 },
     ],
@@ -86,7 +86,6 @@ const SIDEBAR_GROUPS = [
       { to: '/skills', label: 'Skills', icon: Cpu },
       { to: '/projects', label: 'Projects', icon: FolderKanban },
       { to: '/activities', label: 'Daily Log', icon: Activity },
-      { to: '/daily-review', label: 'Daily Review', icon: ClipboardCheck },
       { to: '/accountability', label: 'Progress Monitor', icon: BellRing },
       { to: '/reports', label: 'Reports & Backups', icon: FileBarChart2 },
       { to: '/achievements', label: 'Achievements', icon: Award },
@@ -99,7 +98,6 @@ const SIDEBAR_GROUPS = [
     items: [
       { to: '/opportunities', label: 'Opportunities', icon: Briefcase },
       { to: '/networking', label: 'Networking', icon: Users },
-      { to: '/goals', label: 'Goals', icon: Target },
       { to: '/knowledge', label: 'Knowledge Vault', icon: Vault },
       { to: '/resumes', label: 'Resumes', icon: FileText },
     ],
@@ -115,14 +113,14 @@ const SIDEBAR_GROUPS = [
 
 const MOBILE_PRIMARY_TABS = [
   { to: '/', label: 'Home', icon: Home },
-  { to: '/learning', label: 'Learn', icon: BookOpen },
+  { to: '/goals', label: 'Goals', icon: Target },
   { to: '/projects', label: 'Projects', icon: FolderKanban },
   { to: '/analytics', label: 'Insights', icon: BarChart3 },
 ];
 
 const MOBILE_MORE_LINKS = [
+  { to: '/learning', label: 'Learning', icon: BookOpen },
   { to: '/accountability', label: 'Progress Monitor', icon: BellRing },
-  { to: '/daily-review', label: 'Daily Review', icon: ClipboardCheck },
   { to: '/reports', label: 'Reports & Backups', icon: FileBarChart2 },
   { to: '/evidence', label: 'Evidence Vault', icon: ShieldCheck },
   { to: '/activities', label: 'Daily Log', icon: Activity },
@@ -131,7 +129,6 @@ const MOBILE_MORE_LINKS = [
   { to: '/opportunities', label: 'Opportunities', icon: Briefcase },
   { to: '/communication', label: 'Communication', icon: MessageSquare },
   { to: '/networking', label: 'Networking', icon: Users },
-  { to: '/goals', label: 'Goals', icon: Target },
   { to: '/knowledge', label: 'Knowledge Vault', icon: Vault },
   { to: '/resumes', label: 'Resumes', icon: FileText },
   { to: '/timeline', label: 'Timeline', icon: Clock },

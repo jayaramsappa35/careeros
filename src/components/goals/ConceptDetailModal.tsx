@@ -1,0 +1,976 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Clock,
+  Code2,
+  MessageSquare,
+  Pencil,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import type {
+  CommTopicStats,
+  ConceptStatus,
+  DsaTopicStats,
+  GoalConceptRecord,
+  GoalVerificationRecord,
+} from '../../types/personalGoals.ts';
+import { getDeepPracticeGuide } from '../../data/personalGoals/deepPractice.ts';
+import {
+  Field,
+  Modal,
+  PrimaryButton,
+  SecondaryButton,
+  inputClass,
+  textareaClass,
+} from '../ui/Primitives.tsx';
+
+export function conceptStatusClass(status: ConceptStatus): string {
+  switch (status) {
+    case 'Completed':
+      return 'text-[#3D7A00] dark:text-[#B9FF62]';
+    case 'In Progress':
+      return 'text-[#1D4ED8] dark:text-[#93C5FD]';
+    case 'Practice Required':
+      return 'text-[#4F46E5] dark:text-[#A5B4FC]';
+    case 'Assessment Pending':
+      return 'text-[#B45309] dark:text-[#FBBF24]';
+    case 'Revision Due':
+      return 'text-[#C2410C] dark:text-[#FF7A3D]';
+    default:
+      return 'text-[#6E7A70] dark:text-[#8E9890]';
+  }
+}
+
+export function conceptDotClass(status: ConceptStatus): string {
+  switch (status) {
+    case 'Completed':
+      return 'bg-[#63B000] dark:bg-[#B9FF62]';
+    case 'In Progress':
+      return 'bg-[#2563EB] dark:bg-[#60A5FA]';
+    case 'Practice Required':
+      return 'bg-[#6366F1] dark:bg-[#818CF8]';
+    case 'Assessment Pending':
+      return 'bg-[#D97706] dark:bg-[#FBBF24]';
+    case 'Revision Due':
+      return 'bg-[#EA580C] dark:bg-[#FF7A3D]';
+    default:
+      return 'bg-[#C9D2C8] dark:bg-[#313A32]';
+  }
+}
+
+interface ConceptDetailModalProps {
+  concept: GoalConceptRecord | null;
+  goalKey: string;
+  goalTitle: string;
+  verifications: GoalVerificationRecord[];
+  onClose: () => void;
+  onPatchConcept: (id: string, patch: Record<string, unknown>) => Promise<void>;
+  onDeleteConcept: (id: string) => Promise<void>;
+  onVerifyConcept: (
+    id: string,
+    payload: {
+      outcomesChecked: Record<string, boolean>;
+      selectedOptionIndex: number | null;
+      practiceNote: string;
+      confidenceScore: number;
+      minutesSpent: number;
+    },
+  ) => Promise<{
+    resultingStatus?: ConceptStatus;
+    checkPassed?: boolean;
+    explanation?: string;
+    error?: string;
+  }>;
+}
+
+export function ConceptDetailModal({
+  concept,
+  goalKey,
+  goalTitle,
+  verifications,
+  onClose,
+  onPatchConcept,
+  onDeleteConcept,
+  onVerifyConcept,
+}: ConceptDetailModalProps) {
+  const [mode, setMode] = useState<'learn' | 'verify' | 'edit'>('learn');
+  const [busy, setBusy] = useState(false);
+
+  // Study time / evidence
+  const [addMins, setAddMins] = useState('30');
+  const [evUrl, setEvUrl] = useState('');
+  const [evNotes, setEvNotes] = useState('');
+
+  // Done Verification state ("What you should be able to do now")
+  const [outcomesChecked, setOutcomesChecked] = useState<Record<string, boolean>>({});
+  const [selectedOpt, setSelectedOpt] = useState<number | null>(null);
+  const [practiceNote, setPracticeNote] = useState('');
+  const [confidence, setConfidence] = useState(3);
+  const [verifyMins, setVerifyMins] = useState('20');
+  const [verifyResult, setVerifyResult] = useState<{
+    status: ConceptStatus;
+    checkPassed: boolean;
+    explanation?: string;
+  } | null>(null);
+  const [verifyError, setVerifyError] = useState('');
+
+  // Edit mode
+  const [editTitle, setEditTitle] = useState('');
+  const [editExplain, setEditExplain] = useState('');
+  const [editWhy, setEditWhy] = useState('');
+  const [editOutcome, setEditOutcome] = useState('');
+  const [editSmaller, setEditSmaller] = useState('');
+  const [editExercises, setEditExercises] = useState('');
+  const [editMistakes, setEditMistakes] = useState('');
+  const [editCriteria, setEditCriteria] = useState('');
+  const [editEstMins, setEditEstMins] = useState('45');
+
+  // DSA stats
+  const [dsa, setDsa] = useState<DsaTopicStats>({
+    attempted: 0,
+    solvedIndependently: 0,
+    solvedWithHints: 0,
+    requiredSolution: 0,
+    timeTakenMinutes: 0,
+    mistakes: '',
+    timeComplexity: '',
+    spaceComplexity: '',
+    revisionHistory: [],
+  });
+  const [dsaRevNote, setDsaRevNote] = useState('');
+
+  // Communication stats
+  const [comm, setComm] = useState<CommTopicStats>({
+    attempts: 0,
+    durationMinutes: 0,
+    grammarScore: 3,
+    vocabularyNotes: '',
+    clarityScore: 3,
+    fluencyScore: 3,
+    mistakes: '',
+    improvements: '',
+    sessionHistory: [],
+  });
+  const [commSessionMins, setCommSessionMins] = useState('10');
+  const [commSessionNote, setCommSessionNote] = useState('');
+
+  useEffect(() => {
+    if (!concept) return;
+    setMode('learn');
+    setVerifyResult(null);
+    setVerifyError('');
+    setOutcomesChecked({});
+    setSelectedOpt(null);
+    setPracticeNote('');
+    setEvUrl(concept.evidenceUrl || '');
+    setEvNotes(concept.evidenceNotes || '');
+    setEditTitle(concept.title);
+    setEditExplain(concept.simpleExplanation);
+    setEditWhy(concept.whyLearn);
+    setEditOutcome(concept.expectedOutcome);
+    setEditSmaller(concept.smallerConcepts.join('\n'));
+    setEditExercises(concept.exercises.join('\n'));
+    setEditMistakes(concept.commonMistakes.join('\n'));
+    setEditCriteria(concept.completionCriteria.join('\n'));
+    setEditEstMins(String(concept.estimatedMinutes || 45));
+    setDsa({
+      attempted: concept.dsaStats?.attempted ?? 0,
+      solvedIndependently: concept.dsaStats?.solvedIndependently ?? 0,
+      solvedWithHints: concept.dsaStats?.solvedWithHints ?? 0,
+      requiredSolution: concept.dsaStats?.requiredSolution ?? 0,
+      timeTakenMinutes: concept.dsaStats?.timeTakenMinutes ?? 0,
+      mistakes: concept.dsaStats?.mistakes ?? '',
+      timeComplexity: concept.dsaStats?.timeComplexity ?? '',
+      spaceComplexity: concept.dsaStats?.spaceComplexity ?? '',
+      revisionHistory: Array.isArray(concept.dsaStats?.revisionHistory)
+        ? concept.dsaStats.revisionHistory
+        : [],
+    });
+    setComm({
+      attempts: concept.commStats?.attempts ?? 0,
+      durationMinutes: concept.commStats?.durationMinutes ?? 0,
+      grammarScore: concept.commStats?.grammarScore ?? 3,
+      vocabularyNotes: concept.commStats?.vocabularyNotes ?? '',
+      clarityScore: concept.commStats?.clarityScore ?? 3,
+      fluencyScore: concept.commStats?.fluencyScore ?? 3,
+      mistakes: concept.commStats?.mistakes ?? '',
+      improvements: concept.commStats?.improvements ?? '',
+      sessionHistory: Array.isArray(concept.commStats?.sessionHistory)
+        ? concept.commStats.sessionHistory
+        : [],
+    });
+  }, [concept]);
+
+  if (!concept) return null;
+
+  const isDsa = goalKey === 'goal-dsa-cpp';
+  const isComm = goalKey === 'goal-communication';
+  const hasQuiz = Boolean(concept.miniCheckQuestion) && concept.miniCheckOptions.length > 0;
+  const conceptHistory = verifications.filter((v) => v.conceptId === concept.id);
+
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubmitVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setVerifyError('');
+    if (hasQuiz && selectedOpt === null) {
+      setVerifyError('Select an answer for the quick verification check first.');
+      return;
+    }
+    await run(async () => {
+      const res = await onVerifyConcept(concept.id, {
+        outcomesChecked,
+        selectedOptionIndex: selectedOpt,
+        practiceNote: practiceNote.trim(),
+        confidenceScore: confidence,
+        minutesSpent: Math.max(0, Math.min(480, Number(verifyMins) || 0)),
+      });
+      if (res.error) setVerifyError(res.error);
+      else if (res.resultingStatus) {
+        setVerifyResult({
+          status: res.resultingStatus,
+          checkPassed: Boolean(res.checkPassed),
+          explanation: res.explanation,
+        });
+      }
+    });
+  };
+
+  const handleSaveDsa = async (addRevision = false) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const nextHistory =
+      addRevision && dsaRevNote.trim()
+        ? [{ date: today, note: dsaRevNote.trim() }, ...dsa.revisionHistory].slice(0, 30)
+        : dsa.revisionHistory;
+    const nextDsa = { ...dsa, revisionHistory: nextHistory };
+    setDsa(nextDsa);
+    setDsaRevNote('');
+    await run(() => onPatchConcept(concept.id, { dsaStats: nextDsa }));
+  };
+
+  const handleLogCommSession = async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const mins = Math.max(1, Math.min(180, Number(commSessionMins) || 10));
+    const nextComm: CommTopicStats = {
+      ...comm,
+      attempts: comm.attempts + 1,
+      durationMinutes: comm.durationMinutes + mins,
+      sessionHistory: [
+        { date: today, durationMinutes: mins, fluency: comm.fluencyScore, note: commSessionNote.trim() },
+        ...comm.sessionHistory,
+      ].slice(0, 30),
+    };
+    setComm(nextComm);
+    setCommSessionNote('');
+    await run(() => onPatchConcept(concept.id, { commStats: nextComm, addMinutes: mins }));
+  };
+
+  return (
+    <Modal
+      open={Boolean(concept)}
+      onClose={onClose}
+      title={mode === 'verify' ? 'What you should be able to do now' : concept.title}
+      subtitle={`${goalTitle} · Status: ${concept.status} · Est. ${concept.estimatedMinutes}m`}
+      wide
+    >
+      {/* ── VERIFICATION SCREEN ("DONE" FLOW) ───────────────────────── */}
+      {mode === 'verify' && (
+        <form onSubmit={handleSubmitVerify} className="space-y-5 text-sm leading-relaxed">
+          <button
+            type="button"
+            onClick={() => setMode('learn')}
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#556157] dark:text-[#A4AEA6] hover:underline cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to concept details</span>
+          </button>
+
+          <div className="rounded-xl bg-[#101412] text-[#F4F6F4] p-5 space-y-1.5">
+            <div className="text-xs font-semibold uppercase tracking-wide text-[#B9FF62]">
+              Expected Learning Outcome
+            </div>
+            <p className="text-base leading-relaxed">{concept.expectedOutcome}</p>
+          </div>
+
+          {verifyError && (
+            <div className="rounded-xl bg-[#FF7A3D]/12 border border-[#FF7A3D]/40 p-3.5 text-sm text-[#B43C08] dark:text-[#FF9D70]">
+              {verifyError}
+            </div>
+          )}
+
+          {verifyResult && (
+            <div
+              className={`rounded-xl border p-4 space-y-1.5 ${
+                verifyResult.status === 'Completed'
+                  ? 'bg-[#B9FF62]/12 border-[#6EA900]/40'
+                  : 'bg-[#FF7A3D]/12 border-[#FF7A3D]/40'
+              }`}
+            >
+              <div className="font-semibold text-base">
+                Updated Status: <span className={conceptStatusClass(verifyResult.status)}>{verifyResult.status}</span>
+              </div>
+              <p className="text-sm text-[#3C463E] dark:text-[#D5DED6]">
+                {verifyResult.status === 'Completed'
+                  ? 'All outcomes confirmed, practice recorded, and check passed!'
+                  : verifyResult.status === 'Revision Due'
+                  ? 'Check answer was incorrect — marked Revision Due for tomorrow so weak areas are never hidden.'
+                  : verifyResult.status === 'Practice Required'
+                  ? 'Add a concrete practice note (at least 8 characters) to prove you applied this concept.'
+                  : 'Check off every outcome you can independently perform to complete this concept.'}
+              </p>
+              {verifyResult.explanation && (
+                <p className="text-sm italic pt-1">Explanation: {verifyResult.explanation}</p>
+              )}
+            </div>
+          )}
+
+          {/* Outcome self-evaluation checklist */}
+          <div className="space-y-2.5">
+            <div className="font-semibold text-base">1. Evaluate each outcome honestly</div>
+            {concept.outcomeChecklist.map((item, idx) => {
+              const checked = Boolean(outcomesChecked[String(idx)]);
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() =>
+                    setOutcomesChecked((prev) => ({ ...prev, [String(idx)]: !prev[String(idx)] }))
+                  }
+                  className="w-full text-left flex items-start gap-3 p-3.5 rounded-xl border border-[#E2E7E1] dark:border-[#262C27] cursor-pointer text-sm"
+                >
+                  <span
+                    className={`mt-0.5 w-5 h-5 rounded flex items-center justify-center border shrink-0 ${
+                      checked
+                        ? 'bg-[#B9FF62] border-[#6EA900] text-[#0B0D0C]'
+                        : 'border-[#C9D2C8] dark:border-[#343E36]'
+                    }`}
+                  >
+                    {checked && <Check className="w-3.5 h-3.5" />}
+                  </span>
+                  <span>I can: {item}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Short assessment question */}
+          {hasQuiz && (
+            <div className="space-y-2.5 pt-3 border-t border-[#EAEEE9] dark:border-[#202621]">
+              <div className="font-semibold text-base">2. Quick Verification Check</div>
+              <p className="font-medium text-base">{concept.miniCheckQuestion}</p>
+              <div className="space-y-2">
+                {concept.miniCheckOptions.map((opt, oi) => (
+                  <label
+                    key={oi}
+                    className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer text-sm ${
+                      selectedOpt === oi
+                        ? 'border-[#B9FF62] bg-[#B9FF62]/10'
+                        : 'border-[#E2E7E1] dark:border-[#262C27]'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="verify-opt"
+                      checked={selectedOpt === oi}
+                      onChange={() => setSelectedOpt(oi)}
+                      className="mt-1 accent-[#B9FF62]"
+                    />
+                    <span>{opt}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Practical exercise proof */}
+          <div className="space-y-2 pt-2 border-t border-[#EAEEE9] dark:border-[#202621]">
+            <Field label={`${hasQuiz ? '3' : '2'}. Practical exercise / proof of what you built or practiced`}>
+              <textarea
+                className={textareaClass}
+                value={practiceNote}
+                onChange={(e) => setPracticeNote(e.target.value)}
+                placeholder="Describe what you coded, solved, wrote, or spoke aloud (required to move past Practice Required)..."
+              />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Confidence (1–5)">
+                <select
+                  className={inputClass}
+                  value={confidence}
+                  onChange={(e) => setConfidence(Number(e.target.value))}
+                >
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>
+                      {n} / 5
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Minutes spent">
+                <input
+                  type="number"
+                  min={0}
+                  max={480}
+                  className={`${inputClass} tabular-nums`}
+                  value={verifyMins}
+                  onChange={(e) => setVerifyMins(e.target.value)}
+                />
+              </Field>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#EAEEE9] dark:border-[#202621]">
+            <SecondaryButton type="button" onClick={() => setMode('learn')}>
+              Cancel
+            </SecondaryButton>
+            <PrimaryButton type="submit" disabled={busy}>
+              <ShieldCheck className="w-4 h-4" />
+              <span>{busy ? 'Checking…' : 'Verify & Update Status'}</span>
+            </PrimaryButton>
+          </div>
+        </form>
+      )}
+
+      {/* ── EDIT CONCEPT MODE ───────────────────────────────────────── */}
+      {mode === 'edit' && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const splitLines = (v: string) =>
+              v
+                .split('\n')
+                .map((s) => s.trim())
+                .filter(Boolean);
+            await run(() =>
+              onPatchConcept(concept.id, {
+                title: editTitle.trim() || concept.title,
+                simpleExplanation: editExplain,
+                whyLearn: editWhy,
+                expectedOutcome: editOutcome,
+                smallerConcepts: splitLines(editSmaller),
+                exercises: splitLines(editExercises),
+                commonMistakes: splitLines(editMistakes),
+                completionCriteria: splitLines(editCriteria),
+                estimatedMinutes: Math.max(5, Math.min(480, Number(editEstMins) || 45)),
+              }),
+            );
+            setMode('learn');
+          }}
+          className="space-y-3"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="sm:col-span-3">
+              <Field label="Concept Title">
+                <input className={inputClass} value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
+              </Field>
+            </div>
+            <Field label="Est. Minutes">
+              <input type="number" min={5} max={480} className={`${inputClass} tabular-nums`} value={editEstMins} onChange={(e) => setEditEstMins(e.target.value)} />
+            </Field>
+          </div>
+          <Field label="Simple Explanation">
+            <textarea className={textareaClass} value={editExplain} onChange={(e) => setEditExplain(e.target.value)} />
+          </Field>
+          <Field label="Why I need to learn it">
+            <textarea className={textareaClass} value={editWhy} onChange={(e) => setEditWhy(e.target.value)} />
+          </Field>
+          <Field label="What should I be able to do after completing this concept?">
+            <textarea className={textareaClass} value={editOutcome} onChange={(e) => setEditOutcome(e.target.value)} />
+          </Field>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Smaller Concepts (one per line)">
+              <textarea className={textareaClass} value={editSmaller} onChange={(e) => setEditSmaller(e.target.value)} />
+            </Field>
+            <Field label="Hands-on Exercises (one per line)">
+              <textarea className={textareaClass} value={editExercises} onChange={(e) => setEditExercises(e.target.value)} />
+            </Field>
+            <Field label="Common Mistakes (one per line)">
+              <textarea className={textareaClass} value={editMistakes} onChange={(e) => setEditMistakes(e.target.value)} />
+            </Field>
+            <Field label="Completion Criteria (one per line)">
+              <textarea className={textareaClass} value={editCriteria} onChange={(e) => setEditCriteria(e.target.value)} />
+            </Field>
+          </div>
+          <div className="flex justify-end gap-2">
+            <SecondaryButton type="button" onClick={() => setMode('learn')}>
+              Cancel
+            </SecondaryButton>
+            <PrimaryButton type="submit" disabled={busy}>
+              Save Changes
+            </PrimaryButton>
+          </div>
+        </form>
+      )}
+
+      {/* ── LEARN MODE ──────────────────────────────────────────────── */}
+      {mode === 'learn' && (
+        <div className="space-y-5 text-sm leading-relaxed">
+          {/* Status bar + prominent Done button */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[#EAEEE9] dark:border-[#202621]">
+            <div className="flex flex-wrap items-center gap-3.5">
+              <span className="inline-flex items-center gap-2 font-semibold text-sm">
+                <span className={`w-2.5 h-2.5 rounded-full ${conceptDotClass(concept.status)}`} />
+                <span className={conceptStatusClass(concept.status)}>{concept.status}</span>
+              </span>
+              <span className="text-[#58635A] dark:text-[#9AA39C] tabular-nums inline-flex items-center gap-1.5 text-sm">
+                <Clock className="w-4 h-4" /> {concept.actualMinutes}m logged
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <SecondaryButton
+                type="button"
+                disabled={busy}
+                onClick={() => run(() => onPatchConcept(concept.id, { status: 'In Progress' }))}
+              >
+                Start Learning
+              </SecondaryButton>
+              <button
+                type="button"
+                onClick={() => setMode('edit')}
+                className="p-2.5 rounded-lg border border-[#D4DBD3] dark:border-[#2C332D] cursor-pointer"
+                aria-label="Edit concept"
+              >
+                <Pencil className="w-4 h-4" />
+              </button>
+              {concept.isCustom && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onDeleteConcept(concept.id);
+                    onClose();
+                  }}
+                  className="p-2.5 rounded-lg border border-[#D4DBD3] dark:border-[#2C332D] text-red-500 cursor-pointer"
+                  aria-label="Delete custom concept"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+              <PrimaryButton type="button" onClick={() => setMode('verify')}>
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Done — Verify Outcome</span>
+              </PrimaryButton>
+            </div>
+          </div>
+
+          {/* Expected outcome highlighted */}
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 space-y-1.5">
+            <div className="text-sm font-semibold text-[#4B8200] dark:text-[#B9FF62]">
+              What should I be able to do after completing this concept?
+            </div>
+            <p className="text-base leading-relaxed text-[#1F2721] dark:text-[#E5ECE6]">
+              {concept.expectedOutcome}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-[#E2E7E1] dark:border-[#232924] p-4 space-y-2">
+              <div className="text-base font-semibold">Simple Explanation</div>
+              <p className="text-sm text-[#4D584F] dark:text-[#B8C2BA] leading-relaxed">{concept.simpleExplanation || '—'}</p>
+            </div>
+            <div className="rounded-xl border border-[#E2E7E1] dark:border-[#232924] p-4 space-y-2">
+              <div className="text-base font-semibold">Why I need to learn it</div>
+              <p className="text-sm text-[#4D584F] dark:text-[#B8C2BA] leading-relaxed">{concept.whyLearn || '—'}</p>
+            </div>
+          </div>
+
+          {concept.smallerConcepts.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-[#556157] dark:text-[#96A198]">
+                Smaller Concepts to Understand
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {concept.smallerConcepts.map((sc, i) => (
+                  <span
+                    key={i}
+                    className="px-3 py-1.5 rounded-lg text-sm bg-[#EEF2ED] dark:bg-[#1B201C] text-[#2C352E] dark:text-[#DCE4DD]"
+                  >
+                    {sc}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {concept.practicalExamples.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-[#556157] dark:text-[#96A198]">
+                Practical Examples
+              </div>
+              <div className="space-y-2">
+                {concept.practicalExamples.map((ex, i) => (
+                  <div
+                    key={i}
+                    className="rounded-lg bg-[#0E110F] text-[#E3EBE4] font-mono text-[13px] leading-relaxed p-3.5 overflow-x-auto"
+                  >
+                    {ex}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {concept.exercises.length > 0 && (
+              <div className="rounded-xl border border-[#E2E7E1] dark:border-[#232924] p-4 space-y-2">
+                <div className="text-base font-semibold">Hands-on Exercises</div>
+                <ul className="list-disc pl-5 space-y-1.5 text-sm text-[#4D584F] dark:text-[#B8C2BA]">
+                  {concept.exercises.map((e, i) => (
+                    <li key={i}>{e}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {concept.commonMistakes.length > 0 && (
+              <div className="rounded-xl border border-[#E2E7E1] dark:border-[#232924] p-4 space-y-2">
+                <div className="text-base font-semibold inline-flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-[#D97706]" />
+                  <span>Common Mistakes</span>
+                </div>
+                <ul className="space-y-1.5 text-sm text-[#4D584F] dark:text-[#B8C2BA]">
+                  {concept.commonMistakes.map((m, i) => (
+                    <li key={i}>• {m}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          {concept.completionCriteria.length > 0 && (
+            <div className="rounded-xl border border-[#E2E7E1] dark:border-[#232924] p-4 space-y-2">
+              <div className="text-base font-semibold">Completion Criteria</div>
+              <ul className="space-y-2 text-sm text-[#4D584F] dark:text-[#B8C2BA]">
+                {concept.completionCriteria.map((cr, i) => (
+                  <li key={i} className="flex items-start gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#4B8200] dark:text-[#B9FF62]" />
+                    <span>{cr}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* ── DEEP PRACTICE GUIDE (C++ Code, Dry Run, Edge Cases, Speaking Drill) ── */}
+          {(() => {
+            const guide = getDeepPracticeGuide(concept.conceptKey, goalKey, concept.title);
+            return (
+              <div className="rounded-xl border border-[#E2E7E1] dark:border-[#232924] bg-[#FAFBF9] dark:bg-[#101311] p-5 space-y-4">
+                <div className="text-sm font-bold uppercase tracking-wide text-[#4B8200] dark:text-[#B9FF62]">
+                  {isComm
+                    ? 'Speaking Drill & Delivery Cue'
+                    : isDsa
+                    ? 'Reference C++ Code, Dry Run & Edge Cases'
+                    : 'Code Pattern, Walkthrough & Edge Cases'}
+                </div>
+
+                {guide.speakingPrompt && (
+                  <div className="space-y-2.5">
+                    <p className="text-base leading-relaxed text-[#1F2721] dark:text-[#E5ECE6]">
+                      {guide.speakingPrompt}
+                    </p>
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      {guide.speakingDurationSec && (
+                        <span className="px-2.5 py-1 rounded-md bg-[#F472B6]/15 text-[#BE185D] dark:text-[#F472B6] font-semibold tabular-nums">
+                          Target: {guide.speakingDurationSec}s
+                        </span>
+                      )}
+                      {guide.targetVocab?.map((v, i) => (
+                        <span
+                          key={i}
+                          className="px-2.5 py-1 rounded-md bg-[#EEF2ED] dark:bg-[#1B201C] text-[#2C352E] dark:text-[#DCE4DD]"
+                        >
+                          {v}
+                        </span>
+                      ))}
+                    </div>
+                    {guide.deliveryCue && (
+                      <p className="text-sm italic text-[#556157] dark:text-[#A4AEA6]">
+                        Cue: {guide.deliveryCue}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {guide.codeSnippet && (
+                  <div className="space-y-2">
+                    {guide.codeLabel && (
+                      <div className="text-xs font-semibold text-[#556157] dark:text-[#A4AEA6]">
+                        {guide.codeLabel}
+                      </div>
+                    )}
+                    <pre className="rounded-xl bg-[#0B0D0C] text-[#D8E5DA] font-mono text-[13px] leading-relaxed p-4 overflow-x-auto border border-[#202621]">
+                      <code>{guide.codeSnippet}</code>
+                    </pre>
+                    {(guide.timeComplexity || guide.spaceComplexity) && (
+                      <div className="flex flex-wrap gap-5 text-xs font-mono text-[#556157] dark:text-[#A4AEA6]">
+                        {guide.timeComplexity && <span>Time: {guide.timeComplexity}</span>}
+                        {guide.spaceComplexity && <span>Space: {guide.spaceComplexity}</span>}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {guide.dryRunSteps && guide.dryRunSteps.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="font-semibold text-xs uppercase tracking-wide text-[#556157] dark:text-[#96A198]">
+                        Step-by-Step Dry Run
+                      </div>
+                      <ol className="list-decimal pl-5 space-y-1.5 text-sm text-[#4D584F] dark:text-[#B8C2BA]">
+                        {guide.dryRunSteps.map((s, i) => (
+                          <li key={i}>{s}</li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+                  {guide.edgeCases && guide.edgeCases.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="font-semibold text-xs uppercase tracking-wide text-[#556157] dark:text-[#96A198]">
+                        Edge Cases to Check
+                      </div>
+                      <ul className="space-y-1.5 text-sm text-[#4D584F] dark:text-[#B8C2BA]">
+                        {guide.edgeCases.map((ec, i) => (
+                          <li key={i}>• {ec}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* ── DEDICATED DSA TOPIC TRACKER (Goal 3) ──────────────────── */}
+          {isDsa && (
+            <div className="rounded-xl border border-[#FBBF24]/40 bg-[#FBBF24]/5 p-4 space-y-3">
+              <div className="text-sm font-semibold inline-flex items-center gap-2">
+                <Code2 className="w-4 h-4 text-[#D97706] dark:text-[#FBBF24]" />
+                <span>DSA Problem-Solving Tracker</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <Field label="Attempted">
+                  <input
+                    type="number"
+                    min={0}
+                    className={`${inputClass} tabular-nums`}
+                    value={dsa.attempted}
+                    onChange={(e) => setDsa({ ...dsa, attempted: Number(e.target.value) || 0 })}
+                  />
+                </Field>
+                <Field label="Solved Solo">
+                  <input
+                    type="number"
+                    min={0}
+                    className={`${inputClass} tabular-nums`}
+                    value={dsa.solvedIndependently}
+                    onChange={(e) => setDsa({ ...dsa, solvedIndependently: Number(e.target.value) || 0 })}
+                  />
+                </Field>
+                <Field label="With Hints">
+                  <input
+                    type="number"
+                    min={0}
+                    className={`${inputClass} tabular-nums`}
+                    value={dsa.solvedWithHints}
+                    onChange={(e) => setDsa({ ...dsa, solvedWithHints: Number(e.target.value) || 0 })}
+                  />
+                </Field>
+                <Field label="Needed Solution">
+                  <input
+                    type="number"
+                    min={0}
+                    className={`${inputClass} tabular-nums`}
+                    value={dsa.requiredSolution}
+                    onChange={(e) => setDsa({ ...dsa, requiredSolution: Number(e.target.value) || 0 })}
+                  />
+                </Field>
+                <Field label="Time (min)">
+                  <input
+                    type="number"
+                    min={0}
+                    className={`${inputClass} tabular-nums`}
+                    value={dsa.timeTakenMinutes}
+                    onChange={(e) => setDsa({ ...dsa, timeTakenMinutes: Number(e.target.value) || 0 })}
+                  />
+                </Field>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Field label="Time Complexity">
+                  <input
+                    className={`${inputClass} font-mono`}
+                    value={dsa.timeComplexity}
+                    onChange={(e) => setDsa({ ...dsa, timeComplexity: e.target.value })}
+                    placeholder="e.g. O(n log n)"
+                  />
+                </Field>
+                <Field label="Space Complexity">
+                  <input
+                    className={`${inputClass} font-mono`}
+                    value={dsa.spaceComplexity}
+                    onChange={(e) => setDsa({ ...dsa, spaceComplexity: e.target.value })}
+                    placeholder="e.g. O(n)"
+                  />
+                </Field>
+              </div>
+              <Field label="Mistakes & Edge Cases">
+                <input
+                  className={inputClass}
+                  value={dsa.mistakes}
+                  onChange={(e) => setDsa({ ...dsa, mistakes: e.target.value })}
+                  placeholder="Off-by-one, negative weights, overflow..."
+                />
+              </Field>
+              <div className="flex flex-wrap gap-2 items-end">
+                <div className="flex-1 min-w-[200px]">
+                  <Field label="Add revision history note">
+                    <input
+                      className={inputClass}
+                      value={dsaRevNote}
+                      onChange={(e) => setDsaRevNote(e.target.value)}
+                      placeholder="e.g. Re-solved cleanly in 18m without hints"
+                    />
+                  </Field>
+                </div>
+                <SecondaryButton type="button" disabled={busy} onClick={() => handleSaveDsa(true)}>
+                  Save DSA Progress
+                </SecondaryButton>
+              </div>
+              {dsa.revisionHistory.length > 0 && (
+                <div className="space-y-1.5 text-xs text-[#556157] dark:text-[#A4AEA6]">
+                  {dsa.revisionHistory.slice(0, 5).map((r, i) => (
+                    <div key={i}>
+                      <span className="tabular-nums font-semibold">{r.date}:</span> {r.note}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ── DEDICATED COMMUNICATION TRACKER (Goal 4) ──────────────── */}
+          {isComm && (
+            <div className="rounded-xl border border-[#F472B6]/40 bg-[#F472B6]/5 p-5 space-y-3.5">
+              <div className="text-base font-semibold inline-flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-[#DB2777] dark:text-[#F472B6]" />
+                <span>Speaking Practice &amp; Fluency Tracker</span>
+              </div>
+              <div className="text-sm text-[#556157] dark:text-[#A4AEA6] tabular-nums">
+                {comm.attempts} attempt(s) · {comm.durationMinutes} min practiced total
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <Field label="Grammar (1–5)">
+                  <select className={inputClass} value={comm.grammarScore} onChange={(e) => setComm({ ...comm, grammarScore: Number(e.target.value) })}>
+                    {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                </Field>
+                <Field label="Clarity (1–5)">
+                  <select className={inputClass} value={comm.clarityScore} onChange={(e) => setComm({ ...comm, clarityScore: Number(e.target.value) })}>
+                    {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                </Field>
+                <Field label="Fluency (1–5)">
+                  <select className={inputClass} value={comm.fluencyScore} onChange={(e) => setComm({ ...comm, fluencyScore: Number(e.target.value) })}>
+                    {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                </Field>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Field label="Vocabulary practiced">
+                  <input className={inputClass} value={comm.vocabularyNotes} onChange={(e) => setComm({ ...comm, vocabularyNotes: e.target.value })} placeholder="New words / connectors used" />
+                </Field>
+                <Field label="Mistakes noticed">
+                  <input className={inputClass} value={comm.mistakes} onChange={(e) => setComm({ ...comm, mistakes: e.target.value })} placeholder="Filler words, tense slips..." />
+                </Field>
+              </div>
+              <Field label="Improvements for next session">
+                <input className={inputClass} value={comm.improvements} onChange={(e) => setComm({ ...comm, improvements: e.target.value })} placeholder="Pause 1s instead of saying 'basically'..." />
+              </Field>
+              <div className="flex flex-wrap gap-2 items-end">
+                <Field label="Session min">
+                  <input type="number" min={1} max={180} className={`${inputClass} w-20 tabular-nums`} value={commSessionMins} onChange={(e) => setCommSessionMins(e.target.value)} />
+                </Field>
+                <div className="flex-1 min-w-[180px]">
+                  <Field label="What did you speak about?">
+                    <input className={inputClass} value={commSessionNote} onChange={(e) => setCommSessionNote(e.target.value)} placeholder="e.g. 90s JAM on RAG vs Fine-Tuning" />
+                  </Field>
+                </div>
+                <SecondaryButton type="button" disabled={busy} onClick={() => run(() => onPatchConcept(concept.id, { commStats: comm }))}>
+                  Save Notes
+                </SecondaryButton>
+                <PrimaryButton type="button" disabled={busy} onClick={handleLogCommSession}>
+                  Log Session
+                </PrimaryButton>
+              </div>
+              {comm.sessionHistory.length > 0 && (
+                <div className="space-y-1.5 text-xs text-[#556157] dark:text-[#A4AEA6] pt-2 border-t border-[#F472B6]/20">
+                  {comm.sessionHistory.slice(0, 6).map((s, i) => (
+                    <div key={i}>
+                      <span className="tabular-nums font-semibold">{s.date}</span> · {s.durationMinutes}m · Fluency {s.fluency}/5
+                      {s.note ? ` — ${s.note}` : ''}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Study time & evidence */}
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-3.5 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+              <Field label="Evidence URL (GitHub / notes)">
+                <input type="url" className={inputClass} value={evUrl} onChange={(e) => setEvUrl(e.target.value)} placeholder="https://..." />
+              </Field>
+              <Field label="Evidence notes">
+                <input className={inputClass} value={evNotes} onChange={(e) => setEvNotes(e.target.value)} placeholder="What you built/verified" />
+              </Field>
+              <div className="flex gap-1.5">
+                <SecondaryButton
+                  type="button"
+                  disabled={busy}
+                  onClick={() => run(() => onPatchConcept(concept.id, { evidenceUrl: evUrl.trim(), evidenceNotes: evNotes.trim() }))}
+                >
+                  Save Proof
+                </SecondaryButton>
+                <input type="number" min={5} max={240} className={`${inputClass} w-16 tabular-nums`} value={addMins} onChange={(e) => setAddMins(e.target.value)} />
+                <SecondaryButton
+                  type="button"
+                  disabled={busy}
+                  onClick={() => run(() => onPatchConcept(concept.id, { addMinutes: Math.max(5, Number(addMins) || 30) }))}
+                >
+                  +Min
+                </SecondaryButton>
+              </div>
+            </div>
+          </div>
+
+          {conceptHistory.length > 0 && (
+            <div className="space-y-2 pt-2 border-t border-[#EAEEE9] dark:border-[#202621]">
+              <div className="text-xs font-semibold uppercase tracking-wide text-[#556157] dark:text-[#96A198]">
+                Verification History ({conceptHistory.length})
+              </div>
+              {conceptHistory.slice(0, 5).map((v) => (
+                <div key={v.id} className="flex items-center justify-between p-3 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-sm">
+                  <span>
+                    <span className={`font-semibold ${conceptStatusClass(v.resultingStatus)}`}>{v.resultingStatus}</span>
+                    {v.practiceNote ? ` · ${v.practiceNote.slice(0, 70)}` : ''}
+                  </span>
+                  <span className="tabular-nums text-[#58635A] dark:text-[#9AA39C] shrink-0 ml-3">{new Date(v.createdAt).toLocaleDateString()}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}

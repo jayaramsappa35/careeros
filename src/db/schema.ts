@@ -75,11 +75,15 @@ export const careerGoals = pgTable(
     targetDate: text('target_date').default('').notNull(),
     status: text('status').default('Active').notNull(),
     progressPct: integer('progress_pct').default(0).notNull(),
+    goalKey: text('goal_key').default('').notNull(),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [index('career_goals_user_idx').on(t.userId)],
+  (t) => [
+    index('career_goals_user_idx').on(t.userId),
+    index('career_goals_user_key_idx').on(t.userId, t.goalKey),
+  ],
 );
 
 export const goalMilestones = pgTable(
@@ -587,6 +591,8 @@ export const hourlyCheckIns = pgTable(
     linkedSkillId: uuid('linked_skill_id').references(() => skills.id, { onDelete: 'set null' }),
     linkedProjectId: uuid('linked_project_id').references(() => projects.id, { onDelete: 'set null' }),
     linkedGoalId: uuid('linked_goal_id').references(() => careerGoals.id, { onDelete: 'set null' }),
+    linkedTrackSlug: text('linked_track_slug').default('').notNull(),
+    linkedTopicSlug: text('linked_topic_slug').default('').notNull(),
     evidenceType: text('evidence_type').default('').notNull(),
     evidenceUrl: text('evidence_url').default('').notNull(),
     evidenceId: uuid('evidence_id').references(() => evidenceItems.id, { onDelete: 'set null' }),
@@ -676,3 +682,607 @@ export const accountabilityReports = pgTable(
     index('accountability_reports_user_idx').on(t.userId),
   ],
 );
+
+export const curriculumRecords = pgTable(
+  'curriculum_records',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    nodeId: text('node_id').notNull(),
+    parentId: text('parent_id').notNull(),
+    nodeType: text('node_type').default('topic').notNull(),
+    studiedLessonIds: jsonb('studied_lesson_ids').default([]).notNull(),
+    practiceCompletedIds: jsonb('practice_completed_ids').default([]).notNull(),
+    completedCriteriaIds: jsonb('completed_criteria_ids').default([]).notNull(),
+    assessmentScore: integer('assessment_score'),
+    latestAssessmentScore: integer('latest_assessment_score'),
+    attemptHistory: jsonb('attempt_history').default([]).notNull(),
+    evidenceAttachments: jsonb('evidence_attachments').default([]).notNull(),
+    revisionStatus: text('revision_status').default('None').notNull(),
+    revisionNote: text('revision_note').default('').notNull(),
+    estimatedMinutes: integer('estimated_minutes').default(60).notNull(),
+    actualMinutes: integer('actual_minutes').default(0).notNull(),
+    lastStudiedAt: timestamp('last_studied_at', { withTimezone: true }),
+    resumeCheckpoint: text('resume_checkpoint').default('').notNull(),
+    nextAction: text('next_action').default('').notNull(),
+    customResources: jsonb('custom_resources').default([]).notNull(),
+    sortOrder: integer('sort_order'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('curriculum_records_user_node_uq').on(t.userId, t.nodeId),
+    index('curriculum_records_user_idx').on(t.userId),
+    index('curriculum_records_parent_idx').on(t.userId, t.parentId),
+  ],
+);
+
+export const curriculumCustomNodes = pgTable(
+  'curriculum_custom_nodes',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    nodeId: text('node_id').notNull(),
+    parentId: text('parent_id').notNull(),
+    nodeType: text('node_type').default('topic').notNull(),
+    domainId: text('domain_id').default('python_programming').notNull(),
+    title: text('title').notNull(),
+    objective: text('objective').default('').notNull(),
+    prerequisiteIds: jsonb('prerequisite_ids').default([]).notNull(),
+    resources: jsonb('resources').default([]).notNull(),
+    lessons: jsonb('lessons').default([]).notNull(),
+    practiceExercises: jsonb('practice_exercises').default([]).notNull(),
+    assessmentQuestions: jsonb('assessment_questions').default([]).notNull(),
+    projectJson: jsonb('project_json'),
+    evidenceChecklist: jsonb('evidence_checklist').default([]).notNull(),
+    completionCriteria: jsonb('completion_criteria').default([]).notNull(),
+    estimatedMinutes: integer('estimated_minutes').default(60).notNull(),
+    sortOrder: integer('sort_order').default(999).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('curriculum_custom_nodes_user_node_uq').on(t.userId, t.nodeId),
+    index('curriculum_custom_nodes_user_idx').on(t.userId),
+  ],
+);
+
+export const curriculumMeta = pgTable('curriculum_meta', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  lastActiveNodeId: text('last_active_node_id'),
+  lastActiveCheckpoint: text('last_active_checkpoint').default('').notNull(),
+  orderOverrides: jsonb('order_overrides').default({}).notNull(),
+  dailyAvailableMinutes: integer('daily_available_minutes').default(90).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const curriculumVersions = pgTable(
+  'curriculum_versions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    versionNumber: integer('version_number').default(1).notNull(),
+    label: text('label').notNull(),
+    reason: text('reason').default('').notNull(),
+    summary: text('summary').default('').notNull(),
+    masteredCount: integer('mastered_count').default(0).notNull(),
+    studiedCount: integer('studied_count').default(0).notNull(),
+    customNodesCount: integer('custom_nodes_count').default(0).notNull(),
+    snapshotJson: jsonb('snapshot_json').default({}).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('curriculum_versions_user_idx').on(t.userId)],
+);
+
+// ── Stage-Wise 5-Track LMS Relational Schema ───────────────────────────
+
+export const careerTracks = pgTable(
+  'career_tracks',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    slug: text('slug').notNull().unique(),
+    title: text('title').notNull(),
+    shortTitle: text('short_title').notNull(),
+    description: text('description').default('').notNull(),
+    levelLabel: text('level_label').default('Beginner to Production').notNull(),
+    sortOrder: integer('sort_order').default(1).notNull(),
+    isPermanent: boolean('is_permanent').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('career_tracks_sort_idx').on(t.sortOrder)],
+);
+
+export const careerStages = pgTable(
+  'career_stages',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    trackId: uuid('track_id')
+      .notNull()
+      .references(() => careerTracks.id, { onDelete: 'cascade' }),
+    slug: text('slug').notNull().unique(),
+    stageNumber: integer('stage_number').notNull(),
+    levelLabel: text('level_label').default('Foundation').notNull(),
+    title: text('title').notNull(),
+    summary: text('summary').default('').notNull(),
+    sortOrder: integer('sort_order').default(1).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('career_stages_track_idx').on(t.trackId, t.sortOrder)],
+);
+
+export const curriculumModules = pgTable(
+  'curriculum_modules',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    trackId: uuid('track_id')
+      .notNull()
+      .references(() => careerTracks.id, { onDelete: 'cascade' }),
+    stageId: uuid('stage_id')
+      .notNull()
+      .references(() => careerStages.id, { onDelete: 'cascade' }),
+    slug: text('slug').notNull().unique(),
+    code: text('code').notNull(),
+    title: text('title').notNull(),
+    summary: text('summary').default('').notNull(),
+    sortOrder: integer('sort_order').default(1).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('curriculum_modules_stage_idx').on(t.stageId, t.sortOrder)],
+);
+
+export const curriculumTopics = pgTable(
+  'curriculum_topics',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    trackId: uuid('track_id')
+      .notNull()
+      .references(() => careerTracks.id, { onDelete: 'cascade' }),
+    stageId: uuid('stage_id')
+      .notNull()
+      .references(() => careerStages.id, { onDelete: 'cascade' }),
+    moduleId: uuid('module_id')
+      .notNull()
+      .references(() => curriculumModules.id, { onDelete: 'cascade' }),
+    slug: text('slug').notNull().unique(),
+    code: text('code').notNull(),
+    title: text('title').notNull(),
+    description: text('description').default('').notNull(),
+    difficulty: text('difficulty').default('Foundation').notNull(),
+    objectivesJson: jsonb('objectives_json').default([]).notNull(),
+    prerequisitesJson: jsonb('prerequisites_json').default([]).notNull(),
+    conceptExplanation: text('concept_explanation').default('').notNull(),
+    syntaxExamplesJson: jsonb('syntax_examples_json').default([]).notNull(),
+    algorithmPseudocode: text('algorithm_pseudocode').default('').notNull(),
+    cppCode: text('cpp_code').default('').notNull(),
+    dryRun: text('dry_run').default('').notNull(),
+    timeComplexity: text('time_complexity').default('').notNull(),
+    spaceComplexity: text('space_complexity').default('').notNull(),
+    edgeCasesJson: jsonb('edge_cases_json').default([]).notNull(),
+    practiceExercisesJson: jsonb('practice_exercises_json').default([]).notNull(),
+    codingAssignmentsJson: jsonb('coding_assignments_json').default([]).notNull(),
+    miniProjectJson: jsonb('mini_project_json'),
+    completionCriteriaJson: jsonb('completion_criteria_json').default([]).notNull(),
+    masteryCriteriaJson: jsonb('mastery_criteria_json').default([]).notNull(),
+    resourcesJson: jsonb('resources_json').default([]).notNull(),
+    commonMistakesJson: jsonb('common_mistakes_json').default([]).notNull(),
+    revisionQuestionsJson: jsonb('revision_questions_json').default([]).notNull(),
+    commSpecJson: jsonb('comm_spec_json'),
+    estimatedMinutes: integer('estimated_minutes').default(120).notNull(),
+    sortOrder: integer('sort_order').default(1).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('curriculum_topics_module_idx').on(t.moduleId, t.sortOrder),
+    index('curriculum_topics_track_idx').on(t.trackId),
+  ],
+);
+
+export const curriculumSubtopics = pgTable(
+  'curriculum_subtopics',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    topicId: uuid('topic_id')
+      .notNull()
+      .references(() => curriculumTopics.id, { onDelete: 'cascade' }),
+    slug: text('slug').notNull().unique(),
+    code: text('code').notNull(),
+    title: text('title').notNull(),
+    description: text('description').default('').notNull(),
+    estimatedMinutes: integer('estimated_minutes').default(45).notNull(),
+    sortOrder: integer('sort_order').default(1).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('curriculum_subtopics_topic_idx').on(t.topicId, t.sortOrder)],
+);
+
+export const lessons = pgTable(
+  'lessons',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    topicId: uuid('topic_id')
+      .notNull()
+      .references(() => curriculumTopics.id, { onDelete: 'cascade' }),
+    subtopicId: uuid('subtopic_id').references(() => curriculumSubtopics.id, { onDelete: 'set null' }),
+    slug: text('slug').notNull().unique(),
+    code: text('code').notNull(),
+    title: text('title').notNull(),
+    summary: text('summary').default('').notNull(),
+    estimatedMinutes: integer('estimated_minutes').default(30).notNull(),
+    sortOrder: integer('sort_order').default(1).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('lessons_topic_idx').on(t.topicId, t.sortOrder)],
+);
+
+export const learningCheckpoints = pgTable(
+  'learning_checkpoints',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    trackSlug: text('track_slug').notNull(),
+    stageSlug: text('stage_slug').notNull(),
+    moduleSlug: text('module_slug').notNull(),
+    topicSlug: text('topic_slug').notNull(),
+    subtopicSlug: text('subtopic_slug').default('').notNull(),
+    status: text('status').default('Not Started').notNull(),
+    startDate: timestamp('start_date', { withTimezone: true }),
+    lastStudiedAt: timestamp('last_studied_at', { withTimezone: true }),
+    actualMinutes: integer('actual_minutes').default(0).notNull(),
+    completedLessonSlugs: jsonb('completed_lesson_slugs').default([]).notNull(),
+    completedSubtopicSlugs: jsonb('completed_subtopic_slugs').default([]).notNull(),
+    completedExerciseKeys: jsonb('completed_exercise_keys').default([]).notNull(),
+    completedCriteriaIndices: jsonb('completed_criteria_indices').default([]).notNull(),
+    lastCompletedLessonSlug: text('last_completed_lesson_slug').default('').notNull(),
+    lastExerciseKey: text('last_exercise_key').default('').notNull(),
+    nextPendingTask: text('next_pending_task').default('').notNull(),
+    currentCheckpoint: text('current_checkpoint').default('').notNull(),
+    evidenceListJson: jsonb('evidence_list_json').default([]).notNull(),
+    bestScorePct: integer('best_score_pct'),
+    mistakeHistoryJson: jsonb('mistake_history_json').default([]).notNull(),
+    fluencyRating: integer('fluency_rating'),
+    grammarNotes: text('grammar_notes').default('').notNull(),
+    vocabularyLearnedJson: jsonb('vocabulary_learned_json').default([]).notNull(),
+    revisionStatus: text('revision_status').default('None').notNull(),
+    clientMutationId: text('client_mutation_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('learning_checkpoints_user_topic_uq').on(t.userId, t.topicSlug),
+    index('learning_checkpoints_user_track_idx').on(t.userId, t.trackSlug),
+  ],
+);
+
+export const learningTasks = pgTable(
+  'learning_tasks',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    trackSlug: text('track_slug').notNull(),
+    stageSlug: text('stage_slug').default('').notNull(),
+    topicSlug: text('topic_slug').default('').notNull(),
+    title: text('title').notNull(),
+    taskType: text('task_type').default('Learning').notNull(),
+    status: text('status').default('Pending').notNull(),
+    dueDate: text('due_date').default('').notNull(),
+    estimatedMinutes: integer('estimated_minutes').default(30).notNull(),
+    actualMinutes: integer('actual_minutes').default(0).notNull(),
+    evidenceUrl: text('evidence_url').default('').notNull(),
+    notes: text('notes').default('').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('learning_tasks_user_idx').on(t.userId, t.status)],
+);
+
+export const exerciseAttempts = pgTable(
+  'exercise_attempts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    trackSlug: text('track_slug').notNull(),
+    topicSlug: text('topic_slug').notNull(),
+    exerciseKey: text('exercise_key').notNull(),
+    exerciseTitle: text('exercise_title').notNull(),
+    attemptType: text('attempt_type').default('practice').notNull(),
+    difficulty: text('difficulty').default('Medium').notNull(),
+    language: text('language').default('cpp').notNull(),
+    codeSubmission: text('code_submission').default('').notNull(),
+    submissionUrl: text('submission_url').default('').notNull(),
+    notes: text('notes').default('').notNull(),
+    isCorrect: boolean('is_correct'),
+    timeSpentMinutes: integer('time_spent_minutes').default(0).notNull(),
+    mistakeSummary: text('mistake_summary').default('').notNull(),
+    clientMutationId: text('client_mutation_id').unique(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('exercise_attempts_user_topic_idx').on(t.userId, t.topicSlug),
+    index('exercise_attempts_user_track_idx').on(t.userId, t.trackSlug),
+  ],
+);
+
+export const assessments = pgTable(
+  'assessments',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    slug: text('slug').notNull().unique(),
+    trackSlug: text('track_slug').notNull(),
+    stageSlug: text('stage_slug').default('').notNull(),
+    topicSlug: text('topic_slug').default('').notNull(),
+    title: text('title').notNull(),
+    assessmentType: text('assessment_type').default('concept_quiz').notNull(),
+    difficulty: text('difficulty').default('Foundation').notNull(),
+    passScorePct: integer('pass_score_pct').default(70).notNull(),
+    questionsJson: jsonb('questions_json').default([]).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('assessments_topic_idx').on(t.topicSlug), index('assessments_track_idx').on(t.trackSlug)],
+);
+
+export const assessmentAttempts = pgTable(
+  'assessment_attempts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    assessmentSlug: text('assessment_slug').notNull(),
+    assessmentType: text('assessment_type').default('topic_assessment').notNull(),
+    trackSlug: text('track_slug').notNull(),
+    topicSlug: text('topic_slug').notNull(),
+    scorePct: integer('score_pct').notNull(),
+    correctCount: integer('correct_count').default(0).notNull(),
+    totalCount: integer('total_count').default(0).notNull(),
+    passed: boolean('passed').default(false).notNull(),
+    answersJson: jsonb('answers_json').default({}).notNull(),
+    mistakesJson: jsonb('mistakes_json').default([]).notNull(),
+    durationMinutes: integer('duration_minutes').default(10).notNull(),
+    clientMutationId: text('client_mutation_id').unique(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('assessment_attempts_user_topic_idx').on(t.userId, t.topicSlug),
+    index('assessment_attempts_user_date_idx').on(t.userId, t.createdAt),
+  ],
+);
+
+export const revisionRecords = pgTable(
+  'revision_records',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    trackSlug: text('track_slug').notNull(),
+    topicSlug: text('topic_slug').notNull(),
+    reason: text('reason').default('').notNull(),
+    status: text('status').default('Pending').notNull(),
+    scheduledFor: text('scheduled_for').notNull(),
+    intervalDays: integer('interval_days').default(3).notNull(),
+    repetitionCount: integer('repetition_count').default(0).notNull(),
+    notes: text('notes').default('').notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('revision_records_user_status_idx').on(t.userId, t.status),
+    index('revision_records_user_sched_idx').on(t.userId, t.scheduledFor),
+  ],
+);
+
+export const dailyPlans = pgTable(
+  'daily_plans',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    planDate: text('plan_date').notNull(),
+    allocationsJson: jsonb('allocations_json').default({}).notNull(),
+    itemsJson: jsonb('items_json').default([]).notNull(),
+    totalMinutes: integer('total_minutes').default(180).notNull(),
+    completedMinutes: integer('completed_minutes').default(0).notNull(),
+    notes: text('notes').default('').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex('daily_plans_user_date_uq').on(t.userId, t.planDate)],
+);
+
+export const userCurriculumPreferences = pgTable('user_curriculum_preferences', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  activeTrackSlug: text('active_track_slug').default('').notNull(),
+  activeStageSlug: text('active_stage_slug').default('').notNull(),
+  activeModuleSlug: text('active_module_slug').default('').notNull(),
+  activeTopicSlug: text('active_topic_slug').default('').notNull(),
+  activeSubtopicSlug: text('active_subtopic_slug').default('').notNull(),
+  lastCompletedLessonSlug: text('last_completed_lesson_slug').default('').notNull(),
+  lastExerciseAttempted: text('last_exercise_attempted').default('').notNull(),
+  nextPendingTask: text('next_pending_task').default('').notNull(),
+  defaultDailyMinutes: integer('default_daily_minutes').default(180).notNull(),
+  dailyAllocationsJson: jsonb('daily_allocations_json')
+    .default({
+      aiEngineering: 45,
+      mern: 40,
+      dsa: 40,
+      communication: 20,
+      essentialAi: 15,
+      revision: 10,
+      project: 10,
+    })
+    .notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PERSONAL 5-GOAL ROADMAPS, CONCEPT VERIFICATION & DAILY PROGRESS TRACKING
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const goalRoadmapStages = pgTable(
+  'goal_roadmap_stages',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    goalId: uuid('goal_id')
+      .notNull()
+      .references(() => careerGoals.id, { onDelete: 'cascade' }),
+    stageKey: text('stage_key').notNull(),
+    stageNumber: integer('stage_number').notNull(),
+    title: text('title').notNull(),
+    summary: text('summary').default('').notNull(),
+    sortOrder: integer('sort_order').default(0).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('goal_roadmap_stages_goal_idx').on(t.goalId),
+    uniqueIndex('goal_roadmap_stages_goal_key_uq').on(t.goalId, t.stageKey),
+  ],
+);
+
+export const goalConcepts = pgTable(
+  'goal_concepts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    goalId: uuid('goal_id')
+      .notNull()
+      .references(() => careerGoals.id, { onDelete: 'cascade' }),
+    stageId: uuid('stage_id')
+      .notNull()
+      .references(() => goalRoadmapStages.id, { onDelete: 'cascade' }),
+    conceptKey: text('concept_key').notNull(),
+    title: text('title').notNull(),
+    simpleExplanation: text('simple_explanation').default('').notNull(),
+    whyLearn: text('why_learn').default('').notNull(),
+    smallerConceptsJson: jsonb('smaller_concepts_json').default([]).notNull(),
+    practicalExamplesJson: jsonb('practical_examples_json').default([]).notNull(),
+    exercisesJson: jsonb('exercises_json').default([]).notNull(),
+    commonMistakesJson: jsonb('common_mistakes_json').default([]).notNull(),
+    expectedOutcome: text('expected_outcome').default('').notNull(),
+    outcomeChecklistJson: jsonb('outcome_checklist_json').default([]).notNull(),
+    completionCriteriaJson: jsonb('completion_criteria_json').default([]).notNull(),
+    miniCheckQuestion: text('mini_check_question').default('').notNull(),
+    miniCheckOptionsJson: jsonb('mini_check_options_json').default([]).notNull(),
+    miniCheckCorrectIndex: integer('mini_check_correct_index').default(0).notNull(),
+    miniCheckExplanation: text('mini_check_explanation').default('').notNull(),
+    status: text('status').default('Not Started').notNull(),
+    actualMinutes: integer('actual_minutes').default(0).notNull(),
+    estimatedMinutes: integer('estimated_minutes').default(45).notNull(),
+    dsaStatsJson: jsonb('dsa_stats_json').default({}).notNull(),
+    commStatsJson: jsonb('comm_stats_json').default({}).notNull(),
+    evidenceUrl: text('evidence_url').default('').notNull(),
+    evidenceNotes: text('evidence_notes').default('').notNull(),
+    revisionDueDate: text('revision_due_date').default('').notNull(),
+    lastStudiedAt: timestamp('last_studied_at', { withTimezone: true }),
+    lastVerifiedAt: timestamp('last_verified_at', { withTimezone: true }),
+    sortOrder: integer('sort_order').default(0).notNull(),
+    isCustom: boolean('is_custom').default(false).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('goal_concepts_user_goal_idx').on(t.userId, t.goalId),
+    index('goal_concepts_stage_idx').on(t.stageId),
+    uniqueIndex('goal_concepts_goal_key_uq').on(t.goalId, t.conceptKey),
+  ],
+);
+
+export const goalConceptVerifications = pgTable(
+  'goal_concept_verifications',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    goalId: uuid('goal_id')
+      .notNull()
+      .references(() => careerGoals.id, { onDelete: 'cascade' }),
+    conceptId: uuid('concept_id')
+      .notNull()
+      .references(() => goalConcepts.id, { onDelete: 'cascade' }),
+    outcomesCheckedJson: jsonb('outcomes_checked_json').default({}).notNull(),
+    selectedOptionIndex: integer('selected_option_index'),
+    checkPassed: boolean('check_passed').default(false).notNull(),
+    practiceNote: text('practice_note').default('').notNull(),
+    resultingStatus: text('resulting_status').notNull(),
+    confidenceScore: integer('confidence_score').default(3).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('goal_verifications_user_idx').on(t.userId),
+    index('goal_verifications_concept_idx').on(t.conceptId),
+  ],
+);
+
+export const goalDailyLogs = pgTable(
+  'goal_daily_logs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    goalId: uuid('goal_id')
+      .notNull()
+      .references(() => careerGoals.id, { onDelete: 'cascade' }),
+    logDate: text('log_date').notNull(),
+    plannedText: text('planned_text').default('').notNull(),
+    actualLearnedText: text('actual_learned_text').default('').notNull(),
+    conceptsCompletedJson: jsonb('concepts_completed_json').default([]).notNull(),
+    practiceCompletedText: text('practice_completed_text').default('').notNull(),
+    timeSpentMinutes: integer('time_spent_minutes').default(0).notNull(),
+    problemsSolved: integer('problems_solved').default(0).notNull(),
+    assessmentsAttempted: integer('assessments_attempted').default(0).notNull(),
+    evidenceSubmittedText: text('evidence_submitted_text').default('').notNull(),
+    pendingActivitiesText: text('pending_activities_text').default('').notNull(),
+    weakConceptsText: text('weak_concepts_text').default('').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('goal_daily_logs_user_date_idx').on(t.userId, t.logDate),
+    uniqueIndex('goal_daily_logs_user_goal_date_uq').on(t.userId, t.goalId, t.logDate),
+  ],
+);
+
+export const goalDailyPlans = pgTable(
+  'goal_daily_plans',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    planDate: text('plan_date').notNull(),
+    availableMinutes: integer('available_minutes').default(180).notNull(),
+    itemsJson: jsonb('items_json').default([]).notNull(),
+    notes: text('notes').default('').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex('goal_daily_plans_user_date_uq').on(t.userId, t.planDate)],
+);
+
+

@@ -61,6 +61,8 @@ export interface CheckInSubmitPayload {
   linkedSkillId: string | null;
   linkedProjectId: string | null;
   linkedGoalId: string | null;
+  linkedTrackSlug?: string | null;
+  linkedTopicSlug?: string | null;
   evidenceType: string;
   evidenceUrl: string;
   noEvidenceReason: string;
@@ -422,6 +424,8 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         linkedSkillId: payload.linkedSkillId,
         linkedProjectId: payload.linkedProjectId,
         linkedGoalId: payload.linkedGoalId,
+        linkedTrackSlug: payload.linkedTrackSlug || null,
+        linkedTopicSlug: payload.linkedTopicSlug || null,
         evidenceType: payload.evidenceType,
         evidenceUrl: payload.evidenceUrl.trim(),
         noEvidenceReason: payload.noEvidenceReason.trim(),
@@ -446,6 +450,8 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         linkedSkillId: body.linkedSkillId,
         linkedProjectId: body.linkedProjectId,
         linkedGoalId: body.linkedGoalId,
+        linkedTrackSlug: body.linkedTrackSlug,
+        linkedTopicSlug: body.linkedTopicSlug,
         evidenceType: body.evidenceType,
         evidenceUrl: body.evidenceUrl,
         evidenceId: targetCheckIn?.evidenceId ?? null,

@@ -1,10 +1,14 @@
-import { Pause, Play, Plus, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Pause, Play, Plus, RotateCcw, Target, Volume2, VolumeX } from 'lucide-react';
 import {
   formatClock,
   useFocusTimer,
   type QuickAddPrefill,
   type TimerTargetTab,
 } from '../context/FocusTimerContext.tsx';
+import { authFetch } from '../lib/firebase.ts';
+import { useToast } from '../context/ToastContext.tsx';
+import type { PersonalGoalsState } from '../types/personalGoals.ts';
 import { Field, Modal, PrimaryButton, SecondaryButton, inputClass } from './ui/Primitives.tsx';
 
 const POMODORO_PRESETS = [
@@ -53,6 +57,22 @@ export function FocusTimerDrawer({
     buildPrefillAndReset,
   } = useFocusTimer();
 
+  const { toast } = useToast();
+  const [pgState, setPgState] = useState<PersonalGoalsState | null>(null);
+  const [goalId, setGoalId] = useState('');
+  const [conceptId, setConceptId] = useState('');
+  const [syncingGoal, setSyncingGoal] = useState(false);
+
+  useEffect(() => {
+    if (!panelOpen) return;
+    authFetch('/api/v1/personal-goals/state')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: PersonalGoalsState | null) => {
+        if (d) setPgState(d);
+      })
+      .catch(() => {});
+  }, [panelOpen]);
+
   const radius = 84;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - (progressPct / 100) * circumference;
@@ -61,6 +81,34 @@ export function FocusTimerDrawer({
   const handleLog = () => {
     const prefill = buildPrefillAndReset();
     onLogToQuickAdd(prefill);
+  };
+
+  const handleLogToGoal = async () => {
+    if (!goalId) return;
+    setSyncingGoal(true);
+    try {
+      const mins = Math.max(1, suggestedMinutes);
+      const res = await authFetch('/api/v1/personal-goals/log-time', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          goalId,
+          conceptId: conceptId || null,
+          minutes: mins,
+          note: label.trim() || 'Focus timer session',
+          source: 'timer',
+        }),
+      });
+      if (!res.ok) {
+        toast.error('Could not sync timer session to goal.');
+        return;
+      }
+      toast.success(`Logged ${mins}m directly to your goal!`);
+      reset();
+      closePanel();
+    } finally {
+      setSyncingGoal(false);
+    }
   };
 
   return (
@@ -258,6 +306,55 @@ export function FocusTimerDrawer({
                   </Field>
                 )}
               </div>
+
+              {pgState && pgState.goals.length > 0 && (
+                <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-3 space-y-2.5">
+                  <div className="text-[11px] font-semibold inline-flex items-center gap-1.5 text-[#3E6E00] dark:text-[#B9FF62]">
+                    <Target className="w-3.5 h-3.5" />
+                    <span>Sync directly to a Personal Goal</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select
+                      className={inputClass}
+                      value={goalId}
+                      onChange={(e) => {
+                        setGoalId(e.target.value);
+                        setConceptId('');
+                      }}
+                    >
+                      <option value="">Select goal…</option>
+                      {pgState.goals.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.title}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className={inputClass}
+                      value={conceptId}
+                      onChange={(e) => setConceptId(e.target.value)}
+                      disabled={!goalId}
+                    >
+                      <option value="">Goal total only</option>
+                      {pgState.concepts
+                        .filter((c) => c.goalId === goalId)
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.title}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <PrimaryButton
+                    type="button"
+                    onClick={handleLogToGoal}
+                    disabled={!goalId || syncingGoal}
+                    className="w-full"
+                  >
+                    {syncingGoal ? 'Syncing…' : `Log ${suggestedMinutes}m to Goal Concept`}
+                  </PrimaryButton>
+                </div>
+              )}
 
               <SecondaryButton type="button" onClick={handleLog} className="w-full">
                 <Plus className="w-4 h-4 text-[#3E6E00] dark:text-[#B9FF62]" />

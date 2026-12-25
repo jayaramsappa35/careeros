@@ -359,6 +359,8 @@ export interface HourlyCheckIn {
   linkedSkillId: string | null;
   linkedProjectId: string | null;
   linkedGoalId: string | null;
+  linkedTrackSlug?: string | null;
+  linkedTopicSlug?: string | null;
   evidenceType: string;
   evidenceUrl: string;
   evidenceId: string | null;
@@ -738,3 +740,316 @@ export interface BackupImportResult {
   exportedAt: string | null;
   source: string;
 }
+
+// ── Hierarchical AI Engineer Curriculum Management System ──────────────
+
+export type CurriculumDomainId =
+  | 'python_programming'
+  | 'cs_foundations'
+  | 'dsa'
+  | 'mathematics'
+  | 'data_science'
+  | 'machine_learning'
+  | 'deep_learning'
+  | 'nlp'
+  | 'generative_ai'
+  | 'rag'
+  | 'ai_agents'
+  | 'production_mlops'
+  | 'full_stack'
+  | 'communication'
+  | 'career_readiness';
+
+export interface CurriculumDomainMeta {
+  id: CurriculumDomainId;
+  order: number;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export type CurriculumNodeType =
+  | 'goal'
+  | 'track'
+  | 'level'
+  | 'phase'
+  | 'module'
+  | 'topic'
+  | 'subtopic'
+  | 'lesson'
+  | 'practice'
+  | 'assessment'
+  | 'project'
+  | 'evidence';
+
+export type CurriculumMasteryStatus =
+  | 'Not Started'
+  | 'In Progress'
+  | 'Studied'
+  | 'Practiced'
+  | 'Assessed'
+  | 'Evidence Pending'
+  | 'Needs Revision'
+  | 'Mastered';
+
+export type CurriculumRevisionStatus = 'None' | 'Requested' | 'In Review' | 'Completed';
+
+export interface CurriculumResource {
+  id: string;
+  title: string;
+  url: string;
+  kind: 'Docs' | 'Article' | 'Video' | 'Book' | 'Repo' | 'Course' | 'Paper';
+  estimatedMinutes?: number;
+  isCustom?: boolean;
+}
+
+export interface CurriculumLesson {
+  id: string;
+  title: string;
+  summary: string;
+  estimatedMinutes: number;
+}
+
+export interface CurriculumPracticeExercise {
+  id: string;
+  title: string;
+  prompt: string;
+  deliverable: string;
+  estimatedMinutes: number;
+}
+
+export interface CurriculumAssessmentQuestion {
+  id: string;
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+export interface CurriculumProjectSpec {
+  id: string;
+  title: string;
+  description: string;
+  deliverables: string[];
+  estimatedMinutes: number;
+}
+
+export interface CurriculumEvidenceSpec {
+  id: string;
+  label: string;
+  evidenceType: 'GitHub Repo' | 'Notebook' | 'Demo URL' | 'Benchmark' | 'Write-up' | 'Diagram' | 'Recording' | 'File';
+}
+
+export interface CurriculumLearningUnit {
+  id: string;
+  parentId: string;
+  nodeType: 'topic' | 'subtopic';
+  domainId: CurriculumDomainId;
+  code: string;
+  title: string;
+  objective: string;
+  prerequisiteIds: string[];
+  resources: CurriculumResource[];
+  lessons: CurriculumLesson[];
+  practiceExercises: CurriculumPracticeExercise[];
+  assessmentQuestions: CurriculumAssessmentQuestion[];
+  project: CurriculumProjectSpec | null;
+  evidenceChecklist: CurriculumEvidenceSpec[];
+  completionCriteria: string[];
+  estimatedMinutes: number;
+  defaultNextAction: string;
+  subtopics?: CurriculumLearningUnit[];
+  isCustom?: boolean;
+  sortOrder?: number;
+}
+
+export interface CurriculumModuleNode {
+  id: string;
+  parentId: string;
+  nodeType: 'module';
+  code: string;
+  title: string;
+  summary: string;
+  domainId: CurriculumDomainId;
+  topics: CurriculumLearningUnit[];
+}
+
+export interface CurriculumPhaseNode {
+  id: string;
+  parentId: string;
+  nodeType: 'phase';
+  phaseNumber: number;
+  code: string;
+  title: string;
+  summary: string;
+  primaryDomainId: CurriculumDomainId;
+  domainIds: CurriculumDomainId[];
+  modules: CurriculumModuleNode[];
+}
+
+export interface CurriculumLevelNode {
+  id: string;
+  parentId: string;
+  nodeType: 'level';
+  levelNumber: number;
+  title: string;
+  summary: string;
+  phases: CurriculumPhaseNode[];
+}
+
+export interface CurriculumTrackNode {
+  id: string;
+  parentId: string;
+  nodeType: 'track';
+  title: string;
+  summary: string;
+  levels: CurriculumLevelNode[];
+}
+
+export interface CurriculumGoalRoot {
+  id: string;
+  nodeType: 'goal';
+  title: string;
+  summary: string;
+  tracks: CurriculumTrackNode[];
+}
+
+export interface CurriculumAttempt {
+  id: string;
+  at: string;
+  kind: 'lesson' | 'practice' | 'assessment' | 'evidence' | 'revision' | 'time';
+  refId?: string;
+  title: string;
+  score?: number;
+  passed?: boolean;
+  minutesSpent?: number;
+  notes?: string;
+  submissionUrl?: string;
+}
+
+export interface CurriculumEvidenceAttachment {
+  id: string;
+  title: string;
+  evidenceType: CurriculumEvidenceSpec['evidenceType'];
+  url: string;
+  notes: string;
+  fileName?: string;
+  attachedAt: string;
+}
+
+export interface CurriculumProgressRecord {
+  id: string;
+  nodeId: string;
+  parentId: string;
+  nodeType: 'topic' | 'subtopic';
+  studiedLessonIds: string[];
+  practiceCompletedIds: string[];
+  completedCriteriaIds: string[];
+  assessmentScore: number | null;
+  latestAssessmentScore: number | null;
+  attemptHistory: CurriculumAttempt[];
+  evidenceAttachments: CurriculumEvidenceAttachment[];
+  revisionStatus: CurriculumRevisionStatus;
+  revisionNote: string;
+  estimatedMinutes: number;
+  actualMinutes: number;
+  lastStudiedAt: string | null;
+  resumeCheckpoint: string;
+  nextAction: string;
+  customResources: CurriculumResource[];
+  sortOrder: number | null;
+  updatedAt: string;
+}
+
+export interface CurriculumCustomNode {
+  nodeId: string;
+  parentId: string;
+  nodeType: 'topic' | 'subtopic';
+  domainId: CurriculumDomainId;
+  title: string;
+  objective: string;
+  prerequisiteIds: string[];
+  resources: CurriculumResource[];
+  lessons: CurriculumLesson[];
+  practiceExercises: CurriculumPracticeExercise[];
+  assessmentQuestions: CurriculumAssessmentQuestion[];
+  project: CurriculumProjectSpec | null;
+  evidenceChecklist: CurriculumEvidenceSpec[];
+  completionCriteria: string[];
+  estimatedMinutes: number;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CurriculumVersionEntry {
+  id: string;
+  versionNumber: number;
+  label: string;
+  reason: string;
+  summary: string;
+  masteredCount: number;
+  studiedCount: number;
+  customNodesCount: number;
+  snapshotJson: {
+    records: Record<string, CurriculumProgressRecord>;
+    customNodes: CurriculumCustomNode[];
+    orderOverrides: Record<string, number>;
+    lastActiveNodeId: string | null;
+    lastActiveCheckpoint: string;
+  };
+  createdAt: string;
+}
+
+export interface CurriculumMetaState {
+  lastActiveNodeId: string | null;
+  lastActiveCheckpoint: string;
+  orderOverrides: Record<string, number>;
+  dailyAvailableMinutes: number;
+  updatedAt: string;
+}
+
+export interface CurriculumStatePayload {
+  records: Record<string, CurriculumProgressRecord>;
+  customNodes: CurriculumCustomNode[];
+  versions: CurriculumVersionEntry[];
+  meta: CurriculumMetaState;
+}
+
+export interface CurriculumDomainSummary {
+  domain: CurriculumDomainMeta;
+  totalUnits: number;
+  topicsCount: number;
+  subtopicsCount: number;
+  masteredCount: number;
+  evidencePendingCount: number;
+  assessedCount: number;
+  practicedCount: number;
+  studiedCount: number;
+  needsRevisionCount: number;
+  notStartedCount: number;
+  blockedCount: number;
+  masteryPct: number;
+  studiedPct: number;
+  avgAssessmentScore: number | null;
+  estimatedMinutes: number;
+  actualMinutes: number;
+  nextRecommendedNodeId: string | null;
+  nextRecommendedTitle: string | null;
+}
+
+export interface CurriculumDailyPlanItem {
+  nodeId: string;
+  parentId: string;
+  domainId: CurriculumDomainId;
+  domainLabel: string;
+  title: string;
+  nodeType: 'topic' | 'subtopic';
+  reason: 'Revision Requested' | 'Resume Checkpoint' | 'Evidence Required' | 'Foundation Unlocked' | 'Assessment Retake';
+  priority: number;
+  plannedMinutes: number;
+  status: CurriculumMasteryStatus;
+  checkpoint: string;
+  nextAction: string;
+}
+

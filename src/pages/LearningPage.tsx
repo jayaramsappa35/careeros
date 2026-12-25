@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, Pencil, Plus, Trash2, ExternalLink, Clock } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, BookOpen, GitBranch, Pencil, Plus, Trash2, ExternalLink, Clock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import {
@@ -292,6 +293,27 @@ export function LearningPage({ onDataChanged }: { onDataChanged: () => void }) {
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
       {fromCache && <OfflineNotice cachedAt={cachedAt} />}
+
+      <SurfaceCard className="p-5 mb-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <GitBranch className="w-5 h-5 mt-0.5 shrink-0 text-[#5C7A22] dark:text-[#B9FF62]" />
+          <div className="min-w-0">
+            <div className="text-base font-semibold text-[#101411] dark:text-[#F4F6F4]">
+              Personal Goals &amp; Roadmaps
+            </div>
+            <div className="text-sm text-[#58635A] dark:text-[#8E9890] leading-relaxed">
+              5 career goals · 60 ordered stages · 166 concepts with daily plans, practice trackers &amp; reviews.
+            </div>
+          </div>
+        </div>
+        <Link
+          to="/goals"
+          className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#3D6A12] dark:text-[#B9FF62] hover:underline whitespace-nowrap shrink-0"
+        >
+          Open Goals
+          <ArrowRight className="w-4 h-4" />
+        </Link>
+      </SurfaceCard>
 
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div className="flex items-center gap-1.5 overflow-x-auto">
