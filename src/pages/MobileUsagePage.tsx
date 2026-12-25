@@ -91,7 +91,7 @@ interface MobileUsageSummary {
   }>;
 }
 
-export function MobileUsagePage({ onDataChanged }: { onDataChanged?: () => void }) {
+export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataChanged?: () => void; embedded?: boolean }) {
   const { toast } = useToast();
   const [period, setPeriod] = useState<'daily' | 'weekly'>('daily');
   const [date, setDate] = useState(() => getIstNowParts().date);
@@ -285,10 +285,26 @@ export function MobileUsagePage({ onDataChanged }: { onDataChanged?: () => void 
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Mobile Usage & Screen Time"
-        subtitle="Track learning vs non-learning phone time transparently with opt-in Android UsageStats or manual entry."
-        action={
+      {!embedded ? (
+        <PageHeader
+          title="Mobile Usage & Screen Time"
+          subtitle="Track learning vs non-learning phone time transparently with opt-in Android UsageStats or manual entry."
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <SecondaryButton onClick={() => setImportOpen(true)}>
+                <Upload className="w-4 h-4" /> Import CSV/JSON
+              </SecondaryButton>
+              <PrimaryButton onClick={() => setAddOpen(true)}>
+                <Plus className="w-4 h-4" /> Log App Usage
+              </PrimaryButton>
+            </div>
+          }
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-[#58635A] dark:text-[#96A198]">
+            Screen time and per-app learning vs non-learning breakdown with opt-in Android UsageStats or manual log.
+          </p>
           <div className="flex flex-wrap items-center gap-2">
             <SecondaryButton onClick={() => setImportOpen(true)}>
               <Upload className="w-4 h-4" /> Import CSV/JSON
@@ -297,8 +313,8 @@ export function MobileUsagePage({ onDataChanged }: { onDataChanged?: () => void 
               <Plus className="w-4 h-4" /> Log App Usage
             </PrimaryButton>
           </div>
-        }
-      />
+        </div>
+      )}
 
       {/* Explicit Permission & Privacy Control */}
       <SurfaceCard className="p-5 space-y-4">

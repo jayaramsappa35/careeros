@@ -73,7 +73,7 @@ function hasProofAttached(c: HourlyCheckIn): boolean {
   return Boolean(c.evidenceUrl?.trim() || c.evidenceId || c.hasUploadedFile);
 }
 
-export function AccountabilityPage({ onDataChanged }: { onDataChanged?: () => void }) {
+export function AccountabilityPage({ onDataChanged, embedded = false }: { onDataChanged?: () => void; embedded?: boolean }) {
   const { user } = useAuth();
   const { toast } = useToast();
   const reminders = useReminders();
@@ -167,10 +167,57 @@ export function AccountabilityPage({ onDataChanged }: { onDataChanged?: () => vo
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Progress Monitor"
-        subtitle={`Strict hourly accountability (${tz}). Planned, reported, evidence-submitted, and verified work are tracked separately.`}
-        action={
+      {!embedded ? (
+        <PageHeader
+          title="Progress Monitor"
+          subtitle={`Strict hourly accountability (${tz}). Planned, reported, evidence-submitted, and verified work are tracked separately.`}
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                className={`${inputClass} w-auto tabular-nums`}
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+              />
+              <div className="inline-flex rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] p-0.5">
+                {(['daily', 'weekly'] as const).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setPeriod(p)}
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold capitalize cursor-pointer ${
+                      period === p
+                        ? 'bg-[#B9FF62] text-[#0B0D0C]'
+                        : 'text-[#5A665C] dark:text-[#9AA39C]'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+              <SecondaryButton type="button" onClick={loadSummary} className="min-h-[40px]">
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Refresh</span>
+              </SecondaryButton>
+              <Link
+                to="/progress?tab=weekly"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-xs font-semibold hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition"
+              >
+                <span>Reports</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </Link>
+              <PrimaryButton type="button" onClick={reminders.openCheckIn} className="min-h-[40px]">
+                <BellRing className="w-4 h-4" />
+                <span>Check In</span>
+              </PrimaryButton>
+            </div>
+          }
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-[#58635A] dark:text-[#96A198]">
+            Strict hourly check-ins ({tz}). Planned, reported, evidence-submitted, and verified work stay separate.
+          </p>
           <div className="flex flex-wrap items-center gap-2">
             <input
               type="date"
@@ -198,20 +245,13 @@ export function AccountabilityPage({ onDataChanged }: { onDataChanged?: () => vo
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Refresh</span>
             </SecondaryButton>
-            <Link
-              to="/reports"
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-xs font-semibold hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition"
-            >
-              <span>Reports</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </Link>
             <PrimaryButton type="button" onClick={reminders.openCheckIn} className="min-h-[40px]">
               <BellRing className="w-4 h-4" />
               <span>Check In</span>
             </PrimaryButton>
           </div>
-        }
-      />
+        </div>
+      )}
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
       {fromCache && <OfflineNotice cachedAt={cachedAt} />}

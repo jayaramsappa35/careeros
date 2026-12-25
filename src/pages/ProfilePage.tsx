@@ -1,17 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
+  Bell,
+  ChevronRight,
   Download,
   GraduationCap,
   LogOut,
+  Moon,
   Paperclip,
   Pencil,
   Plus,
-  Trash2,
-  Shield,
+  ShieldCheck,
   Sun,
-  Moon,
-  ChevronRight,
+  Trash2,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -21,10 +22,8 @@ import { fetchWithOfflineCache } from '../lib/syncEngine.ts';
 import { exportBackupOffline, exportBackupOnline } from '../lib/backupAndReports.ts';
 import { FileAttachments } from '../components/FileAttachments.tsx';
 import { ReminderSettingsCard } from '../components/ReminderSettingsCard.tsx';
-import { SecurityPrivacyPanel } from '../components/security/SecurityPrivacyPanel.tsx';
-import type { AuditLog, EducationItem, Profile } from '../types/career.ts';
+import type { EducationItem, Profile } from '../types/career.ts';
 import {
-  DangerButton,
   ErrorBanner,
   Field,
   formatShortDate,
@@ -43,8 +42,9 @@ export function ProfilePage() {
   const userId = user?.uid || null;
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
+  const routeLocation = useLocation();
+
   const [education, setEducation] = useState<EducationItem[]>([]);
-  const [logs, setLogs] = useState<AuditLog[]>([]);
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -52,8 +52,6 @@ export function ProfilePage() {
   const [error, setError] = useState('');
   const [openEdu, setOpenEdu] = useState(false);
   const [editingEduId, setEditingEduId] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deletePhrase, setDeletePhrase] = useState('');
 
   const [fullName, setFullName] = useState('');
   const [headline, setHeadline] = useState('');
@@ -72,49 +70,51 @@ export function ProfilePage() {
   const [endDate, setEndDate] = useState('');
   const [grade, setGrade] = useState('');
 
+  useEffect(() => {
+    if (routeLocation.hash === '#notifications') {
+      const el = document.getElementById('notifications');
+      if (el) {
+        setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+      }
+    }
+  }, [routeLocation.hash]);
+
   const load = async () => {
     try {
-      const [meRes, logRes] = await Promise.allSettled([
-        fetchWithOfflineCache<{ profile: Profile | null; education?: EducationItem[] }>(
-          userId,
-          'profile',
-          '/api/v1/me',
-        ),
-        fetchWithOfflineCache<{ items: AuditLog[] }>(userId, 'audit-logs', '/api/v1/audit-logs'),
-      ]);
-      if (meRes.status === 'fulfilled') {
-        const d = meRes.value.data;
-        setFromCache(meRes.value.fromCache);
-        setCachedAt(meRes.value.cachedAt);
-        const p = d.profile;
-        if (p) {
-          setFullName(p.fullName || '');
-          setHeadline(p.headline || '');
-          setBio(p.bio || '');
-          setLocation(p.location || '');
-          setTargetRole(p.targetRole || '');
-          setGithubUrl(p.githubUrl || '');
-          setLinkedinUrl(p.linkedinUrl || '');
-          setPortfolioUrl(p.portfolioUrl || '');
-          setWeeklyStudyGoalHours(String(p.weeklyStudyGoalHours || 10));
-        }
-        setEducation(d.education ?? []);
-      } else {
-        setError('Failed to load profile settings.');
+      const meRes = await fetchWithOfflineCache<{ profile: Profile | null; education?: EducationItem[] }>(
+        userId,
+        'profile',
+        '/api/v1/me',
+      );
+      setFromCache(meRes.fromCache);
+      setCachedAt(meRes.cachedAt);
+      const p = meRes.data.profile;
+      if (p) {
+        setFullName(p.fullName || '');
+        setHeadline(p.headline || '');
+        setBio(p.bio || '');
+        setLocation(p.location || '');
+        setTargetRole(p.targetRole || '');
+        setGithubUrl(p.githubUrl || '');
+        setLinkedinUrl(p.linkedinUrl || '');
+        setPortfolioUrl(p.portfolioUrl || '');
+        setWeeklyStudyGoalHours(String(p.weeklyStudyGoalHours || 10));
       }
-      if (logRes.status === 'fulfilled') {
-        setLogs(logRes.value.data.items ?? []);
-      }
+      setEducation(meRes.data.education ?? []);
     } catch {
-      setError('Failed to load profile settings.');
+      setError('Failed to load settings.');
     }
   };
 
-  useEffect(() => { load(); }, [userId]);
+  useEffect(() => {
+    load();
+  }, [userId]);
 
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true); setSavedMsg(''); setError('');
+    setSaving(true);
+    setSavedMsg('');
+    setError('');
     try {
       const res = await authFetch('/api/v1/me', {
         method: 'PATCH',
@@ -131,13 +131,13 @@ export function ProfilePage() {
           themePreference: theme,
         }),
       });
-      if (!res.ok) throw new Error('Could not save profile.');
+      if (!res.ok) throw new Error('Could not save settings.');
       await refreshProfile();
       setSavedMsg('Profile saved.');
       toast.success('Profile saved');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Save failed.');
-      toast.error('Could not save profile');
+      toast.error('Could not save settings');
     } finally {
       setSaving(false);
     }
@@ -224,20 +224,11 @@ export function ProfilePage() {
     }
   };
 
-  const deleteAccount = async () => {
-    if (deletePhrase.trim() !== 'DELETE') {
-      toast.error('Type DELETE exactly to confirm permanent account removal.');
-      return;
-    }
-    const res = await authFetch('/api/v1/me', { method: 'DELETE' });
-    if (res.ok) await signOut();
-  };
-
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-20">
       <PageHeader
-        title="Profile & Settings"
-        subtitle="Manage your career bio, education history, theme, data exports, and account security."
+        title="Settings & Notifications"
+        subtitle="Configure hourly accountability alerts, daily plan/review reminders, appearance, career profile, and education."
         action={
           <SecondaryButton onClick={signOut}>
             <LogOut className="w-4 h-4" /> Sign Out
@@ -253,36 +244,16 @@ export function ProfilePage() {
         </div>
       )}
 
-      {/* Mobile Navigation Hub for all modules */}
-      <SurfaceCard className="lg:hidden divide-y divide-[#EAEEE9] dark:divide-[#202621]">
-        {[
-          { to: '/accountability', label: 'Progress Monitor' },
-          { to: '/daily-review', label: 'Daily Review' },
-          { to: '/reports', label: 'Weekly & Monthly Reports' },
-          { to: '/reports?tab=backups', label: 'Backups & Restore' },
-          { to: '/evidence', label: 'Evidence Vault' },
-          { to: '/timeline', label: 'Career Timeline' },
-          { to: '/activities', label: 'Daily Activity Journal' },
-          { to: '/skills', label: 'Skills Intelligence' },
-          { to: '/achievements', label: 'Achievement Journal' },
-          { to: '/opportunities', label: 'Career Opportunities' },
-          { to: '/communication', label: 'Communication Practice' },
-          { to: '/networking', label: 'Networking Manager' },
-          { to: '/goals', label: 'Goals & Roadmaps' },
-          { to: '/knowledge', label: 'Knowledge Vault' },
-          { to: '/resumes', label: 'Resume Versions' },
-          { to: '/ai-assistant', label: 'AI Career Assistant' },
-        ].map((link) => (
-          <Link
-            key={link.to}
-            to={link.to}
-            className="flex items-center justify-between px-4 py-3.5 text-sm font-medium"
-          >
-            <span>{link.label}</span>
-            <ChevronRight className="w-4 h-4 text-[#6E7A70]" />
-          </Link>
-        ))}
-      </SurfaceCard>
+      {/* Notifications & Hourly Reminders (Primary Notification Control Center) */}
+      <section id="notifications" className="scroll-mt-20 space-y-3">
+        <div className="rounded-2xl bg-[#B9FF62]/10 border border-[#B9FF62]/30 px-4 py-3 flex items-start gap-3 text-sm text-[#2F5700] dark:text-[#D5FF9E]">
+          <Bell className="w-4 h-4 shrink-0 mt-0.5" />
+          <p className="text-xs sm:text-sm leading-relaxed">
+            <strong>Where you get notified:</strong> Active hourly prompts and overdue alerts appear in the top header Bell &amp; accountability bar on every screen, plus push/device notifications when enabled below.
+          </p>
+        </div>
+        <ReminderSettingsCard />
+      </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <SurfaceCard className="p-5 lg:col-span-2">
@@ -334,59 +305,42 @@ export function ProfilePage() {
 
         <div className="space-y-4">
           <SurfaceCard className="p-5 space-y-4">
-            <h2 className="text-base font-semibold">Preferences & Privacy</h2>
+            <h2 className="text-base font-semibold">Appearance &amp; System</h2>
             <div className="flex items-center justify-between text-sm">
-              <span>Appearance</span>
+              <span>Theme</span>
               <SecondaryButton className="min-h-[36px] text-xs" onClick={toggleTheme}>
                 {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
                 <span>{theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'}</span>
               </SecondaryButton>
             </div>
             <div className="pt-3 border-t border-[#EAEEE9] dark:border-[#202621] space-y-2.5">
+              <Link
+                to="/privacy-security"
+                className="w-full min-h-[42px] px-4 py-2 rounded-xl border border-[#DCE1DB] dark:border-[#2A312C] text-xs font-semibold flex items-center justify-between gap-2 hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+                  <span>Privacy &amp; Security (2FA, Devices)</span>
+                </span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </Link>
               <SecondaryButton className="w-full" onClick={exportData}>
                 <Download className="w-4 h-4" /> Export All Data (JSON)
               </SecondaryButton>
               <Link
                 to="/reports?tab=backups"
-                className="w-full min-h-[40px] px-4 py-2 rounded-xl border border-[#DCE1DB] dark:border-[#2A312C] text-xs font-semibold flex items-center justify-center gap-2 hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition"
+                className="w-full min-h-[42px] px-4 py-2 rounded-xl border border-[#DCE1DB] dark:border-[#2A312C] text-xs font-semibold flex items-center justify-between gap-2 hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition"
               >
-                <span>Open Reports, Backups & Restore</span>
+                <span>Open Backups &amp; Restore</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </Link>
-              <DangerButton className="w-full" onClick={() => setConfirmDelete(true)}>
-                <Trash2 className="w-4 h-4" /> Delete Account & Data
-              </DangerButton>
             </div>
             {profile?.archivedAt && (
               <p className="text-xs text-[#FF7A3D]">Archived on {formatShortDate(profile.archivedAt)}</p>
             )}
           </SurfaceCard>
-
-          <SurfaceCard className="p-5">
-            <h2 className="text-base font-semibold flex items-center gap-2 mb-3">
-              <Shield className="w-4 h-4 text-[#B9FF62]" /> Recent Audit Activity
-            </h2>
-            <div className="space-y-2 max-h-56 overflow-y-auto">
-              {logs.length === 0 ? (
-                <p className="text-xs text-[#6E7A70]">No audit records yet.</p>
-              ) : (
-                logs.slice(0, 12).map((l) => (
-                  <div key={l.id} className="text-xs flex items-center justify-between gap-2 text-[#5E6A60] dark:text-[#9AA39C]">
-                    <span className="truncate">{l.action} · {l.entityType}</span>
-                    <span className="font-mono shrink-0">{formatShortDate(l.createdAt)}</span>
-                  </div>
-                ))
-              )}
-            </div>
-          </SurfaceCard>
         </div>
       </div>
-
-      {/* Strict Account Privacy, 2FA, Active Devices & Encrypted Backups */}
-      <SecurityPrivacyPanel />
-
-      {/* Hourly Check-Ins & Offline Sync Settings */}
-      <ReminderSettingsCard />
 
       {/* Education */}
       <SurfaceCard className="p-5">
@@ -433,7 +387,7 @@ export function ProfilePage() {
       <SurfaceCard className="p-5">
         <div className="mb-4">
           <h2 className="text-base font-semibold flex items-center gap-2">
-            <Paperclip className="w-4 h-4 text-[#FF7A3D]" /> All Uploaded Documents & Evidence
+            <Paperclip className="w-4 h-4 text-[#FF7A3D]" /> All Uploaded Documents &amp; Evidence
           </h2>
           <p className="mt-1 text-xs text-[#647066] dark:text-[#8E9890]">
             Private files stored securely in your CareerOS account across achievements, skills, projects, notes, and profile.
@@ -471,47 +425,6 @@ export function ProfilePage() {
             <PrimaryButton type="submit">{editingEduId ? 'Save Changes' : 'Save'}</PrimaryButton>
           </div>
         </form>
-      </Modal>
-
-      <Modal
-        open={confirmDelete}
-        onClose={() => {
-          setConfirmDelete(false);
-          setDeletePhrase('');
-        }}
-        title="Delete CareerOS Account?"
-        subtitle="Permanent removal of your profile, goals, roadmaps, usage logs, notes, and backups."
-      >
-        <div className="space-y-4">
-          <p className="text-sm text-[#5A665C] dark:text-[#98A39A]">
-            Export a JSON or encrypted AES-256-GCM backup first if you want to keep a copy. Type <strong className="font-mono text-red-500">DELETE</strong> below to confirm:
-          </p>
-          <input
-            className={inputClass}
-            value={deletePhrase}
-            onChange={(e) => setDeletePhrase(e.target.value)}
-            placeholder="Type DELETE"
-            autoFocus
-          />
-          <div className="flex justify-end gap-2">
-            <SecondaryButton
-              type="button"
-              onClick={() => {
-                setConfirmDelete(false);
-                setDeletePhrase('');
-              }}
-            >
-              Cancel
-            </SecondaryButton>
-            <DangerButton
-              type="button"
-              disabled={deletePhrase.trim() !== 'DELETE'}
-              onClick={deleteAccount}
-            >
-              Permanently Delete
-            </DangerButton>
-          </div>
-        </div>
       </Modal>
     </div>
   );

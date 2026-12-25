@@ -30,6 +30,9 @@ import { ReportsPage } from './pages/ReportsPage.tsx';
 import { EvidencePage } from './pages/EvidencePage.tsx';
 import { TimeTrackerPage } from './pages/TimeTrackerPage.tsx';
 import { MobileUsagePage } from './pages/MobileUsagePage.tsx';
+import { MyDayPage } from './pages/MyDayPage.tsx';
+import { ProgressPage } from './pages/ProgressPage.tsx';
+import { PrivacySecurityPage } from './pages/PrivacySecurityPage.tsx';
 import {
   applyNativeSystemBars,
   attachNativeBackButton,
@@ -122,6 +125,11 @@ function AppShell() {
     <Layout onDataChanged={bump}>
       <Routes>
         <Route path="/" element={<DashboardPage refreshKey={refreshKey} />} />
+        <Route path="/my-day" element={<MyDayPage onDataChanged={bump} />} />
+        <Route path="/goals" element={<GoalsPage onDataChanged={bump} />} />
+        <Route path="/progress" element={<ProgressPage refreshKey={refreshKey} onDataChanged={bump} />} />
+        <Route path="/privacy-security" element={<PrivacySecurityPage />} />
+        <Route path="/settings" element={<ProfilePage />} />
         <Route path="/timeline" element={<TimelinePage refreshKey={refreshKey} />} />
         <Route path="/analytics" element={<AnalyticsPage refreshKey={refreshKey} />} />
         <Route path="/learning" element={<LearningPage onDataChanged={bump} />} />
@@ -134,7 +142,6 @@ function AppShell() {
         <Route path="/opportunities" element={<OpportunitiesPage onDataChanged={bump} />} />
         <Route path="/communication" element={<CommunicationPage onDataChanged={bump} />} />
         <Route path="/networking" element={<NetworkingPage onDataChanged={bump} />} />
-        <Route path="/goals" element={<GoalsPage onDataChanged={bump} />} />
         <Route path="/time-tracker" element={<TimeTrackerPage onDataChanged={bump} />} />
         <Route path="/mobile-usage" element={<MobileUsagePage onDataChanged={bump} />} />
         <Route path="/knowledge" element={<KnowledgePage />} />

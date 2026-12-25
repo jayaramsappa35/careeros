@@ -14,6 +14,8 @@ import {
   ChevronRight,
   Circle,
   Compass,
+  FileText,
+  Layers,
   Pencil,
   Plus,
   Search,
@@ -71,7 +73,30 @@ import {
   GoalReviewsTab,
 } from '../components/goals/GoalDailyViews.tsx';
 
-type GoalsTab = 'overview' | 'roadmaps' | 'daily-plan' | 'tracker' | 'reviews' | 'custom';
+type GoalsTab =
+  | 'overview'
+  | 'roadmaps'
+  | 'concepts-notes'
+  | 'system-design'
+  | 'daily-plan'
+  | 'tracker'
+  | 'reviews'
+  | 'custom';
+
+function normalizeGoalsTab(qp: string | null): GoalsTab {
+  if (
+    qp === 'roadmaps' ||
+    qp === 'concepts-notes' ||
+    qp === 'system-design' ||
+    qp === 'daily-plan' ||
+    qp === 'tracker' ||
+    qp === 'reviews' ||
+    qp === 'custom'
+  ) {
+    return qp;
+  }
+  return 'overview';
+}
 
 export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const { user } = useAuth();
@@ -79,13 +104,7 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [tab, setTab] = useState<GoalsTab>(() => {
-    const qp = searchParams.get('tab');
-    if (qp === 'roadmaps' || qp === 'daily-plan' || qp === 'tracker' || qp === 'reviews' || qp === 'custom') {
-      return qp;
-    }
-    return 'overview';
-  });
+  const [tab, setTab] = useState<GoalsTab>(() => normalizeGoalsTab(searchParams.get('tab')));
   const [pgState, setPgState] = useState<PersonalGoalsState | null>(null);
   const [customItems, setCustomItems] = useState<CareerGoal[]>([]);
   const [loading, setLoading] = useState(true);
@@ -107,6 +126,9 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   // Roadmap search & filter
   const [roadmapQuery, setRoadmapQuery] = useState('');
   const [roadmapStatusFilter, setRoadmapStatusFilter] = useState<'All' | ConceptStatus>('All');
+  const [notesQuery, setNotesQuery] = useState('');
+  const [notesGoalFilter, setNotesGoalFilter] = useState<string>('ALL');
+  const [notesOnlyWithContent, setNotesOnlyWithContent] = useState(false);
 
   const [addConceptStageId, setAddConceptStageId] = useState<string | null>(null);
   const [cTitle, setCTitle] = useState('');
@@ -172,6 +194,20 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
     loadAll();
   }, [loadAll]);
 
+  // Sync URL ?tab=... changes (e.g. clicking sidebar sub-items)
+  useEffect(() => {
+    const nextTab = normalizeGoalsTab(searchParams.get('tab'));
+    setTab(nextTab);
+  }, [searchParams]);
+
+  const selectTab = (next: GoalsTab) => {
+    setTab(next);
+    const nextParams = new URLSearchParams(searchParams);
+    if (next === 'overview') nextParams.delete('tab');
+    else nextParams.set('tab', next);
+    setSearchParams(nextParams, { replace: true });
+  };
+
   // Honor ?concept=<id> deep-link (e.g. Resume Last Concept from Home)
   useEffect(() => {
     const cid = searchParams.get('concept');
@@ -207,14 +243,28 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   );
 
   const selectedGoal = goals.find((g) => g.id === selectedGoalId) || goals[0] || null;
+  const systemDesignGoal = useMemo(
+    () =>
+      goals.find(
+        (g) =>
+          g.goalKey === 'goal-system-design' ||
+          g.category.toLowerCase() === 'system design' ||
+          g.title.toLowerCase().includes('system design'),
+      ) || null,
+    [goals],
+  );
+
+  const activeRoadmapGoal =
+    tab === 'system-design' ? systemDesignGoal : selectedGoal;
+
   const selectedGoalStages = useMemo(
     () =>
-      selectedGoal
+      activeRoadmapGoal
         ? stages
-            .filter((s) => s.goalId === selectedGoal.id)
+            .filter((s) => s.goalId === activeRoadmapGoal.id)
             .sort((a, b) => a.sortOrder - b.sortOrder || a.stageNumber - b.stageNumber)
         : [],
-    [selectedGoal, stages],
+    [activeRoadmapGoal, stages],
   );
 
   const selectedConcept = selectedConceptId
@@ -230,7 +280,7 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
       .filter((s) => s.goalId === goalId)
       .sort((a, b) => a.stageNumber - b.stageNumber)[0];
     if (firstStage) setExpandedStageId(firstStage.id);
-    setTab('roadmaps');
+    selectTab('roadmaps');
   };
 
   // Concept & Stage API mutations
@@ -713,7 +763,7 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
             >
               <Plus className="w-4 h-4" /> New Goal
             </SecondaryButton>
-            <PrimaryButton onClick={() => setTab('tracker')}>
+            <PrimaryButton onClick={() => selectTab('tracker')}>
               <Plus className="w-4 h-4" /> Log Today
             </PrimaryButton>
           </div>
@@ -726,8 +776,10 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
       <div className="flex overflow-x-auto flex-nowrap sm:flex-wrap gap-2 border-b border-[#EAEEE9] dark:border-[#202621] pb-3.5 -mx-1 px-1">
         {(
           [
-            { id: 'overview', label: `My Goals (${goals.length})`, icon: Target },
-            { id: 'roadmaps', label: 'Roadmaps', icon: Compass },
+            { id: 'overview', label: `Add / Edit Goals (${goals.length})`, icon: Target },
+            { id: 'roadmaps', label: 'Learning Roadmaps', icon: Compass },
+            { id: 'concepts-notes', label: 'Concepts & Notes', icon: FileText },
+            { id: 'system-design', label: 'System Design', icon: Layers },
             { id: 'daily-plan', label: 'Daily Plan', icon: CalendarClock },
             { id: 'tracker', label: 'Daily Tracker', icon: BookOpen },
             { id: 'reviews', label: 'Reviews', icon: BarChart3 },
@@ -739,7 +791,7 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
             <button
               key={t.id}
               type="button"
-              onClick={() => setTab(t.id)}
+              onClick={() => selectTab(t.id)}
               className={`inline-flex items-center gap-2 min-h-[46px] px-5 rounded-xl text-[15px] font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
                 tab === t.id
                   ? 'bg-[#B9FF62] text-[#0B0D0C]'
@@ -1032,32 +1084,79 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
             </div>
           )}
 
-          {/* ── ROADMAPS: GOAL -> STAGE -> CONCEPT DRILL-DOWN ──────── */}
-          {tab === 'roadmaps' && (
+          {/* ── ROADMAPS & SYSTEM DESIGN: GOAL -> STAGE -> CONCEPT DRILL-DOWN ── */}
+          {(tab === 'roadmaps' || tab === 'system-design') && (
             <div className="space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex overflow-x-auto flex-nowrap sm:flex-wrap gap-2 pb-1 -mx-1 px-1">
-                  {goals.map((g) => (
-                    <button
-                      key={g.id}
+              {tab === 'roadmaps' ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex overflow-x-auto flex-nowrap sm:flex-wrap gap-2 pb-1 -mx-1 px-1">
+                    {goals.map((g) => (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() => setSelectedGoalId(g.id)}
+                        className={`min-h-[46px] px-4 rounded-xl text-[15px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition ${
+                          activeRoadmapGoal?.id === g.id
+                            ? 'bg-[#101412] text-[#B9FF62] dark:bg-[#B9FF62] dark:text-[#0B0D0C]'
+                            : 'border border-[#D4DBD3] dark:border-[#2C332D] text-[#3F4A41] dark:text-[#B8C2BA] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D]'
+                        }`}
+                      >
+                        {g.title}
+                      </button>
+                    ))}
+                  </div>
+                  {activeRoadmapGoal && (
+                    <SecondaryButton
                       type="button"
-                      onClick={() => setSelectedGoalId(g.id)}
-                      className={`min-h-[46px] px-4 rounded-xl text-[15px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition ${
-                        selectedGoal?.id === g.id
-                          ? 'bg-[#101412] text-[#B9FF62] dark:bg-[#B9FF62] dark:text-[#0B0D0C]'
-                          : 'border border-[#D4DBD3] dark:border-[#2C332D] text-[#3F4A41] dark:text-[#B8C2BA] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D]'
-                      }`}
+                      onClick={() => {
+                        setSelectedGoalId(activeRoadmapGoal.id);
+                        setAddStageOpen(true);
+                      }}
+                      className="w-full sm:w-auto shrink-0"
                     >
-                      {g.title}
-                    </button>
-                  ))}
+                      <Plus className="w-4 h-4" /> Add Stage
+                    </SecondaryButton>
+                  )}
                 </div>
-                {selectedGoal && (
-                  <SecondaryButton type="button" onClick={() => setAddStageOpen(true)} className="w-full sm:w-auto shrink-0">
-                    <Plus className="w-4 h-4" /> Add Stage
-                  </SecondaryButton>
-                )}
-              </div>
+              ) : (
+                <SurfaceCard className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <h2 className="text-xl font-bold flex items-center gap-2">
+                      <Layers className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
+                      <span>{activeRoadmapGoal ? activeRoadmapGoal.title : 'System Design'}</span>
+                    </h2>
+                    <p className="text-sm text-[#58635A] dark:text-[#9AA39C]">
+                      {activeRoadmapGoal
+                        ? activeRoadmapGoal.description || 'Stage-by-stage scalability, distributed storage, caching, and architecture mastery.'
+                        : 'Create a System Design goal to start tracking architecture stages and concepts.'}
+                    </p>
+                  </div>
+                  {activeRoadmapGoal ? (
+                    <SecondaryButton
+                      type="button"
+                      onClick={() => {
+                        setSelectedGoalId(activeRoadmapGoal.id);
+                        setAddStageOpen(true);
+                      }}
+                      className="w-full sm:w-auto shrink-0"
+                    >
+                      <Plus className="w-4 h-4" /> Add Stage
+                    </SecondaryButton>
+                  ) : (
+                    <PrimaryButton
+                      type="button"
+                      onClick={() => {
+                        resetPgGoalForm();
+                        setPgTitle('System Design');
+                        setPgCategory('System Design');
+                        setPgGoalModalOpen(true);
+                      }}
+                    >
+                      <Plus className="w-4 h-4" /> Create System Design Goal
+                    </PrimaryButton>
+                  )}
+                </SurfaceCard>
+              )}
 
               <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                 <div className="relative flex-1 min-w-[220px]">
@@ -1082,7 +1181,7 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                 </select>
               </div>
 
-              {selectedGoal && (
+              {activeRoadmapGoal && (
                 <div className="space-y-4">
                   {selectedGoalStages.map((stage, stageIdx) => {
                     const q = roadmapQuery.trim().toLowerCase();
@@ -1250,6 +1349,157 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                   })}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* ── CONCEPTS & NOTES TAB ──────────────────────────────── */}
+          {tab === 'concepts-notes' && (
+            <div className="space-y-5">
+              <SurfaceCard className="p-5 sm:p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-xl font-bold flex items-center gap-2">
+                      <FileText className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
+                      <span>Concepts &amp; Learning Notes</span>
+                    </h2>
+                    <p className="text-sm text-[#58635A] dark:text-[#9AA39C] mt-1">
+                      Search across every goal&apos;s concepts, lessons, mistakes logged, and personal takeaways. Tap any card to edit notes or verify mastery.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-sm font-medium cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={notesOnlyWithContent}
+                      onChange={(e) => setNotesOnlyWithContent(e.target.checked)}
+                      className="w-4 h-4 accent-[#B9FF62]"
+                    />
+                    <span>With written notes only</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <div className="relative flex-1 min-w-[220px]">
+                    <Search className="w-[18px] h-[18px] text-[#6E7A70] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      className={`${inputClass} pl-11 min-h-[48px] text-base sm:text-sm`}
+                      value={notesQuery}
+                      onChange={(e) => setNotesQuery(e.target.value)}
+                      placeholder="Search concept titles, takeaways, mistakes, or next actions..."
+                    />
+                  </div>
+                  <select
+                    className={`${inputClass} w-full sm:w-auto min-h-[48px] text-base sm:text-sm`}
+                    value={notesGoalFilter}
+                    onChange={(e) => setNotesGoalFilter(e.target.value)}
+                  >
+                    <option value="ALL">All Goals ({goals.length})</option>
+                    {goals.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </SurfaceCard>
+
+              {(() => {
+                const nq = notesQuery.trim().toLowerCase();
+                const goalMap = new Map(goals.map((g) => [g.id, g.title]));
+                const stageMap = new Map(stages.map((s) => [s.id, `Stage ${s.stageNumber}: ${s.title}`]));
+                const matched = concepts.filter((c) => {
+                  if (notesGoalFilter !== 'ALL' && c.goalId !== notesGoalFilter) return false;
+                  const n = c.learningNotes;
+                  const hasNotes = Boolean(
+                    n?.whatILearned?.trim() ||
+                      n?.conceptsUnderstood?.trim() ||
+                      n?.examplesPractised?.trim() ||
+                      n?.problemsSolved?.trim() ||
+                      n?.mistakesMade?.trim() ||
+                      n?.nextAction?.trim(),
+                  );
+                  if (notesOnlyWithContent && !hasNotes) return false;
+                  if (!nq) return true;
+                  return (
+                    c.title.toLowerCase().includes(nq) ||
+                    c.expectedOutcome.toLowerCase().includes(nq) ||
+                    (n?.whatILearned || '').toLowerCase().includes(nq) ||
+                    (n?.conceptsUnderstood || '').toLowerCase().includes(nq) ||
+                    (n?.examplesPractised || '').toLowerCase().includes(nq) ||
+                    (n?.problemsSolved || '').toLowerCase().includes(nq) ||
+                    (n?.mistakesMade || '').toLowerCase().includes(nq) ||
+                    (n?.nextAction || '').toLowerCase().includes(nq) ||
+                    (goalMap.get(c.goalId) || '').toLowerCase().includes(nq)
+                  );
+                });
+
+                if (matched.length === 0) {
+                  return (
+                    <SurfaceCard className="p-8 text-center text-[15px] text-[#58635A] dark:text-[#9AA39C]">
+                      No matching concepts or notes found. Clear filters or tap any concept inside Learning Roadmaps to add notes.
+                    </SurfaceCard>
+                  );
+                }
+
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {matched.slice(0, 60).map((c) => {
+                      const n = c.learningNotes;
+                      const snippet =
+                        n?.whatILearned?.trim() ||
+                        n?.conceptsUnderstood?.trim() ||
+                        n?.examplesPractised?.trim() ||
+                        n?.problemsSolved?.trim() ||
+                        n?.nextAction?.trim() ||
+                        '';
+                      return (
+                        <SurfaceCard
+                          key={c.id}
+                          className="p-5 flex flex-col justify-between gap-4 hover:border-[#B9FF62]/60 transition"
+                        >
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#58635A] dark:text-[#9AA39C]">
+                              <span className="truncate">
+                                {goalMap.get(c.goalId) || 'Goal'} · {stageMap.get(c.stageId) || 'Stage'}
+                              </span>
+                              <span className={`inline-flex items-center gap-1.5 ${conceptStatusClass(c.status)}`}>
+                                <span className={`w-2 h-2 rounded-full ${conceptDotClass(c.status)}`} />
+                                {c.status}
+                              </span>
+                            </div>
+                            <h3 className="text-lg font-semibold leading-snug">{c.title}</h3>
+                            {snippet ? (
+                              <p className="text-sm text-[#3F4A41] dark:text-[#C5CFC7] line-clamp-3 leading-relaxed">
+                                {snippet}
+                              </p>
+                            ) : (
+                              <p className="text-sm text-[#6E7A70] italic line-clamp-2">
+                                Outcome: {c.expectedOutcome}
+                              </p>
+                            )}
+                            {n?.mistakesMade?.trim() && (
+                              <div className="text-xs text-[#C2410C] dark:text-[#FF9D70] line-clamp-1">
+                                Mistake noted: {n.mistakesMade.trim()}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#EAEEE9] dark:border-[#202621]">
+                            <span className="text-xs font-semibold text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+                              {c.actualMinutes}m logged
+                            </span>
+                            <PrimaryButton
+                              type="button"
+                              onClick={() => setSelectedConceptId(c.id)}
+                              className="min-h-[42px] text-sm"
+                            >
+                              <Pencil className="w-3.5 h-3.5" /> Open Notes &amp; Verify
+                            </PrimaryButton>
+                          </div>
+                        </SurfaceCard>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
           )}
 

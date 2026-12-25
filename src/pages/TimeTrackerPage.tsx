@@ -58,7 +58,7 @@ import { TimeTrackerReportsTab } from '../components/time-tracker/TimeTrackerRep
 
 type TrackerTab = 'day' | 'history' | 'reports' | 'alerts';
 
-export function TimeTrackerPage({ onDataChanged }: { onDataChanged?: () => void }) {
+export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataChanged?: () => void; embedded?: boolean }) {
   const { user } = useAuth();
   const userId = user?.uid || null;
   const { toast } = useToast();
@@ -424,11 +424,32 @@ export function TimeTrackerPage({ onDataChanged }: { onDataChanged?: () => void 
   const actualLearning = dayData?.totalLearningMinutes || 0;
 
   return (
-    <div className="space-y-5 pb-20">
-      <PageHeader
-        title="24-Hour Time Tracker"
-        subtitle="Record what you actually do every hour across Communication, Full-Stack Development, AI Engineering, DSA, and Others (Asia/Kolkata)."
-        action={
+    <div className={embedded ? 'space-y-5' : 'space-y-5 pb-20'}>
+      {!embedded ? (
+        <PageHeader
+          title="24-Hour Time Tracker"
+          subtitle="Record what you actually do every hour across Communication, Full-Stack Development, AI Engineering, DSA, and Others (Asia/Kolkata)."
+          action={
+            <PrimaryButton
+              type="button"
+              onClick={() => {
+                const nowIst = getIstNowParts();
+                const targetSlot =
+                  dayData?.slots.find((s) => s.hourSlot === (selectedDate === nowIst.date ? nowIst.hour : 9)) ||
+                  dayData?.slots[0] ||
+                  null;
+                if (targetSlot) openSlot(targetSlot);
+              }}
+            >
+              <Plus className="w-4 h-4" /> Log Hour
+            </PrimaryButton>
+          }
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-[#58635A] dark:text-[#96A198]">
+            Record what you actually do every hour (00:00–23:59 IST) across all 5 categories.
+          </p>
           <PrimaryButton
             type="button"
             onClick={() => {
@@ -442,8 +463,8 @@ export function TimeTrackerPage({ onDataChanged }: { onDataChanged?: () => void 
           >
             <Plus className="w-4 h-4" /> Log Hour
           </PrimaryButton>
-        }
-      />
+        </div>
+      )}
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
 

@@ -86,7 +86,13 @@ function formatHours(minutes: number): string {
   return `${(minutes / 60).toFixed(1)}h`;
 }
 
-export function ReportsPage() {
+export function ReportsPage({
+  forcedTab,
+  embedded = false,
+}: {
+  forcedTab?: TabMode;
+  embedded?: boolean;
+} = {}) {
   const { user } = useAuth();
   const userId = user?.uid || '';
   const reminders = useReminders();
@@ -95,10 +101,15 @@ export function ReportsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const tz = reminders.preferences.timezone || 'Asia/Kolkata';
-  const initialTab = (searchParams.get('tab') as TabMode) || 'weekly';
+  const initialTab = forcedTab || (searchParams.get('tab') as TabMode) || 'weekly';
   const [tab, setTab] = useState<TabMode>(
     initialTab === 'monthly' || initialTab === 'backups' ? initialTab : 'weekly',
   );
+  useEffect(() => {
+    if (forcedTab && forcedTab !== tab) {
+      setTab(forcedTab);
+    }
+  }, [forcedTab, tab]);
   const [anchorDate, setAnchorDate] = useState(() => getZonedDateParts(new Date(), tz).date);
 
   const [rollup, setRollup] = useState<AccountabilityRollup | null>(null);
@@ -517,46 +528,50 @@ export function ReportsPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Weekly & Monthly Reports"
-        subtitle="Strict verified-only accountability rollups with separate unverified totals, plus full online and offline backup access."
-        action={
-          <Link
-            to="/accountability"
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#DCE1DB] dark:border-[#2A312C] text-xs font-semibold hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition"
-          >
-            <span>Progress Monitor</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </Link>
-        }
-      />
+      {!embedded && (
+        <PageHeader
+          title="Weekly & Monthly Reports"
+          subtitle="Strict verified-only accountability rollups with separate unverified totals, plus full online and offline backup access."
+          action={
+            <Link
+              to="/my-day?tab=check-ins"
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#DCE1DB] dark:border-[#2A312C] text-xs font-semibold hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition"
+            >
+              <span>Hourly Check-Ins</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </Link>
+          }
+        />
+      )}
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
 
       {/* Mode Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-grid grid-cols-3 rounded-xl bg-[#EAEEE9] dark:bg-[#121614] border border-[#DCE1DB] dark:border-[#232A24] p-1 gap-1 w-full sm:w-auto">
-          {(
-            [
-              { id: 'weekly', label: 'Weekly' },
-              { id: 'monthly', label: 'Monthly' },
-              { id: 'backups', label: 'Backups & Sync' },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => switchTab(item.id)}
-              className={`min-h-[44px] px-4 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                tab === item.id
-                  ? 'bg-[#FFFFFF] dark:bg-[#1E2520] text-[#101411] dark:text-[#B9FF62] shadow-xs'
-                  : 'text-[#647066] dark:text-[#8E9890] hover:text-[#101411] dark:hover:text-[#F4F6F4]'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+        {!forcedTab && (
+          <div className="inline-grid grid-cols-3 rounded-xl bg-[#EAEEE9] dark:bg-[#121614] border border-[#DCE1DB] dark:border-[#232A24] p-1 gap-1 w-full sm:w-auto">
+            {(
+              [
+                { id: 'weekly', label: 'Weekly' },
+                { id: 'monthly', label: 'Monthly' },
+                { id: 'backups', label: 'Backups & Sync' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => switchTab(item.id)}
+                className={`min-h-[44px] px-4 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  tab === item.id
+                    ? 'bg-[#FFFFFF] dark:bg-[#1E2520] text-[#101411] dark:text-[#B9FF62] shadow-xs'
+                    : 'text-[#647066] dark:text-[#8E9890] hover:text-[#101411] dark:hover:text-[#F4F6F4]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {tab !== 'backups' && (
           <div className="flex items-center gap-2 w-full sm:w-auto">

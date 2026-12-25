@@ -43,7 +43,7 @@ interface AnalyticsPayload {
   skillStages: { stage: string; count: number }[];
 }
 
-export function AnalyticsPage({ refreshKey }: { refreshKey: number }) {
+export function AnalyticsPage({ refreshKey, embedded = false }: { refreshKey: number; embedded?: boolean }) {
   const { user } = useAuth();
   const userId = user?.uid || null;
   const [period, setPeriod] = useState<'weekly' | 'monthly' | 'quarterly' | 'annual'>('weekly');
@@ -80,11 +80,34 @@ export function AnalyticsPage({ refreshKey }: { refreshKey: number }) {
   }, [period, refreshKey, userId]);
 
   return (
-    <div>
-      <PageHeader
-        title="Insights & Analytics"
-        subtitle="Real-time weekly, monthly, quarterly, and annual reports calculated from persisted records."
-        action={
+    <div className="space-y-5">
+      {!embedded ? (
+        <PageHeader
+          title="Insights & Analytics"
+          subtitle="Real-time weekly, monthly, quarterly, and annual reports calculated from persisted records."
+          action={
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#242A25]">
+              {(['weekly', 'monthly', 'quarterly', 'annual'] as const).map((p) => (
+                <button
+                  key={p}
+                  onClick={() => setPeriod(p)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition cursor-pointer ${
+                    period === p
+                      ? 'bg-[#B9FF62] text-[#0B0D0C]'
+                      : 'text-[#556157] dark:text-[#9AA39C]'
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          }
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-[#58635A] dark:text-[#96A198]">
+            Category &amp; goal time distribution across weekly, monthly, quarterly, and annual windows.
+          </p>
           <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#242A25]">
             {(['weekly', 'monthly', 'quarterly', 'annual'] as const).map((p) => (
               <button
@@ -100,8 +123,8 @@ export function AnalyticsPage({ refreshKey }: { refreshKey: number }) {
               </button>
             ))}
           </div>
-        }
-      />
+        </div>
+      )}
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
       {fromCache && <OfflineNotice cachedAt={cachedAt} />}

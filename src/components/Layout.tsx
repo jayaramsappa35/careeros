@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
   Award,
@@ -18,6 +18,7 @@ import {
   Moon,
   Plus,
   Search,
+  Settings,
   Smartphone,
   Sparkles,
   Sun,
@@ -36,12 +37,12 @@ import {
   RefreshCw,
   LogOut,
   LayoutGrid,
+  ChevronDown,
   ChevronRight,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useTheme } from '../context/ThemeContext.tsx';
-import { useToast } from '../context/ToastContext.tsx';
 import { useSync } from '../context/SyncContext.tsx';
 import { useReminders } from '../context/ReminderContext.tsx';
 import { formatClock, useFocusTimer, type QuickAddPrefill } from '../context/FocusTimerContext.tsx';
@@ -70,74 +71,100 @@ interface NotificationItem {
   route: string;
 }
 
-const SIDEBAR_GROUPS = [
+interface PrimaryNavSection {
+  id: string;
+  to: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+  matchPaths: string[];
+  children?: Array<{ to: string; label: string; tabParam?: string }>;
+}
+
+const PRIMARY_SECTIONS: PrimaryNavSection[] = [
   {
-    heading: 'Overview',
-    items: [
-      { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-      { to: '/goals', label: 'Goals & Roadmaps', icon: Target },
-      { to: '/time-tracker', label: '24h Time Tracker', icon: Clock },
-      { to: '/mobile-usage', label: 'Mobile Usage', icon: Smartphone },
-      { to: '/timeline', label: 'Timeline', icon: Clock },
-      { to: '/analytics', label: 'Analytics', icon: BarChart3 },
+    id: 'dashboard',
+    to: '/',
+    label: 'Dashboard',
+    icon: LayoutDashboard,
+    matchPaths: ['/'],
+  },
+  {
+    id: 'my-day',
+    to: '/my-day',
+    label: 'My Day',
+    icon: Clock,
+    matchPaths: ['/my-day', '/time-tracker', '/accountability', '/mobile-usage', '/activities'],
+    children: [
+      { to: '/my-day?tab=timeline', label: '24-hour timeline', tabParam: 'timeline' },
+      { to: '/my-day?tab=check-ins', label: 'Hourly check-ins', tabParam: 'check-ins' },
+      { to: '/my-day?tab=mobile-usage', label: 'Mobile app usage', tabParam: 'mobile-usage' },
+      { to: '/my-day?tab=activities', label: 'Daily activity records', tabParam: 'activities' },
     ],
   },
   {
-    heading: 'Growth',
-    items: [
-      { to: '/learning', label: 'Learning', icon: BookOpen },
-      { to: '/skills', label: 'Skills', icon: Cpu },
-      { to: '/projects', label: 'Projects', icon: FolderKanban },
-      { to: '/activities', label: 'Daily Log', icon: Activity },
-      { to: '/accountability', label: 'Progress Monitor', icon: BellRing },
-      { to: '/reports', label: 'Reports & Backups', icon: FileBarChart2 },
-      { to: '/achievements', label: 'Achievements', icon: Award },
-      { to: '/evidence', label: 'Evidence Vault', icon: ShieldCheck },
-      { to: '/communication', label: 'Communication', icon: MessageSquare },
+    id: 'goals',
+    to: '/goals',
+    label: 'Goals',
+    icon: Target,
+    matchPaths: ['/goals'],
+    children: [
+      { to: '/goals?tab=overview', label: 'Add / Edit Goals', tabParam: 'overview' },
+      { to: '/goals?tab=roadmaps', label: 'Learning Roadmaps', tabParam: 'roadmaps' },
+      { to: '/goals?tab=concepts-notes', label: 'Concepts and Notes', tabParam: 'concepts-notes' },
+      { to: '/goals?tab=system-design', label: 'System Design', tabParam: 'system-design' },
     ],
   },
   {
-    heading: 'Career',
-    items: [
-      { to: '/opportunities', label: 'Opportunities', icon: Briefcase },
-      { to: '/networking', label: 'Networking', icon: Users },
-      { to: '/knowledge', label: 'Knowledge Vault', icon: Vault },
-      { to: '/resumes', label: 'Resumes', icon: FileText },
+    id: 'progress',
+    to: '/progress',
+    label: 'Progress',
+    icon: BarChart3,
+    matchPaths: ['/progress', '/daily-review', '/reports', '/analytics'],
+    children: [
+      { to: '/progress?tab=daily', label: 'Daily Reports', tabParam: 'daily' },
+      { to: '/progress?tab=weekly', label: 'Weekly Reports', tabParam: 'weekly' },
+      { to: '/progress?tab=monthly', label: 'Monthly Reports', tabParam: 'monthly' },
+      { to: '/progress?tab=distribution', label: 'Time Distribution', tabParam: 'distribution' },
     ],
   },
   {
-    heading: 'Tools',
-    items: [
-      { to: '/ai-assistant', label: 'AI Assistant', icon: Sparkles },
-      { to: '/profile', label: 'Profile', icon: User },
-    ],
+    id: 'privacy-security',
+    to: '/privacy-security',
+    label: 'Privacy & Security',
+    icon: ShieldCheck,
+    matchPaths: ['/privacy-security'],
   },
+  {
+    id: 'settings',
+    to: '/settings',
+    label: 'Settings',
+    icon: Settings,
+    matchPaths: ['/settings', '/profile'],
+    children: [{ to: '/settings#notifications', label: 'Notifications' }],
+  },
+];
+
+const CAREER_TOOLS_LINKS = [
+  { to: '/projects', label: 'Projects', icon: FolderKanban },
+  { to: '/skills', label: 'Skills', icon: Cpu },
+  { to: '/learning', label: 'Learning', icon: BookOpen },
+  { to: '/opportunities', label: 'Opportunities', icon: Briefcase },
+  { to: '/networking', label: 'Networking', icon: Users },
+  { to: '/knowledge', label: 'Knowledge Vault', icon: Vault },
+  { to: '/evidence', label: 'Evidence Vault', icon: ShieldCheck },
+  { to: '/resumes', label: 'Resumes', icon: FileText },
+  { to: '/achievements', label: 'Achievements', icon: Award },
+  { to: '/communication', label: 'Communication', icon: MessageSquare },
+  { to: '/timeline', label: 'Career Timeline', icon: Clock },
+  { to: '/reports?tab=backups', label: 'Backups & Sync', icon: FileBarChart2 },
+  { to: '/ai-assistant', label: 'AI Assistant', icon: Sparkles },
 ];
 
 const MOBILE_PRIMARY_TABS = [
-  { to: '/', label: 'Home', icon: Home },
+  { to: '/', label: 'Dashboard', icon: Home },
+  { to: '/my-day', label: 'My Day', icon: Clock },
   { to: '/goals', label: 'Goals', icon: Target },
-  { to: '/projects', label: 'Projects', icon: FolderKanban },
-  { to: '/analytics', label: 'Insights', icon: BarChart3 },
-];
-
-const MOBILE_MORE_LINKS = [
-  { to: '/time-tracker', label: '24h Time Tracker', icon: Clock },
-  { to: '/mobile-usage', label: 'Mobile Usage', icon: Smartphone },
-  { to: '/learning', label: 'Learning', icon: BookOpen },
-  { to: '/accountability', label: 'Progress Monitor', icon: BellRing },
-  { to: '/reports', label: 'Reports & Backups', icon: FileBarChart2 },
-  { to: '/evidence', label: 'Evidence Vault', icon: ShieldCheck },
-  { to: '/activities', label: 'Daily Log', icon: Activity },
-  { to: '/skills', label: 'Skills', icon: Cpu },
-  { to: '/achievements', label: 'Achievements', icon: Award },
-  { to: '/opportunities', label: 'Opportunities', icon: Briefcase },
-  { to: '/communication', label: 'Communication', icon: MessageSquare },
-  { to: '/networking', label: 'Networking', icon: Users },
-  { to: '/knowledge', label: 'Knowledge Vault', icon: Vault },
-  { to: '/resumes', label: 'Resumes', icon: FileText },
-  { to: '/timeline', label: 'Timeline', icon: Clock },
-  { to: '/ai-assistant', label: 'AI Assistant', icon: Sparkles },
+  { to: '/progress', label: 'Progress', icon: BarChart3 },
 ];
 
 export function Layout({
@@ -149,7 +176,6 @@ export function Layout({
 }) {
   const { user, profile, signOut } = useAuth();
   const { theme, toggleTheme } = useTheme();
-  const { toast } = useToast();
   const focusTimer = useFocusTimer();
   const sync = useSync();
   const reminders = useReminders();
@@ -167,6 +193,15 @@ export function Layout({
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
+    'my-day': true,
+    goals: true,
+    progress: true,
+    settings: false,
+  });
+  const [careerToolsOpen, setCareerToolsOpen] = useState(() =>
+    CAREER_TOOLS_LINKS.some((l) => location.pathname === l.to.split('?')[0]),
+  );
 
   useEffect(() => {
     if (!user) return;
@@ -175,6 +210,18 @@ export function Layout({
       .then((d) => setNotifications(d.items ?? []))
       .catch(() => {});
   }, [user, location.pathname]);
+
+  useEffect(() => {
+    const activeSection = PRIMARY_SECTIONS.find((s) =>
+      s.matchPaths.includes(location.pathname),
+    );
+    if (activeSection?.children) {
+      setExpandedSections((prev) => ({ ...prev, [activeSection.id]: true }));
+    }
+    if (CAREER_TOOLS_LINKS.some((l) => location.pathname === l.to.split('?')[0])) {
+      setCareerToolsOpen(true);
+    }
+  }, [location.pathname]);
 
   useEffect(() => {
     if (searchQuery.trim().length < 2) {
@@ -209,10 +256,34 @@ export function Layout({
 
   const displayName = profile?.fullName || user?.displayName || user?.email?.split('@')[0] || 'Account';
 
+  const currentTabParam = new URLSearchParams(location.search).get('tab');
+  const activeAlertCount =
+    notifications.length +
+    (reminders.overdueCount > 0 || reminders.dueBanner ? 1 : 0);
+
+  const isSectionActive = (section: PrimaryNavSection) =>
+    section.to === '/'
+      ? location.pathname === '/'
+      : section.matchPaths.includes(location.pathname);
+
+  const isChildActive = (section: PrimaryNavSection, child: { to: string; tabParam?: string }) => {
+    if (child.to.includes('#notifications')) {
+      return (location.pathname === '/settings' || location.pathname === '/profile') && location.hash === '#notifications';
+    }
+    if (!section.matchPaths.includes(location.pathname)) return false;
+    const defaultTabMap: Record<string, string> = {
+      'my-day': 'timeline',
+      goals: 'overview',
+      progress: 'daily',
+    };
+    const effectiveTab = currentTabParam || defaultTabMap[section.id];
+    return child.tabParam === effectiveTab;
+  };
+
   return (
     <div className="min-h-screen flex bg-[#F4F6F3] dark:bg-[#0B0D0C] text-[#101411] dark:text-[#F4F6F4]">
       {/* Desktop Persistent Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-60 lg:fixed lg:inset-y-0 bg-white dark:bg-[#101311] border-r border-[#E2E7E1] dark:border-[#202621] z-30">
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white dark:bg-[#101311] border-r border-[#E2E7E1] dark:border-[#202621] z-30">
         <div className="h-16 px-5 flex items-center gap-2.5 border-b border-[#EAEEE9] dark:border-[#1D221E] shrink-0">
           <img
             src="/src/assets/images/careeros_app_icon_1798127087840.jpg"
@@ -225,36 +296,118 @@ export function Layout({
           </span>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-          {SIDEBAR_GROUPS.map((group) => (
-            <div key={group.heading}>
-              <div className="px-3 mb-1.5 text-[11px] font-semibold text-[#6F7B71] dark:text-[#758077]">
-                {group.heading}
-              </div>
-              <div className="space-y-0.5">
-                {group.items.map((item) => {
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-4">
+          <div className="space-y-1">
+            {PRIMARY_SECTIONS.map((section) => {
+              const Icon = section.icon;
+              const active = isSectionActive(section);
+              const hasChildren = Boolean(section.children?.length);
+              const expanded = Boolean(expandedSections[section.id]);
+
+              return (
+                <div key={section.id} className="space-y-0.5">
+                  <div className="flex items-center gap-1">
+                    <NavLink
+                      to={section.to}
+                      end={section.to === '/'}
+                      className={`flex-1 flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm transition whitespace-nowrap min-w-0 ${
+                        active
+                          ? 'bg-[#B9FF62] text-[#0B0D0C] font-semibold'
+                          : 'text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EEF2ED] dark:hover:bg-[#1A201B] hover:text-[#101411] dark:hover:text-[#F4F6F4] font-medium'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{section.label}</span>
+                      {section.id === 'my-day' && reminders.overdueCount > 0 && (
+                        <span className="ml-auto px-1.5 py-0.5 rounded-md bg-[#FF7A3D] text-[#0B0D0C] text-[10px] font-bold tabular-nums">
+                          {reminders.overdueCount}
+                        </span>
+                      )}
+                    </NavLink>
+                    {hasChildren && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedSections((prev) => ({
+                            ...prev,
+                            [section.id]: !prev[section.id],
+                          }))
+                        }
+                        aria-label={`Toggle ${section.label} subsections`}
+                        className="w-8 h-9 rounded-lg flex items-center justify-center text-[#6F7B71] dark:text-[#8A958C] hover:bg-[#EEF2ED] dark:hover:bg-[#1A201B] cursor-pointer shrink-0"
+                      >
+                        {expanded ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  {hasChildren && expanded && (
+                    <div className="ml-4 pl-3 border-l border-[#E2E7E1] dark:border-[#232924] space-y-0.5 py-0.5">
+                      {section.children!.map((child) => {
+                        const childActive = isChildActive(section, child);
+                        return (
+                          <Link
+                            key={child.to}
+                            to={child.to}
+                            className={`block px-2.5 py-1.5 rounded-lg text-[13px] transition whitespace-nowrap truncate ${
+                              childActive
+                                ? 'bg-[#EEF5E4] dark:bg-[#1B2415] text-[#2F5700] dark:text-[#B9FF62] font-semibold'
+                                : 'text-[#5D695F] dark:text-[#96A198] hover:bg-[#EEF2ED] dark:hover:bg-[#1A201B] hover:text-[#101411] dark:hover:text-[#F4F6F4]'
+                            }`}
+                          >
+                            {child.label}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Secondary Career Workspace Tools (Preserved without cluttering primary tree) */}
+          <div className="pt-3 border-t border-[#EAEEE9] dark:border-[#1D221E]">
+            <button
+              type="button"
+              onClick={() => setCareerToolsOpen((v) => !v)}
+              className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold text-[#6F7B71] dark:text-[#7E8980] hover:text-[#101411] dark:hover:text-[#F4F6F4] cursor-pointer"
+            >
+              <span>Career Tools</span>
+              {careerToolsOpen ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </button>
+            {careerToolsOpen && (
+              <div className="mt-1 space-y-0.5">
+                {CAREER_TOOLS_LINKS.map((item) => {
                   const Icon = item.icon;
                   return (
                     <NavLink
                       key={item.to}
                       to={item.to}
-                      end={item.to === '/'}
                       className={({ isActive }) =>
-                        `flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium transition whitespace-nowrap ${
+                        `flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition whitespace-nowrap ${
                           isActive
                             ? 'bg-[#B9FF62] text-[#0B0D0C] font-semibold'
-                            : 'text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EEF2ED] dark:hover:bg-[#1A201B] hover:text-[#101411] dark:hover:text-[#F4F6F4]'
+                            : 'text-[#5A665C] dark:text-[#9AA39C] hover:bg-[#EEF2ED] dark:hover:bg-[#1A201B] hover:text-[#101411] dark:hover:text-[#F4F6F4]'
                         }`
                       }
                     >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <span>{item.label}</span>
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{item.label}</span>
                     </NavLink>
                   );
                 })}
               </div>
-            </div>
-          ))}
+            )}
+          </div>
         </nav>
 
         <div className="p-3 border-t border-[#EAEEE9] dark:border-[#1D221E] shrink-0">
@@ -276,7 +429,7 @@ export function Layout({
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-60 flex flex-col min-w-0">
+      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
         {/* Top Bar (Desktop & Mobile compact) */}
         <header className="sticky top-0 z-20 h-14 lg:h-16 px-4 lg:px-8 flex items-center justify-between gap-3 bg-[#F4F6F3]/90 dark:bg-[#0B0D0C]/90 backdrop-blur-md border-b border-[#E2E7E1] dark:border-[#1E241F]">
           <div className="flex items-center gap-2.5 lg:hidden shrink-0">
@@ -419,9 +572,9 @@ export function Layout({
                 className="w-10 h-10 rounded-xl flex items-center justify-center text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#E7ECE6] dark:hover:bg-[#1A201B] relative cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
-                {notifications.length > 0 && (
+                {activeAlertCount > 0 && (
                   <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-[#FF7A3D] text-[#0B0D0C] text-[10px] font-bold flex items-center justify-center tabular-nums">
-                    {notifications.length}
+                    {activeAlertCount}
                   </span>
                 )}
               </button>
@@ -429,14 +582,49 @@ export function Layout({
               {notifOpen && (
                 <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#28302A] shadow-2xl z-40 overflow-hidden">
                   <div className="px-4 py-3 border-b border-[#EAEEE9] dark:border-[#202621] flex items-center justify-between">
-                    <span className="text-sm font-semibold">Upcoming & Due</span>
+                    <span className="text-sm font-semibold">Notifications &amp; Alerts</span>
                     <button onClick={() => setNotifOpen(false)} aria-label="Close notifications" className="cursor-pointer">
                       <X className="w-4 h-4 text-[#6E7A70]" />
                     </button>
                   </div>
-                  <div className="max-h-72 overflow-y-auto divide-y divide-[#EAEEE9] dark:divide-[#202621]">
+
+                  {/* Live Hourly Check-In & Device Notification Status */}
+                  <div className="px-4 py-3 bg-[#F6F8F5] dark:bg-[#101311] border-b border-[#EAEEE9] dark:border-[#202621] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#2F5700] dark:text-[#B9FF62]">
+                        {reminders.overdueCount > 0
+                          ? `${reminders.overdueCount} Overdue Check-In${reminders.overdueCount > 1 ? 's' : ''}`
+                          : reminders.dueBanner
+                          ? `Check-In Open (${reminders.currentWindow.label})`
+                          : reminders.preferences.paused
+                          ? 'Hourly Alerts Paused'
+                          : `Hourly Check-Ins Active (${reminders.preferences.intervalMinutes}m)`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          reminders.openCheckIn();
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-[#B9FF62] text-[#0B0D0C] text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        Check In
+                      </button>
+                    </div>
+                    {reminders.permission !== 'granted' && reminders.permission !== 'unsupported' && (
+                      <button
+                        type="button"
+                        onClick={() => reminders.enableNotifications()}
+                        className="w-full text-left text-[11px] font-medium text-[#C24A10] dark:text-[#FF9D70] hover:underline cursor-pointer"
+                      >
+                        Device push alerts are off — tap to enable notifications
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-60 overflow-y-auto divide-y divide-[#EAEEE9] dark:divide-[#202621]">
                     {notifications.length === 0 ? (
-                      <div className="px-4 py-6 text-center text-xs text-[#6E7A70]">
+                      <div className="px-4 py-5 text-center text-xs text-[#6E7A70]">
                         No upcoming deadlines or follow-ups in the next 14 days.
                       </div>
                     ) : (
@@ -457,6 +645,20 @@ export function Layout({
                         </button>
                       ))
                     )}
+                  </div>
+
+                  <div className="px-4 py-2.5 border-t border-[#EAEEE9] dark:border-[#202621] bg-[#FAFBF9] dark:bg-[#101311]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotifOpen(false);
+                        navigate('/settings#notifications');
+                      }}
+                      className="w-full flex items-center justify-between text-xs font-semibold text-[#2F5700] dark:text-[#B9FF62] py-1 cursor-pointer"
+                    >
+                      <span>Manage Notification Settings</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
               )}
@@ -547,18 +749,18 @@ export function Layout({
         <div className="grid grid-cols-5 h-16 items-center">
           {MOBILE_PRIMARY_TABS.map((tab) => {
             const Icon = tab.icon;
+            const matchingSection = PRIMARY_SECTIONS.find((s) => s.to === tab.to);
+            const active = matchingSection ? isSectionActive(matchingSection) : location.pathname === tab.to;
             return (
               <NavLink
                 key={tab.to}
                 to={tab.to}
                 end={tab.to === '/'}
-                className={({ isActive }) =>
-                  `flex flex-col items-center justify-center min-h-[44px] gap-1 text-[11px] font-medium transition ${
-                    isActive
-                      ? 'text-[#3B6B00] dark:text-[#B9FF62]'
-                      : 'text-[#6A766C] dark:text-[#8A958C]'
-                  }`
-                }
+                className={`flex flex-col items-center justify-center min-h-[44px] gap-1 text-[11px] font-medium transition whitespace-nowrap ${
+                  active
+                    ? 'text-[#3B6B00] dark:text-[#B9FF62]'
+                    : 'text-[#6A766C] dark:text-[#8A958C]'
+                }`}
               >
                 <Icon className="w-5 h-5" />
                 <span>{tab.label}</span>
@@ -568,9 +770,13 @@ export function Layout({
           <button
             type="button"
             onClick={() => setMoreOpen(true)}
-            aria-label="Open all CareerOS pages"
+            aria-label="Open privacy, settings, notifications, and tools"
             className={`flex flex-col items-center justify-center min-h-[44px] gap-1 text-[11px] font-medium transition cursor-pointer ${
-              moreOpen || MOBILE_MORE_LINKS.some((m) => m.to === location.pathname) || location.pathname === '/profile'
+              moreOpen ||
+              location.pathname === '/privacy-security' ||
+              location.pathname === '/settings' ||
+              location.pathname === '/profile' ||
+              CAREER_TOOLS_LINKS.some((m) => m.to.split('?')[0] === location.pathname)
                 ? 'text-[#3B6B00] dark:text-[#B9FF62]'
                 : 'text-[#6A766C] dark:text-[#8A958C]'
             }`}
@@ -585,17 +791,58 @@ export function Layout({
       <Modal
         open={moreOpen}
         onClose={() => setMoreOpen(false)}
-        title="All Modules"
-        subtitle="Jump anywhere in CareerOS or open daily tools"
+        title="Privacy, Settings & Tools"
+        subtitle="Notifications, security controls, sub-sections, and extra career modules"
       >
         <div className="space-y-4">
-          {/* Profile Card */}
+          {/* Primary Missing Sections on Mobile Bottom Bar: Privacy & Security + Settings/Notifications */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                navigate('/privacy-security');
+              }}
+              className="flex items-center justify-between gap-3 px-4 min-h-[54px] rounded-2xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <ShieldCheck className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold truncate">Privacy &amp; Security</div>
+                  <div className="text-xs text-[#6F7B71] dark:text-[#8A958C] truncate">2FA, devices, backups</div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#7D887F] shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                navigate('/settings#notifications');
+              }}
+              className="flex items-center justify-between gap-3 px-4 min-h-[54px] rounded-2xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Bell className="w-5 h-5 text-[#FF7A3D] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold truncate">Settings &amp; Notifications</div>
+                  <div className="text-xs text-[#6F7B71] dark:text-[#8A958C] truncate">
+                    {reminders.preferences.paused ? 'Alerts paused' : `Every ${reminders.preferences.intervalMinutes}m · Quiet hours`}
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#7D887F] shrink-0" />
+            </button>
+          </div>
+
+          {/* Account Card */}
           <div className="rounded-2xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-3.5 flex items-center justify-between gap-3">
             <button
               type="button"
               onClick={() => {
                 setMoreOpen(false);
-                navigate('/profile');
+                navigate('/settings');
               }}
               className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer min-h-[44px]"
             >
@@ -607,7 +854,7 @@ export function Layout({
                   {displayName}
                 </div>
                 <div className="text-xs truncate text-[#6F7B71] dark:text-[#8A958C]">
-                  {user?.email || 'View Profile & Reminder Settings'}
+                  {user?.email || 'Manage Career Profile & Settings'}
                 </div>
               </div>
               <ChevronRight className="w-4 h-4 text-[#7D887F] shrink-0" />
@@ -665,30 +912,33 @@ export function Layout({
             </button>
           </div>
 
-          {/* All Module Routes */}
-          <div className="grid grid-cols-2 gap-2">
-            {MOBILE_MORE_LINKS.map((item) => {
-              const Icon = item.icon;
-              const active = location.pathname === item.to;
-              return (
-                <button
-                  key={item.to}
-                  type="button"
-                  onClick={() => {
-                    setMoreOpen(false);
-                    navigate(item.to);
-                  }}
-                  className={`flex items-center gap-2.5 px-3.5 min-h-[48px] rounded-xl text-sm font-medium text-left transition cursor-pointer ${
-                    active
-                      ? 'bg-[#B9FF62] text-[#0B0D0C] font-semibold'
-                      : 'bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#222823] text-[#101411] dark:text-[#E7ECE8]'
-                  }`}
-                >
-                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#0B0D0C]' : 'text-[#4B8200] dark:text-[#B9FF62]'}`} />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
+          {/* Direct Sub-Section Shortcuts */}
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-[#6F7B71] dark:text-[#8A958C]">Career Tools</div>
+            <div className="grid grid-cols-2 gap-2">
+              {CAREER_TOOLS_LINKS.map((item) => {
+                const Icon = item.icon;
+                const active = location.pathname === item.to.split('?')[0];
+                return (
+                  <button
+                    key={item.to}
+                    type="button"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      navigate(item.to);
+                    }}
+                    className={`flex items-center gap-2.5 px-3.5 min-h-[48px] rounded-xl text-sm font-medium text-left transition cursor-pointer ${
+                      active
+                        ? 'bg-[#B9FF62] text-[#0B0D0C] font-semibold'
+                        : 'bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#222823] text-[#101411] dark:text-[#E7ECE8]'
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#0B0D0C]' : 'text-[#4B8200] dark:text-[#B9FF62]'}`} />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </Modal>

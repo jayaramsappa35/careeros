@@ -31,7 +31,7 @@ import {
   todayIso,
 } from '../components/ui/Primitives.tsx';
 
-export function ActivitiesPage({ onDataChanged }: { onDataChanged: () => void }) {
+export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChanged: () => void; embedded?: boolean }) {
   const { user } = useAuth();
   const userId = user?.uid || null;
   const { toast } = useToast();
@@ -211,16 +211,27 @@ export function ActivitiesPage({ onDataChanged }: { onDataChanged: () => void })
   };
 
   return (
-    <div>
-      <PageHeader
-        title="Daily Activity Journal"
-        subtitle="Record daily engineering work, study, challenges, and next actions. Supports offline draft queuing."
-        action={
+    <div className="space-y-5">
+      {!embedded ? (
+        <PageHeader
+          title="Daily Activity Journal"
+          subtitle="Record daily engineering work, study, challenges, and next actions. Supports offline draft queuing."
+          action={
+            <PrimaryButton onClick={openCreate}>
+              <Plus className="w-4 h-4" /> Log Activity
+            </PrimaryButton>
+          }
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-[#58635A] dark:text-[#96A198]">
+            Record daily engineering work, study, challenges, and next actions. Supports offline drafts.
+          </p>
           <PrimaryButton onClick={openCreate}>
             <Plus className="w-4 h-4" /> Log Activity
           </PrimaryButton>
-        }
-      />
+        </div>
+      )}
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
       {fromCache && <OfflineNotice cachedAt={cachedAt} />}

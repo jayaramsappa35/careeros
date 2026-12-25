@@ -19,7 +19,7 @@ import {
   todayIso,
 } from '../components/ui/Primitives.tsx';
 
-export function DailyReviewPage({ onDataChanged }: { onDataChanged?: () => void }) {
+export function DailyReviewPage({ onDataChanged, embedded = false }: { onDataChanged?: () => void; embedded?: boolean }) {
   const { user } = useAuth();
   const { toast } = useToast();
   const [searchParams] = useSearchParams();
@@ -160,10 +160,30 @@ export function DailyReviewPage({ onDataChanged }: { onDataChanged?: () => void 
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Daily Accountability Report"
-        subtitle="Scheduled at 9:30 PM (Asia/Kolkata). Review completed, snoozed, verified, and unverified work before finalizing."
-        action={
+      {!embedded ? (
+        <PageHeader
+          title="Daily Accountability Report"
+          subtitle="Scheduled at 9:30 PM (Asia/Kolkata). Review completed, snoozed, verified, and unverified work before finalizing."
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                className={`${inputClass} w-auto tabular-nums`}
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+              />
+              <SecondaryButton type="button" onClick={generateFromRecords} disabled={saving}>
+                <RefreshCw className={`w-4 h-4 ${saving ? 'animate-spin' : ''}`} />
+                <span>Generate from Records</span>
+              </SecondaryButton>
+            </div>
+          }
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-[#58635A] dark:text-[#96A198]">
+            Daily report &amp; evening review (scheduled 9:30 PM Asia/Kolkata).
+          </p>
           <div className="flex flex-wrap items-center gap-2">
             <input
               type="date"
@@ -176,8 +196,8 @@ export function DailyReviewPage({ onDataChanged }: { onDataChanged?: () => void 
               <span>Generate from Records</span>
             </SecondaryButton>
           </div>
-        }
-      />
+        </div>
+      )}
 
       {snapshot && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
