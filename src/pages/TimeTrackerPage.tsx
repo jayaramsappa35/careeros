@@ -1,0 +1,969 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  BarChart3,
+  BellRing,
+  CalendarClock,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Clock,
+  History,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
+import { useToast } from '../context/ToastContext.tsx';
+import { useReminders } from '../context/ReminderContext.tsx';
+import { authFetch } from '../lib/firebase.ts';
+import {
+  ACTIVITY_CATEGORIES,
+  type ActivityCategory,
+  type HourlyTimeEntry,
+  type HourSlotSummary,
+  type TimeTrackerDayResponse,
+} from '../types/timeTracker.ts';
+import {
+  CATEGORY_META,
+  formatHourSlot,
+  formatMinutes,
+  getIstNowParts,
+  shiftIsoDate,
+} from '../lib/timeTrackerUtils.ts';
+import {
+  cacheTimeTrackerDay,
+  createTtMutationId,
+  enqueueTtMutation,
+  getCachedTimeTrackerDay,
+  getPendingTtMutations,
+  markOfflineHourLocally,
+  rebuildDaySnapshotWithEntries,
+  saveOfflineEntryLocally,
+} from '../lib/timeTrackerOffline.ts';
+import {
+  ErrorBanner,
+  Modal,
+  PageHeader,
+  PrimaryButton,
+  SecondaryButton,
+  SkeletonRows,
+  SurfaceCard,
+  inputClass,
+} from '../components/ui/Primitives.tsx';
+import { HourEntryModal } from '../components/time-tracker/HourEntryModal.tsx';
+import { TimeTrackerReportsTab } from '../components/time-tracker/TimeTrackerReportsTab.tsx';
+
+type TrackerTab = 'day' | 'history' | 'reports' | 'alerts';
+
+export function TimeTrackerPage({ onDataChanged }: { onDataChanged?: () => void }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
+  const { toast } = useToast();
+  const reminders = useReminders();
+
+  const todayIst = getIstNowParts().date;
+  const [selectedDate, setSelectedDate] = useState(todayIst);
+  const [tab, setTab] = useState<TrackerTab>('day');
+  const [dayData, setDayData] = useState<TimeTrackerDayResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // Hour entry modal state
+  const [modalOpen, setModalOpen] = useState(false);
+  const [activeSlot, setActiveSlot] = useState<HourSlotSummary | null>(null);
+  const [editingEntry, setEditingEntry] = useState<HourlyTimeEntry | null>(null);
+
+  // Delete confirmation modal state
+  const [deleteTarget, setDeleteTarget] = useState<HourlyTimeEntry | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // History tab state
+  const [historyItems, setHistoryItems] = useState<HourlyTimeEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [historyCat, setHistoryCat] = useState<'All' | ActivityCategory>('All');
+  const [historyStart, setHistoryStart] = useState(shiftIsoDate(todayIst, -14));
+  const [historyEnd, setHistoryEnd] = useState(todayIst);
+  const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
+
+  const loadDay = useCallback(async () => {
+    setLoading(true);
+    try {
+      const pending = await getPendingTtMutations(userId);
+      setPendingSyncCount(pending.length);
+      const cached = await getCachedTimeTrackerDay(userId, selectedDate);
+      if (cached) setDayData(cached);
+
+      const res = await authFetch(`/api/v1/time-tracker/day?date=${encodeURIComponent(selectedDate)}`);
+      if (res.headers.get('x-careeros-source') === 'local-db') {
+        if (!cached) {
+          setDayData(rebuildDaySnapshotWithEntries(null, selectedDate, []));
+        }
+        setError('');
+        return;
+      }
+      if (!res.ok) throw new Error(`Could not load 24-hour tracker (HTTP ${res.status}).`);
+      const data = (await res.json()) as TimeTrackerDayResponse;
+      setDayData(data);
+      await cacheTimeTrackerDay(userId, data);
+      setError('');
+    } catch (err) {
+      const cached = await getCachedTimeTrackerDay(userId, selectedDate);
+      if (cached) {
+        setDayData(cached);
+        setError('');
+      } else {
+        setDayData(rebuildDaySnapshotWithEntries(null, selectedDate, []));
+        setError(err instanceof Error ? err.message : 'Unable to reach server; showing offline view.');
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [userId, selectedDate]);
+
+  useEffect(() => {
+    loadDay();
+  }, [loadDay, refreshTick]);
+
+  useEffect(() => {
+    const handler = () => setRefreshTick((t) => t + 1);
+    window.addEventListener('careeros-time-tracker-updated', handler);
+    window.addEventListener('careeros-sync-updated', handler);
+    return () => {
+      window.removeEventListener('careeros-time-tracker-updated', handler);
+      window.removeEventListener('careeros-sync-updated', handler);
+    };
+  }, []);
+
+  const loadHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        startDate: historyStart,
+        endDate: historyEnd,
+        category: historyCat,
+        q: historyQuery.trim(),
+      });
+      const res = await authFetch(`/api/v1/time-tracker/history?${qs.toString()}`);
+      if (!res.ok || res.headers.get('x-careeros-source') === 'local-db') {
+        const local = dayData?.entries || [];
+        setHistoryItems(
+          local.filter(
+            (e) =>
+              (historyCat === 'All' || e.category === historyCat) &&
+              (!historyQuery.trim() ||
+                e.activityName.toLowerCase().includes(historyQuery.trim().toLowerCase()) ||
+                e.description.toLowerCase().includes(historyQuery.trim().toLowerCase())),
+          ),
+        );
+        return;
+      }
+      const data = (await res.json()) as { items: HourlyTimeEntry[] };
+      setHistoryItems(data.items || []);
+    } catch {
+      setHistoryItems(dayData?.entries || []);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [historyStart, historyEnd, historyCat, historyQuery, dayData?.entries]);
+
+  useEffect(() => {
+    if (tab === 'history') loadHistory();
+  }, [tab, loadHistory, refreshTick]);
+
+  const openSlot = (slot: HourSlotSummary) => {
+    setEditingEntry(null);
+    setActiveSlot(slot);
+    setModalOpen(true);
+  };
+
+  const openEditFromHistory = (entry: HourlyTimeEntry) => {
+    const slotMatch =
+      dayData?.date === entry.entryDate
+        ? dayData.slots.find((s) => s.hourSlot === entry.hourSlot) || null
+        : null;
+    setActiveSlot(slotMatch);
+    setEditingEntry(entry);
+    setModalOpen(true);
+  };
+
+  const handleSaveNew = async (payload: {
+    entryDate: string;
+    hourSlot: number;
+    category: ActivityCategory;
+    activityName: string;
+    description: string;
+    durationMinutes: number;
+    startTime?: string;
+    endTime?: string;
+    linkedGoalId?: string | null;
+    linkedConceptId: string | null;
+    source?: 'manual' | 'automatic';
+  }): Promise<boolean> => {
+    const clientMutationId = createTtMutationId('create');
+    try {
+      const res = await authFetch('/api/v1/time-tracker/entries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, clientMutationId }),
+      });
+      if (res.headers.get('x-careeros-source') === 'local-db') {
+        const next = await saveOfflineEntryLocally({
+          userId,
+          base: dayData,
+          ...payload,
+          clientMutationId,
+        });
+        setDayData(next);
+        setPendingSyncCount((c) => c + 1);
+        toast.info('Saved offline — will sync when online.');
+        return true;
+      }
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Could not save activity.');
+        return false;
+      }
+      toast.success(`Logged ${payload.durationMinutes}m in ${payload.category}.`);
+      setRefreshTick((t) => t + 1);
+      onDataChanged?.();
+      return true;
+    } catch {
+      const next = await saveOfflineEntryLocally({
+        userId,
+        base: dayData,
+        ...payload,
+        clientMutationId,
+      });
+      setDayData(next);
+      setPendingSyncCount((c) => c + 1);
+      toast.info('Saved offline — will sync when online.');
+      return true;
+    }
+  };
+
+  const handleSaveEdit = async (
+    id: string,
+    payload: {
+      hourSlot: number;
+      category: ActivityCategory;
+      activityName: string;
+      description: string;
+      durationMinutes: number;
+      startTime?: string;
+      endTime?: string;
+      linkedGoalId?: string | null;
+      linkedConceptId: string | null;
+      note?: string;
+    },
+  ): Promise<boolean> => {
+    if (id.startsWith('local-')) {
+      toast.info('Sync this offline entry before editing it.');
+      return false;
+    }
+    try {
+      const res = await authFetch(`/api/v1/time-tracker/entries/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Could not update entry.');
+        return false;
+      }
+      toast.success('Activity updated and totals recalculated.');
+      setRefreshTick((t) => t + 1);
+      onDataChanged?.();
+      return true;
+    } catch {
+      toast.error('Requires internet connection to edit a synced entry.');
+      return false;
+    }
+  };
+
+  const handleMarkHour = async (
+    entryDate: string,
+    hourSlot: number,
+    status: 'unavailable' | 'unrecorded',
+    reason: string,
+  ): Promise<boolean> => {
+    const clientMutationId = createTtMutationId('mark');
+    try {
+      const res = await authFetch('/api/v1/time-tracker/hours/mark', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entryDate, hourSlot, status, reason, clientMutationId }),
+      });
+      if (res.headers.get('x-careeros-source') === 'local-db') {
+        const next = await markOfflineHourLocally({
+          userId,
+          base: dayData,
+          entryDate,
+          hourSlot,
+          status,
+          reason,
+          clientMutationId,
+        });
+        setDayData(next);
+        setPendingSyncCount((c) => c + 1);
+        toast.info(`Marked ${status} offline — will sync when online.`);
+        return true;
+      }
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Could not mark hour.');
+        return false;
+      }
+      toast.success(`Hour marked as ${status}.`);
+      setRefreshTick((t) => t + 1);
+      return true;
+    } catch {
+      const next = await markOfflineHourLocally({
+        userId,
+        base: dayData,
+        entryDate,
+        hourSlot,
+        status,
+        reason,
+        clientMutationId,
+      });
+      setDayData(next);
+      setPendingSyncCount((c) => c + 1);
+      toast.info(`Marked ${status} offline — will sync when online.`);
+      return true;
+    }
+  };
+
+  const confirmDeleteEntry = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      if (deleteTarget.id.startsWith('local-')) {
+        const filtered = (dayData?.entries || []).filter((e) => e.id !== deleteTarget.id);
+        const next = rebuildDaySnapshotWithEntries(dayData, selectedDate, filtered);
+        setDayData(next);
+        await cacheTimeTrackerDay(userId, next);
+        toast.success('Removed local entry.');
+        setDeleteTarget(null);
+        setModalOpen(false);
+        return;
+      }
+      const res = await authFetch(`/api/v1/time-tracker/entries/${encodeURIComponent(deleteTarget.id)}`, {
+        method: 'DELETE',
+      });
+      if (res.headers.get('x-careeros-source') === 'local-db') {
+        await enqueueTtMutation(userId, {
+          op: 'delete',
+          id: deleteTarget.id,
+          clientMutationId: createTtMutationId('del'),
+        });
+        const filtered = (dayData?.entries || []).filter((e) => e.id !== deleteTarget.id);
+        const next = rebuildDaySnapshotWithEntries(dayData, selectedDate, filtered);
+        setDayData(next);
+        setPendingSyncCount((c) => c + 1);
+        toast.info('Deletion queued offline.');
+      } else if (!res.ok) {
+        toast.error('Could not delete entry.');
+        return;
+      } else {
+        toast.success('Entry deleted and category totals updated.');
+        setRefreshTick((t) => t + 1);
+        onDataChanged?.();
+      }
+      setDeleteTarget(null);
+      setModalOpen(false);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const slotBadge = (slot: HourSlotSummary) => {
+    switch (slot.state) {
+      case 'complete':
+        return { label: '60/60m', cls: 'bg-[#B9FF62]/20 text-[#2F5700] dark:text-[#B9FF62]' };
+      case 'partial':
+        return { label: `${slot.loggedMinutes}/60m`, cls: 'bg-[#38BDF8]/15 text-[#0369A1] dark:text-[#7DD3FC]' };
+      case 'unavailable':
+        return { label: 'Unavailable', cls: 'bg-[#8E9990]/20 text-[#4D584F] dark:text-[#C5CFC7]' };
+      case 'unrecorded':
+        return { label: 'Not recorded', cls: 'bg-[#8E9990]/20 text-[#4D584F] dark:text-[#C5CFC7]' };
+      case 'pending':
+        return { label: 'Pending', cls: 'bg-[#FF7A3D]/20 text-[#A83C09] dark:text-[#FF9D70]' };
+      case 'current':
+        return { label: 'Now', cls: 'bg-[#B9FF62]/15 text-[#365F00] dark:text-[#B9FF62] border border-[#B9FF62]/45' };
+      default:
+        return { label: 'Upcoming', cls: 'bg-[#EEF2ED] dark:bg-[#1C211D] text-[#6E7A70]' };
+    }
+  };
+
+  const is24hEnabled =
+    reminders.preferences.activeStartHour === 0 &&
+    reminders.preferences.activeEndHour === 24 &&
+    reminders.preferences.quietStartHour === reminders.preferences.quietEndHour;
+
+  const enable24HourAlerts = async () => {
+    await reminders.savePreferences({
+      enabled: true,
+      paused: false,
+      intervalMinutes: 60,
+      activeStartHour: 0,
+      activeEndHour: 24,
+      quietStartHour: 0,
+      quietEndHour: 0,
+      timezone: 'Asia/Kolkata',
+    });
+  };
+
+  const plannedTotal = dayData?.dailyPlan?.plannedTotalMinutes || 0;
+  const actualLearning = dayData?.totalLearningMinutes || 0;
+
+  return (
+    <div className="space-y-5 pb-20">
+      <PageHeader
+        title="24-Hour Time Tracker"
+        subtitle="Record what you actually do every hour across Communication, Full-Stack Development, AI Engineering, DSA, and Others (Asia/Kolkata)."
+        action={
+          <PrimaryButton
+            type="button"
+            onClick={() => {
+              const nowIst = getIstNowParts();
+              const targetSlot =
+                dayData?.slots.find((s) => s.hourSlot === (selectedDate === nowIst.date ? nowIst.hour : 9)) ||
+                dayData?.slots[0] ||
+                null;
+              if (targetSlot) openSlot(targetSlot);
+            }}
+          >
+            <Plus className="w-4 h-4" /> Log Hour
+          </PrimaryButton>
+        }
+      />
+
+      {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+
+      {pendingSyncCount > 0 && (
+        <div className="rounded-xl bg-[#FF7A3D]/12 border border-[#FF7A3D]/35 px-4 py-2.5 text-sm text-[#A83C09] dark:text-[#FF9D70]">
+          {pendingSyncCount} offline change(s) queued — they will sync automatically when you reconnect.
+        </div>
+      )}
+
+      {/* Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-[#EAEEE9] dark:border-[#202621] pb-3">
+        {(
+          [
+            { id: 'day', label: '24-Hour Day', icon: Clock },
+            { id: 'history', label: 'Activity History', icon: History },
+            { id: 'reports', label: 'Reports', icon: BarChart3 },
+            { id: 'alerts', label: 'Alerts & Plan', icon: BellRing },
+          ] as const
+        ).map((t) => {
+          const Icon = t.icon;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`inline-flex items-center gap-2 h-11 px-4 rounded-xl text-sm font-semibold whitespace-nowrap transition cursor-pointer ${
+                tab === t.id
+                  ? 'bg-[#B9FF62] text-[#0B0D0C]'
+                  : 'text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D]'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ── TAB 1: 24-HOUR DAY TIMELINE ───────────────────────────────────── */}
+      {tab === 'day' && (
+        <div className="space-y-5">
+          {/* Date Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <SecondaryButton type="button" onClick={() => setSelectedDate(shiftIsoDate(selectedDate, -1))}>
+                <ChevronLeft className="w-4 h-4" />
+              </SecondaryButton>
+              <input
+                type="date"
+                className={`${inputClass} w-auto`}
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+              />
+              <SecondaryButton type="button" onClick={() => setSelectedDate(shiftIsoDate(selectedDate, 1))}>
+                <ChevronRight className="w-4 h-4" />
+              </SecondaryButton>
+              {selectedDate !== todayIst && (
+                <SecondaryButton type="button" onClick={() => setSelectedDate(todayIst)}>
+                  Today
+                </SecondaryButton>
+              )}
+            </div>
+            <div className="text-sm text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+              IST (Asia/Kolkata) · Total recorded:{' '}
+              <span className="font-semibold text-[#101411] dark:text-[#F4F6F4]">
+                {formatMinutes(dayData?.totalRecordedMinutes || 0)}
+              </span>
+            </div>
+          </div>
+
+          {loading && !dayData ? (
+            <SkeletonRows />
+          ) : dayData ? (
+            <>
+              {/* Accounted / Pending / Unrecorded Summary */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <SurfaceCard className="p-4">
+                  <div className="text-xs font-medium text-[#58635A] dark:text-[#9AA39C]">Total Accounted</div>
+                  <div className="text-2xl font-bold font-display tabular-nums mt-1 text-[#4B8200] dark:text-[#B9FF62]">
+                    {formatMinutes(dayData.totalRecordedMinutes)}
+                  </div>
+                  <div className="text-xs text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+                    {dayData.accountedHoursCount}/24 hours logged
+                  </div>
+                </SurfaceCard>
+                <SurfaceCard className="p-4">
+                  <div className="text-xs font-medium text-[#58635A] dark:text-[#9AA39C]">Pending Hours</div>
+                  <div className={`text-2xl font-bold font-display tabular-nums mt-1 ${dayData.pendingHoursCount > 0 ? 'text-[#C2410C] dark:text-[#FF7A3D]' : ''}`}>
+                    {dayData.pendingHoursCount}
+                  </div>
+                  <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Click any slot to log</div>
+                </SurfaceCard>
+                <SurfaceCard className="p-4">
+                  <div className="text-xs font-medium text-[#58635A] dark:text-[#9AA39C]">Unrecorded / Unavailable</div>
+                  <div className="text-2xl font-bold font-display tabular-nums mt-1">
+                    {dayData.unrecordedHoursCount + dayData.unavailableHoursCount}
+                  </div>
+                  <div className="text-xs text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+                    {dayData.unavailableHoursCount} unavailable · {dayData.unrecordedHoursCount} unrecorded
+                  </div>
+                </SurfaceCard>
+                <SurfaceCard className="p-4">
+                  <div className="text-xs font-medium text-[#58635A] dark:text-[#9AA39C]">Learning vs Planned</div>
+                  <div className="text-2xl font-bold font-display tabular-nums mt-1">
+                    {formatMinutes(actualLearning)}{' '}
+                    <span className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">
+                      / {formatMinutes(plannedTotal)}
+                    </span>
+                  </div>
+                  <div className="text-xs text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+                    Others: {formatMinutes(dayData.totalOthersMinutes)} (excluded from goals)
+                  </div>
+                </SurfaceCard>
+              </div>
+
+              {/* Five Category Summary Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                {dayData.categoryTotals.map((ct) => (
+                  <SurfaceCard key={ct.category} className="p-4 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold truncate">{ct.category}</span>
+                      <span className="font-mono text-xs font-bold tabular-nums text-[#58635A] dark:text-[#9AA39C]">
+                        {ct.percentage}%
+                      </span>
+                    </div>
+                    <div className="font-mono text-xl font-bold tabular-nums">
+                      {formatMinutes(ct.minutes)}
+                    </div>
+                    <div className="h-2 rounded-full bg-[#E8EDE7] dark:bg-[#232924] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${CATEGORY_META[ct.category].barClass}`}
+                        style={{ width: `${ct.percentage}%` }}
+                      />
+                    </div>
+                    <div className="text-xs text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+                      {ct.entryCount} entry(s){!ct.isLearning ? ' · non-goal' : ''}
+                    </div>
+                  </SurfaceCard>
+                ))}
+              </div>
+
+              {/* 24-Hour Visual Timeline */}
+              <SurfaceCard className="p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-base font-bold font-display">All 24 Hours (00:00 – 23:59)</h2>
+                  <span className="text-xs text-[#58635A] dark:text-[#9AA39C]">
+                    Tap any hour to add, split, edit, or mark unavailable
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  {dayData.slots.map((slot) => {
+                    const badge = slotBadge(slot);
+                    const logged = slot.entries.filter((e) => e.entryStatus === 'logged');
+                    const marker = slot.entries.find((e) => e.entryStatus !== 'logged');
+                    return (
+                      <button
+                        key={slot.hourSlot}
+                        type="button"
+                        onClick={() => openSlot(slot)}
+                        className={`w-full text-left rounded-xl border px-3.5 py-2.5 transition cursor-pointer flex flex-col sm:flex-row sm:items-center gap-2.5 ${
+                          slot.state === 'pending'
+                            ? 'border-[#FF7A3D]/40 bg-[#FF7A3D]/5 hover:border-[#FF7A3D]'
+                            : slot.state === 'current'
+                            ? 'border-[#B9FF62]/60 bg-[#B9FF62]/5 hover:border-[#B9FF62]'
+                            : 'border-[#E2E7E1] dark:border-[#232924] bg-[#FAFBF9] dark:bg-[#0E110F] hover:border-[#B9FF62]/60'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between sm:w-44 shrink-0 gap-2">
+                          <span className="font-mono text-sm font-semibold tabular-nums">{slot.label}</span>
+                          <span className={`text-xs font-semibold px-2 py-0.5 rounded-md tabular-nums ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                        </div>
+
+                        <div className="flex-1 min-w-0 space-y-1.5">
+                          {/* Proportional 60m stacked bar */}
+                          <div className="h-2.5 rounded-full bg-[#E8EDE7] dark:bg-[#1E241F] overflow-hidden flex">
+                            {logged.map((ent) => (
+                              <div
+                                key={ent.id}
+                                className={CATEGORY_META[ent.category].barClass}
+                                style={{ width: `${Math.min(100, (ent.durationMinutes / 60) * 100)}%` }}
+                                title={`${ent.category}: ${ent.activityName} (${ent.durationMinutes}m)`}
+                              />
+                            ))}
+                          </div>
+                          {logged.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5 text-xs">
+                              {logged.map((ent) => (
+                                <span
+                                  key={ent.id}
+                                  className={`px-2 py-0.5 rounded border ${CATEGORY_META[ent.category].badgeClass}`}
+                                >
+                                  {ent.category}: {ent.activityName} ({ent.durationMinutes}m)
+                                </span>
+                              ))}
+                            </div>
+                          ) : marker ? (
+                            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">
+                              {marker.activityName}
+                              {marker.description ? ` — ${marker.description}` : ''}
+                            </div>
+                          ) : slot.state === 'pending' ? (
+                            <div className="text-xs text-[#C2410C] dark:text-[#FF9D70]">
+                              Pending — click to log actual activity or mark unavailable
+                            </div>
+                          ) : (
+                            <div className="text-xs text-[#7B867D]">No activity recorded yet</div>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </SurfaceCard>
+            </>
+          ) : null}
+        </div>
+      )}
+
+      {/* ── TAB 2: EDITABLE ACTIVITY HISTORY ──────────────────────────────── */}
+      {tab === 'history' && (
+        <div className="space-y-4">
+          <SurfaceCard className="p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+            <div className="md:col-span-4 relative">
+              <Search className="w-4 h-4 text-[#6E7A70] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                className={`${inputClass} pl-9`}
+                value={historyQuery}
+                onChange={(e) => setHistoryQuery(e.target.value)}
+                placeholder="Search activities or descriptions..."
+              />
+            </div>
+            <div className="md:col-span-3">
+              <select
+                className={inputClass}
+                value={historyCat}
+                onChange={(e) => setHistoryCat(e.target.value as 'All' | ActivityCategory)}
+              >
+                <option value="All">All 5 categories</option>
+                {ACTIVITY_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="md:col-span-2">
+              <input
+                type="date"
+                className={inputClass}
+                value={historyStart}
+                onChange={(e) => setHistoryStart(e.target.value)}
+              />
+            </div>
+            <div className="md:col-span-2">
+              <input
+                type="date"
+                className={inputClass}
+                value={historyEnd}
+                onChange={(e) => setHistoryEnd(e.target.value)}
+              />
+            </div>
+            <div className="md:col-span-1">
+              <SecondaryButton type="button" onClick={loadHistory}>
+                Go
+              </SecondaryButton>
+            </div>
+          </SurfaceCard>
+
+          {historyLoading ? (
+            <SkeletonRows />
+          ) : historyItems.length === 0 ? (
+            <SurfaceCard className="p-8 text-center text-sm text-[#58635A] dark:text-[#9AA39C]">
+              No activity entries match your filters yet.
+            </SurfaceCard>
+          ) : (
+            <div className="space-y-2.5">
+              {historyItems.map((ent) => {
+                const expanded = expandedHistoryId === ent.id;
+                return (
+                  <SurfaceCard key={ent.id} className="p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-semibold tabular-nums text-[#58635A] dark:text-[#9AA39C]">
+                            {ent.entryDate} · {formatHourSlot(ent.hourSlot)}
+                          </span>
+                          <span className={`text-xs font-semibold px-2 py-0.5 rounded border ${CATEGORY_META[ent.category].badgeClass}`}>
+                            {ent.category}
+                          </span>
+                          <span
+                            className={`text-xs font-medium px-2 py-0.5 rounded ${
+                              ent.source === 'automatic'
+                                ? 'bg-[#38BDF8]/15 text-[#0369A1] dark:text-[#7DD3FC]'
+                                : 'bg-[#8E9990]/15 text-[#4D584F] dark:text-[#B4BEB6]'
+                            }`}
+                          >
+                            {ent.source === 'automatic' ? 'Measured' : 'Manual'}
+                          </span>
+                          {ent.startTime && ent.endTime && (
+                            <span className="font-mono text-xs text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+                              {ent.startTime}–{ent.endTime}
+                            </span>
+                          )}
+                          {ent.entryStatus !== 'logged' && (
+                            <span className="text-xs px-2 py-0.5 rounded bg-[#8E9990]/20">
+                              {ent.entryStatus}
+                            </span>
+                          )}
+                          {ent.pendingSync && (
+                            <span className="text-xs px-2 py-0.5 rounded bg-[#FF7A3D]/20 text-[#A83C09] dark:text-[#FF9D70]">
+                              Pending sync
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-base font-semibold">{ent.activityName}</div>
+                        {ent.description && (
+                          <p className="text-sm text-[#4D584F] dark:text-[#B4BEB6] leading-relaxed">
+                            {ent.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono text-sm font-bold tabular-nums text-[#4B8200] dark:text-[#B9FF62]">
+                          {ent.durationMinutes}m
+                        </span>
+                        {ent.entryStatus === 'logged' && (
+                          <button
+                            type="button"
+                            onClick={() => openEditFromHistory(ent)}
+                            className="p-2 rounded-lg text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] cursor-pointer"
+                            aria-label="Edit activity"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(ent)}
+                          className="p-2 rounded-lg text-[#6E7A70] hover:text-red-500 cursor-pointer"
+                          aria-label="Delete activity"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedHistoryId(expanded ? null : ent.id)}
+                          className="p-2 rounded-lg text-[#6E7A70] hover:text-[#101411] dark:hover:text-white cursor-pointer"
+                          aria-label="Toggle change history"
+                        >
+                          {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {expanded && (
+                      <div className="pt-2.5 border-t border-[#EAEEE9] dark:border-[#202621] space-y-1.5 text-xs">
+                        <div className="font-semibold text-[#58635A] dark:text-[#9AA39C]">
+                          Change History ({ent.changeHistory.length})
+                        </div>
+                        {ent.changeHistory.length === 0 ? (
+                          <div className="text-[#58635A] dark:text-[#9AA39C]">
+                            Created {new Date(ent.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                          </div>
+                        ) : (
+                          ent.changeHistory.map((h, i) => (
+                            <div key={i} className="text-[#4D584F] dark:text-[#B4BEB6] leading-relaxed">
+                              <span className="font-mono">
+                                {new Date(h.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                              </span>{' '}
+                              — <span className="font-semibold capitalize">{h.action}</span>
+                              {h.previous && h.next && (
+                                <>
+                                  {' '}
+                                  ({h.previous.category} {h.previous.durationMinutes}m → {h.next.category}{' '}
+                                  {h.next.durationMinutes}m)
+                                </>
+                              )}
+                              {h.note ? ` · ${h.note}` : ''}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </SurfaceCard>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── TAB 3: REPORTS ────────────────────────────────────────────────── */}
+      {tab === 'reports' && <TimeTrackerReportsTab defaultDate={selectedDate} refreshKey={refreshTick} />}
+
+      {/* ── TAB 4: ALERTS & PLANNED VS ACTUAL ─────────────────────────────── */}
+      {tab === 'alerts' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <SurfaceCard className="p-6 space-y-4">
+            <div className="flex items-center gap-2">
+              <BellRing className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
+              <h2 className="text-base font-bold">24-Hour Check-In Notifications</h2>
+            </div>
+            <p className="text-sm text-[#4D584F] dark:text-[#B4BEB6] leading-relaxed">
+              Current window: <span className="font-semibold">{reminders.preferences.activeStartHour}:00–{reminders.preferences.activeEndHour}:00</span>{' '}
+              (every {reminders.preferences.intervalMinutes}m, timezone Asia/Kolkata).
+            </p>
+            <div className="text-sm">
+              Notification permission:{' '}
+              <span className="font-semibold capitalize">{reminders.permission}</span>
+            </div>
+            <div className="flex flex-wrap gap-2.5">
+              <PrimaryButton type="button" onClick={reminders.enableNotifications}>
+                Enable Notifications
+              </PrimaryButton>
+              <SecondaryButton type="button" onClick={enable24HourAlerts}>
+                {is24hEnabled ? '24-Hour Mode Active' : 'Switch to Full 24-Hour Alerts'}
+              </SecondaryButton>
+            </div>
+            <p className="text-xs text-[#58635A] dark:text-[#9AA39C] leading-relaxed">
+              Web browsers deliver hourly notifications only while permission is granted and the tab/browser is active (OS battery optimization can suppress background alerts). The Android app schedules local alarms inside device notification permissions.
+            </p>
+          </SurfaceCard>
+
+          <SurfaceCard className="p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CalendarClock className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
+                <h2 className="text-base font-bold">Planned vs Actual ({selectedDate})</h2>
+              </div>
+              <Link
+                to="/goals?tab=daily-plan"
+                className="text-sm font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline"
+              >
+                Edit plan
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3 text-sm">
+              <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-3.5">
+                <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Planned Learning</div>
+                <div className="text-xl font-bold font-mono tabular-nums mt-0.5">
+                  {formatMinutes(plannedTotal)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-3.5">
+                <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Actual Learning</div>
+                <div className="text-xl font-bold font-mono tabular-nums mt-0.5 text-[#4B8200] dark:text-[#B9FF62]">
+                  {formatMinutes(actualLearning)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-3.5">
+                <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Others (Non-Goal)</div>
+                <div className="text-xl font-bold font-mono tabular-nums mt-0.5">
+                  {formatMinutes(dayData?.totalOthersMinutes || 0)}
+                </div>
+              </div>
+            </div>
+
+            <p className="text-xs text-[#58635A] dark:text-[#9AA39C] leading-relaxed">
+              Your daily plan allocates study time across the four learning categories (Communication, Full-Stack Development, AI Engineering, DSA). Others records college, personal time, breaks, and travel separately.
+            </p>
+          </SurfaceCard>
+        </div>
+      )}
+
+      {/* Hour Entry Modal */}
+      <HourEntryModal
+        open={modalOpen}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingEntry(null);
+        }}
+        date={editingEntry?.entryDate || selectedDate}
+        slot={activeSlot}
+        concepts={dayData?.concepts || []}
+        goals={dayData?.goals || []}
+        initialEditEntry={editingEntry}
+        onSaveNew={handleSaveNew}
+        onSaveEdit={handleSaveEdit}
+        onDeleteEntry={(ent) => setDeleteTarget(ent)}
+        onMarkHour={handleMarkHour}
+      />
+
+      {/* Delete Confirmation Modal */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="Delete Activity Entry?"
+        subtitle="Category and linked goal totals will be recalculated automatically."
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-4 text-sm space-y-1">
+              <div className="font-semibold">
+                {deleteTarget.category} · {deleteTarget.activityName} ({deleteTarget.durationMinutes}m)
+              </div>
+              <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">
+                {deleteTarget.entryDate} · {formatHourSlot(deleteTarget.hourSlot)}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <SecondaryButton type="button" onClick={() => setDeleteTarget(null)}>
+                Cancel
+              </SecondaryButton>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={confirmDeleteEntry}
+                className="h-10 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold cursor-pointer"
+              >
+                {deleting ? 'Deleting…' : 'Delete Entry'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}

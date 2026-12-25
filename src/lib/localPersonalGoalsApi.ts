@@ -246,7 +246,10 @@ export async function handleLocalPersonalGoalsRequest(
   const nowIso = new Date().toISOString();
 
   if (pathname === '/api/v1/personal-goals/state' && method === 'GET') {
-    return jsonResp({ ...state, source: 'local-db' });
+    const todayIst = getTodayInTimezone('Asia/Kolkata');
+    const dailyPlan =
+      state.dailyPlan && state.dailyPlan.planDate === todayIst ? state.dailyPlan : null;
+    return jsonResp({ ...state, dailyPlan, source: 'local-db' });
   }
 
   const verifyMatch = pathname.match(/^\/api\/v1\/personal-goals\/concepts\/([^/]+)\/verify$/);

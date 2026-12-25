@@ -52,7 +52,7 @@ export function GoalDailyPlanTab({
   onOpenConcept: (conceptId: string) => void;
 }) {
   const today = getTodayInTimezone('Asia/Kolkata');
-  const [availMins, setAvailMins] = useState(dailyPlan?.availableMinutes || 180);
+  const [availMins, setAvailMins] = useState(dailyPlan?.availableMinutes || 120);
   const [items, setItems] = useState<GoalDailyPlanItem[]>(dailyPlan?.items || []);
   const [notes, setNotes] = useState(dailyPlan?.notes || '');
   const [saving, setSaving] = useState(false);
@@ -198,29 +198,57 @@ export function GoalDailyPlanTab({
   const pendingCount = items.length - completedCount - postponedCount;
 
   return (
-    <div className="space-y-5">
-      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="text-base font-semibold inline-flex items-center gap-2">
-              <CalendarClock className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
+    <div className="space-y-6">
+      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="text-lg sm:text-xl font-bold inline-flex items-center gap-2.5">
+              <CalendarClock className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62] shrink-0" />
               <span>Smart Daily Plan ({today})</span>
             </div>
-            <p className="text-sm text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+            <p className="text-[15px] leading-relaxed text-[#58635A] dark:text-[#A4AEA6] tabular-nums">
               {completedCount} completed · {pendingCount} pending · {postponedCount} postponed · {doneTotal}m done / {plannedTotal}m planned
             </p>
           </div>
-          <div className="flex items-center gap-2.5">
-            <input
-              type="number"
-              min={30}
-              max={600}
-              step={15}
-              className={`${inputClass} w-24 tabular-nums`}
-              value={availMins}
-              onChange={(e) => setAvailMins(Math.max(30, Math.min(600, Number(e.target.value) || 180)))}
-            />
-            <span className="text-sm text-[#58635A] dark:text-[#9AA39C]">min</span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1.5">
+              {[60, 90, 120, 180].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={async () => {
+                    setAvailMins(preset);
+                    const generated = generateSmartDailyPlan({
+                      insights,
+                      availableMinutes: preset,
+                      previousLogs: dailyLogs,
+                    });
+                    setItems(generated);
+                    await persist(generated, preset);
+                  }}
+                  disabled={saving}
+                  className={`min-h-[44px] px-3.5 rounded-xl text-sm font-semibold tabular-nums border cursor-pointer transition ${
+                    availMins === preset
+                      ? 'bg-[#B9FF62] text-[#0B0D0C] border-[#6EA900]'
+                      : 'border-[#D4DBD3] dark:border-[#2C332D] text-[#4D584F] dark:text-[#B4BEB6] hover:border-[#B9FF62]'
+                  }`}
+                >
+                  {preset}m
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={25}
+                max={600}
+                step={15}
+                className={`${inputClass} w-24 tabular-nums`}
+                value={availMins}
+                onChange={(e) => setAvailMins(Math.max(25, Math.min(600, Number(e.target.value) || 120)))}
+              />
+              <span className="text-[15px] text-[#58635A] dark:text-[#A4AEA6]">min</span>
+            </div>
             <PrimaryButton type="button" onClick={handleGenerate} disabled={saving}>
               <RefreshCw className="w-4 h-4" />
               <span>Generate</span>
@@ -229,42 +257,42 @@ export function GoalDailyPlanTab({
         </div>
       </div>
 
-      <div className="space-y-3">
+      <div className="space-y-4">
         {items.map((item, idx) => (
           <div
             key={item.id}
-            className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-4 space-y-3"
+            className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 space-y-4"
           >
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
               <div className="flex items-start gap-3.5 min-w-0 flex-1">
                 <button
                   type="button"
                   onClick={() => handleToggle(item.id)}
-                  className={`mt-0.5 w-6 h-6 rounded-md border flex items-center justify-center shrink-0 cursor-pointer ${
-                    item.done
-                      ? 'bg-[#B9FF62] border-[#6EA900] text-[#0B0D0C]'
-                      : 'border-[#C9D2C8] dark:border-[#343E36]'
-                  }`}
+                  aria-label={item.done ? 'Mark task pending' : 'Mark task complete'}
+                  className="-m-1.5 min-w-[44px] min-h-[44px] flex items-center justify-center shrink-0 cursor-pointer"
                 >
-                  {item.done && <Check className="w-4 h-4" />}
+                  <span
+                    className={`w-6 h-6 rounded-md border flex items-center justify-center ${
+                      item.done
+                        ? 'bg-[#B9FF62] border-[#6EA900] text-[#0B0D0C]'
+                        : 'border-[#C9D2C8] dark:border-[#3A453C]'
+                    }`}
+                  >
+                    {item.done && <Check className="w-4 h-4" />}
+                  </span>
                 </button>
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className={`text-base font-semibold leading-snug ${item.done ? 'line-through opacity-70' : ''}`}>
-                      {item.goalTitle}: {item.title}
-                    </span>
-                    {item.taskType && (
-                      <span className="text-xs font-semibold uppercase px-2 py-0.5 rounded bg-[#EEF2ED] dark:bg-[#1C211D] text-[#3F4A41] dark:text-[#C5CFC7]">
-                        {item.taskType}
-                      </span>
-                    )}
+                <div className="min-w-0 space-y-1.5 pt-0.5">
+                  <div className={`text-[17px] font-bold leading-snug ${item.done ? 'line-through opacity-70' : ''}`}>
+                    {item.goalTitle}: {item.title}
                   </div>
-                  <div className="text-sm text-[#58635A] dark:text-[#9AA39C]">
-                    {item.reason}
+                  <div className="text-sm text-[#58635A] dark:text-[#A4AEA6] leading-relaxed">
+                    {item.taskType ? <span className="capitalize font-semibold text-[#3F4A41] dark:text-[#DCE4DD]">{item.taskType} · </span> : null}
+                    <span className="font-semibold text-[#3E6E00] dark:text-[#B9FF62] tabular-nums">{item.plannedMinutes}m</span>
+                    {' · '}{item.reason}
                     {item.rescheduledTo ? ` · Postponed to ${item.rescheduledTo}` : ''}
                   </div>
                   {(item.completionCriteria || item.expectedOutcome) && (
-                    <div className="text-xs text-[#4D584F] dark:text-[#B4BEB6] space-y-0.5 pt-0.5">
+                    <div className="text-[15px] leading-relaxed text-[#4D584F] dark:text-[#C5CFC7] space-y-1 pt-1">
                       {item.completionCriteria && (
                         <div><span className="font-semibold">Done when:</span> {item.completionCriteria}</div>
                       )}
@@ -275,15 +303,20 @@ export function GoalDailyPlanTab({
                   )}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-sm font-semibold tabular-nums text-[#4B8200] dark:text-[#B9FF62] mr-1">
-                  {item.plannedMinutes}m
-                </span>
+              <div className="flex flex-wrap items-center gap-1.5 pt-3 sm:pt-0 border-t sm:border-0 border-[#EAEEE9] dark:border-[#202621]">
+                {item.conceptId && (
+                  <SecondaryButton type="button" onClick={() => onOpenConcept(item.conceptId!)}>
+                    Open
+                  </SecondaryButton>
+                )}
+                <SecondaryButton type="button" onClick={() => handleReschedule(item.id)}>
+                  Tomorrow
+                </SecondaryButton>
                 <button
                   type="button"
                   disabled={idx === 0 || saving}
                   onClick={() => handleMove(idx, -1)}
-                  className="p-2 text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] disabled:opacity-30 cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] hover:bg-[#EAEEE9] dark:hover:bg-[#1E241F] disabled:opacity-30 cursor-pointer"
                   aria-label="Move task up"
                 >
                   <ArrowUp className="w-4 h-4" />
@@ -292,31 +325,23 @@ export function GoalDailyPlanTab({
                   type="button"
                   disabled={idx === items.length - 1 || saving}
                   onClick={() => handleMove(idx, 1)}
-                  className="p-2 text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] disabled:opacity-30 cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] hover:bg-[#EAEEE9] dark:hover:bg-[#1E241F] disabled:opacity-30 cursor-pointer"
                   aria-label="Move task down"
                 >
                   <ArrowDown className="w-4 h-4" />
                 </button>
-                {item.conceptId && (
-                  <SecondaryButton type="button" onClick={() => onOpenConcept(item.conceptId!)}>
-                    Open
-                  </SecondaryButton>
-                )}
                 <button
                   type="button"
                   onClick={() => (editingTaskId === item.id ? setEditingTaskId(null) : startEditTask(item))}
-                  className="p-2 text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] hover:bg-[#EAEEE9] dark:hover:bg-[#1E241F] cursor-pointer"
                   aria-label="Edit or reschedule task"
                 >
                   <Pencil className="w-4 h-4" />
                 </button>
-                <SecondaryButton type="button" onClick={() => handleReschedule(item.id)}>
-                  Tomorrow
-                </SecondaryButton>
                 <button
                   type="button"
                   onClick={() => handleRemove(item.id)}
-                  className="p-2 text-[#6E7A70] hover:text-red-500 cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#6E7A70] hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
                   aria-label="Remove plan item"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -356,7 +381,7 @@ export function GoalDailyPlanTab({
       </div>
 
       {/* Add custom plan task */}
-      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-4 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end">
         <div className="md:col-span-3">
           <Field label="Goal">
             <select className={inputClass} value={customGoalId} onChange={(e) => setCustomGoalId(e.target.value)}>
@@ -368,25 +393,25 @@ export function GoalDailyPlanTab({
             </select>
           </Field>
         </div>
-        <div className="md:col-span-6">
+        <div className="md:col-span-5">
           <Field label="Custom task">
             <input className={inputClass} value={customTitle} onChange={(e) => setCustomTitle(e.target.value)} placeholder="e.g. Solve 2 sliding window problems" />
           </Field>
         </div>
-        <div className="md:col-span-1">
+        <div className="md:col-span-2">
           <Field label="Min">
             <input type="number" min={5} max={240} className={`${inputClass} tabular-nums`} value={customMins} onChange={(e) => setCustomMins(e.target.value)} />
           </Field>
         </div>
         <div className="md:col-span-2">
-          <SecondaryButton type="button" onClick={handleAddCustom}>
-            <Plus className="w-3.5 h-3.5" />
+          <SecondaryButton type="button" onClick={handleAddCustom} className="w-full">
+            <Plus className="w-4 h-4" />
             <span>Add</span>
           </SecondaryButton>
         </div>
       </div>
 
-      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-4 space-y-2">
+      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 space-y-3">
         <Field label="Plan notes">
           <input className={inputClass} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Constraints or focus reminder for today..." />
         </Field>
@@ -471,19 +496,19 @@ export function GoalDailyTrackerTab({
   const historyForDate = dailyLogs.filter((l) => l.logDate === logDate);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <form
         onSubmit={handleSubmit}
-        className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 space-y-4"
+        className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 space-y-5"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="text-base font-semibold">Date-Indexed Daily Goal Progress</div>
-            <p className="text-sm text-[#58635A] dark:text-[#9AA39C]">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-lg sm:text-xl font-bold">Date-Indexed Daily Goal Progress</div>
+            <p className="text-[15px] leading-relaxed text-[#58635A] dark:text-[#A4AEA6]">
               Each date is saved separately so previous days are permanently preserved for comparison.
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-col sm:flex-row gap-2.5 sm:shrink-0">
             <input
               type="date"
               className={inputClass}
@@ -504,7 +529,7 @@ export function GoalDailyTrackerTab({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Field label="What I planned to learn">
             <textarea className={textareaClass} value={planned} onChange={(e) => setPlanned(e.target.value)} />
           </Field>
@@ -513,7 +538,7 @@ export function GoalDailyTrackerTab({
           </Field>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Field label="Concepts completed (comma-separated)">
             <input className={inputClass} value={completed} onChange={(e) => setCompleted(e.target.value)} placeholder="e.g. Python Functions, Two Pointers" />
           </Field>
@@ -522,7 +547,7 @@ export function GoalDailyTrackerTab({
           </Field>
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <Field label="Time spent (min)">
             <input type="number" min={0} className={`${inputClass} tabular-nums`} value={timeMins} onChange={(e) => setTimeMins(e.target.value)} />
           </Field>
@@ -534,7 +559,7 @@ export function GoalDailyTrackerTab({
           </Field>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <Field label="Evidence submitted">
             <input className={inputClass} value={evidence} onChange={(e) => setEvidence(e.target.value)} placeholder="PR link, repo, notes..." />
           </Field>
@@ -546,24 +571,24 @@ export function GoalDailyTrackerTab({
           </Field>
         </div>
 
-        <div className="flex justify-end">
-          <PrimaryButton type="submit" disabled={saving}>
+        <div className="flex justify-end pt-1">
+          <PrimaryButton type="submit" disabled={saving} className="w-full sm:w-auto">
             {saving ? 'Saving…' : `Save ${logDate} Log`}
           </PrimaryButton>
         </div>
       </form>
 
       {historyForDate.length > 0 && (
-        <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 space-y-3 text-sm">
-          <div className="text-base font-semibold">Recorded on {logDate}</div>
+        <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 space-y-3.5 text-[15px]">
+          <div className="text-lg font-bold">Recorded on {logDate}</div>
           {historyForDate.map((l) => {
             const gTitle = goals.find((g) => g.id === l.goalId)?.title || 'Goal';
             return (
-              <div key={l.id} className="border-t border-[#EAEEE9] dark:border-[#202621] pt-2.5 first:border-0 first:pt-0 space-y-0.5">
+              <div key={l.id} className="border-t border-[#EAEEE9] dark:border-[#202621] pt-3.5 first:border-0 first:pt-0 space-y-1">
                 <div className="font-semibold">
                   {gTitle} · <span className="tabular-nums">{l.timeSpentMinutes}m</span> · {l.problemsSolved} problems
                 </div>
-                {l.actualLearnedText && <div className="text-[#4D584F] dark:text-[#B4BEB6] leading-relaxed">{l.actualLearnedText}</div>}
+                {l.actualLearnedText && <div className="text-[#4D584F] dark:text-[#C5CFC7] leading-relaxed">{l.actualLearnedText}</div>}
               </div>
             );
           })}
@@ -571,17 +596,17 @@ export function GoalDailyTrackerTab({
       )}
 
       {dailyLogs.length > 0 && (
-        <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 space-y-3 text-sm overflow-x-auto">
-          <div className="text-base font-semibold">Recent Daily History (Click a row to load date)</div>
-          <table className="w-full text-left border-collapse min-w-[560px]">
+        <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 space-y-4 text-[15px] overflow-x-auto">
+          <div className="text-lg font-bold">Recent Daily History (Tap a row to load date)</div>
+          <table className="w-full text-left border-collapse min-w-[580px]">
             <thead>
-              <tr className="border-b border-[#EAEEE9] dark:border-[#202621] text-[#58635A] dark:text-[#9AA39C]">
-                <th className="py-2.5 pr-4">Date</th>
-                <th className="py-2.5 pr-4">Goal</th>
-                <th className="py-2.5 pr-4">Time</th>
-                <th className="py-2.5 pr-4">Problems</th>
-                <th className="py-2.5 pr-4">Checks</th>
-                <th className="py-2.5">Learned</th>
+              <tr className="border-b border-[#EAEEE9] dark:border-[#202621] text-sm text-[#58635A] dark:text-[#A4AEA6]">
+                <th className="py-3 pr-4">Date</th>
+                <th className="py-3 pr-4">Goal</th>
+                <th className="py-3 pr-4">Time</th>
+                <th className="py-3 pr-4">Problems</th>
+                <th className="py-3 pr-4">Checks</th>
+                <th className="py-3">Learned</th>
               </tr>
             </thead>
             <tbody>
@@ -599,12 +624,12 @@ export function GoalDailyTrackerTab({
                       }}
                       className="border-b border-[#F1F4F0] dark:border-[#1B201C] hover:bg-[#F8FAF7] dark:hover:bg-[#181C19] cursor-pointer"
                     >
-                      <td className="py-3 pr-4 font-semibold tabular-nums whitespace-nowrap">{l.logDate}</td>
-                      <td className="py-3 pr-4 whitespace-nowrap">{gTitle}</td>
-                      <td className="py-3 pr-4 tabular-nums">{l.timeSpentMinutes}m</td>
-                      <td className="py-3 pr-4 tabular-nums">{l.problemsSolved}</td>
-                      <td className="py-3 pr-4 tabular-nums">{l.assessmentsAttempted}</td>
-                      <td className="py-3 max-w-[280px] truncate text-[#4D584F] dark:text-[#B4BEB6]">
+                      <td className="py-3.5 pr-4 font-semibold tabular-nums whitespace-nowrap">{l.logDate}</td>
+                      <td className="py-3.5 pr-4 whitespace-nowrap">{gTitle}</td>
+                      <td className="py-3.5 pr-4 tabular-nums">{l.timeSpentMinutes}m</td>
+                      <td className="py-3.5 pr-4 tabular-nums">{l.problemsSolved}</td>
+                      <td className="py-3.5 pr-4 tabular-nums">{l.assessmentsAttempted}</td>
+                      <td className="py-3.5 max-w-[280px] truncate text-[#4D584F] dark:text-[#B4BEB6]">
                         {l.actualLearnedText || '—'}
                       </td>
                     </tr>
@@ -678,10 +703,55 @@ export function GoalReviewsTab({
     (c) => c.accountabilityStatus === 'On hold' || (c.holdReason || '').includes('Unavailable'),
   ).length;
   const plannedItems = dailyPlan?.items || [];
-  const plannedDone = plannedItems.filter((i) => i.done).length;
+  const completedPlanItems = plannedItems.filter((i) => i.done);
+  const remainingPlanItems = plannedItems.filter((i) => !i.done);
+  const plannedDone = completedPlanItems.length;
   const plannedMinutes = plannedItems.reduce((s, i) => s + i.plannedMinutes, 0);
   const evidenceSubmittedToday = todayCheckIns.filter((c) => Boolean(c.evidenceUrl || c.hasUploadedFile)).length +
     dailyLogs.filter((l) => l.logDate === today && l.evidenceSubmittedText.trim().length > 0).length;
+
+  const notesEnteredToday: string[] = useMemo(() => {
+    const out: string[] = [];
+    for (const c of concepts) {
+      if (c.learningNotes?.updatedAt?.slice(0, 10) === today) {
+        const parts = [
+          c.learningNotes.whatILearned && `Learned: ${c.learningNotes.whatILearned}`,
+          c.learningNotes.examplesPractised && `Practised: ${c.learningNotes.examplesPractised}`,
+          c.learningNotes.conceptsUnderstood && `Understood: ${c.learningNotes.conceptsUnderstood}`,
+          c.learningNotes.problemsSolved && `Problems: ${c.learningNotes.problemsSolved}`,
+          c.learningNotes.mistakesMade && `Mistakes: ${c.learningNotes.mistakesMade}`,
+          c.learningNotes.nextAction && `Next: ${c.learningNotes.nextAction}`,
+        ].filter(Boolean);
+        if (parts.length > 0) out.push(`${c.title} — ${parts.join(' · ')}`);
+      }
+    }
+    for (const l of dailyLogs) {
+      if (l.logDate === today) {
+        const gTitle = goals.find((g) => g.id === l.goalId)?.title || 'Goal';
+        if (l.actualLearnedText.trim()) out.push(`${gTitle} log — ${l.actualLearnedText.trim()}`);
+      }
+    }
+    for (const ci of todayCheckIns) {
+      const activity = (ci.activityPerformed || ci.summary || '').trim();
+      if (activity || ci.workCompleted?.trim()) {
+        out.push(
+          `Check-in (${ci.windowStart}–${ci.windowEnd}): ${activity || 'Study'}${
+            ci.workCompleted ? ` — ${ci.workCompleted.replace(/\n+/g, ' · ')}` : ''
+          }`,
+        );
+      }
+    }
+    return out;
+  }, [concepts, dailyLogs, todayCheckIns, goals, today]);
+
+  const tomorrowPendingItems = [
+    ...remainingPlanItems.map(
+      (i) => `${i.goalTitle}: ${i.title} (${i.plannedMinutes}m${i.rescheduledTo ? ` · moved to ${i.rescheduledTo}` : ''})`,
+    ),
+    ...review.nextSteps.filter(
+      (ns) => !remainingPlanItems.some((r) => ns.includes(r.title)),
+    ),
+  ].slice(0, 10);
 
   const handleConfirmEod = async () => {
     if (!onSavePlan || !honestAck) return;
@@ -689,7 +759,7 @@ export function GoalReviewsTab({
     try {
       await onSavePlan({
         planDate: dailyPlan?.planDate || today,
-        availableMinutes: dailyPlan?.availableMinutes || 180,
+        availableMinutes: dailyPlan?.availableMinutes || 120,
         items: plannedItems,
         notes: dailyPlan?.notes || '',
         missedReasons: missedReasons.trim(),
@@ -702,71 +772,150 @@ export function GoalReviewsTab({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {/* End-of-Day Accountability Report & Explicit Confirmation */}
-      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 space-y-4">
+      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="text-base font-bold inline-flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
-              <span>End-of-Day Accountability Report ({today})</span>
+          <div className="space-y-1">
+            <div className="text-lg sm:text-xl font-bold inline-flex items-center gap-2.5">
+              <ShieldCheck className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62] shrink-0" />
+              <span>End-of-Day Report ({today})</span>
             </div>
-            <p className="text-sm text-[#58635A] dark:text-[#9AA39C]">
+            <p className="text-[15px] leading-relaxed text-[#58635A] dark:text-[#A4AEA6]">
               Live figures from your saved plan, hourly check-ins, daily logs, and concept verifications.
             </p>
           </div>
           {dailyPlan?.confirmedAt ? (
-            <span className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#B9FF62]/20 text-[#2F5700] dark:text-[#B9FF62]">
+            <span className="text-sm font-semibold text-[#2F5700] dark:text-[#B9FF62]">
               Confirmed {new Date(dailyPlan.confirmedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
             </span>
           ) : (
-            <span className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#FF7A3D]/15 text-[#A83C09] dark:text-[#FF9D70]">
+            <span className="text-sm font-semibold text-[#A83C09] dark:text-[#FF9D70]">
               Awaiting confirmation
             </span>
           )}
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
-          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-3.5">
-            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Plan Tasks Done</div>
-            <div className="text-2xl font-bold tabular-nums mt-0.5">{plannedDone}/{plannedItems.length}</div>
-            <div className="text-xs text-[#58635A] dark:text-[#9AA39C] tabular-nums">{plannedMinutes}m planned</div>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4 text-[15px]">
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-4">
+            <div className="text-sm font-medium text-[#58635A] dark:text-[#A4AEA6]">Plan Tasks Done</div>
+            <div className="text-3xl font-bold tabular-nums mt-1">{plannedDone}/{plannedItems.length}</div>
+            <div className="text-sm text-[#58635A] dark:text-[#9AA39C] tabular-nums mt-0.5">{plannedMinutes}m planned</div>
           </div>
-          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-3.5">
-            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Check-Ins Completed</div>
-            <div className="text-2xl font-bold tabular-nums mt-0.5 text-[#4B8200] dark:text-[#B9FF62]">{checkInsCompletedCount}</div>
-            <div className="text-xs text-[#58635A] dark:text-[#9AA39C] tabular-nums">{unavailableCount} interrupted / hold</div>
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-4">
+            <div className="text-sm font-medium text-[#58635A] dark:text-[#A4AEA6]">Check-Ins Completed</div>
+            <div className="text-3xl font-bold tabular-nums mt-1 text-[#4B8200] dark:text-[#B9FF62]">{checkInsCompletedCount}</div>
+            <div className="text-sm text-[#58635A] dark:text-[#9AA39C] tabular-nums mt-0.5">{unavailableCount} interrupted</div>
           </div>
-          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-3.5">
-            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Overdue / Missed</div>
-            <div className={`text-2xl font-bold tabular-nums mt-0.5 ${overdueSlots.length > 0 ? 'text-[#C2410C] dark:text-[#FF7A3D]' : ''}`}>
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-4">
+            <div className="text-sm font-medium text-[#58635A] dark:text-[#A4AEA6]">Overdue / Missed</div>
+            <div className={`text-3xl font-bold tabular-nums mt-1 ${overdueSlots.length > 0 ? 'text-[#C2410C] dark:text-[#FF7A3D]' : ''}`}>
               {overdueSlots.length}
             </div>
-            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Never auto-completed</div>
+            <div className="text-sm text-[#58635A] dark:text-[#9AA39C] mt-0.5">Never auto-completed</div>
           </div>
-          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-3.5">
-            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Evidence Submitted</div>
-            <div className="text-2xl font-bold tabular-nums mt-0.5">{evidenceSubmittedToday}</div>
-            <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">Check-ins &amp; daily logs</div>
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] p-4">
+            <div className="text-sm font-medium text-[#58635A] dark:text-[#A4AEA6]">Evidence Submitted</div>
+            <div className="text-3xl font-bold tabular-nums mt-1">{evidenceSubmittedToday}</div>
+            <div className="text-sm text-[#58635A] dark:text-[#9AA39C] mt-0.5">Check-ins &amp; logs</div>
           </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[15px] pt-1">
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-2">
+            <div className="text-sm font-bold text-[#4B8200] dark:text-[#B9FF62]">
+              Tasks Completed ({completedPlanItems.length})
+            </div>
+            {completedPlanItems.length === 0 ? (
+              <p className="text-sm text-[#58635A] dark:text-[#A4AEA6]">No plan tasks marked completed yet.</p>
+            ) : (
+              <ul className="space-y-1.5 text-[15px] leading-relaxed">
+                {completedPlanItems.map((it) => (
+                  <li key={it.id}>• {it.goalTitle}: {it.title} ({it.plannedMinutes}m)</li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-2">
+            <div className="text-sm font-bold text-[#C2410C] dark:text-[#FF9D70]">
+              Tasks Remaining ({remainingPlanItems.length})
+            </div>
+            {remainingPlanItems.length === 0 ? (
+              <p className="text-sm text-[#58635A] dark:text-[#A4AEA6]">
+                {plannedItems.length === 0 ? 'No daily plan saved for today yet.' : 'All planned tasks completed.'}
+              </p>
+            ) : (
+              <ul className="space-y-1.5 text-[15px] leading-relaxed">
+                {remainingPlanItems.map((it) => (
+                  <li key={it.id}>• {it.goalTitle}: {it.title} ({it.plannedMinutes}m)</li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-2">
+            <div className="text-sm font-bold text-[#58635A] dark:text-[#B4BEB6]">
+              Missed / Overdue Check-In Windows ({overdueSlots.length})
+            </div>
+            {overdueSlots.length === 0 ? (
+              <p className="text-sm text-[#58635A] dark:text-[#A4AEA6]">No unanswered check-in windows today.</p>
+            ) : (
+              <ul className="space-y-1.5 text-[15px] text-[#C2410C] dark:text-[#FF9D70] leading-relaxed">
+                {overdueSlots.map((slot) => (
+                  <li key={`${slot.windowStart}-${slot.windowEnd}`}>• {slot.label} (pending — not auto-completed)</li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-2">
+            <div className="text-sm font-bold text-[#58635A] dark:text-[#B4BEB6]">
+              Notes Entered Today ({notesEnteredToday.length})
+            </div>
+            {notesEnteredToday.length === 0 ? (
+              <p className="text-sm text-[#58635A] dark:text-[#A4AEA6]">No concept notes, logs, or check-in answers saved today yet.</p>
+            ) : (
+              <ul className="space-y-1.5 text-[15px] leading-relaxed max-h-48 overflow-y-auto pr-1">
+                {notesEnteredToday.map((line, i) => (
+                  <li key={i}>• {line}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-2 text-[15px]">
+          <div className="text-sm font-bold text-[#58635A] dark:text-[#B4BEB6]">
+            Tomorrow&apos;s Pending Tasks ({tomorrowPendingItems.length})
+          </div>
+          {tomorrowPendingItems.length === 0 ? (
+            <p className="text-sm text-[#58635A] dark:text-[#A4AEA6]">Nothing carried over yet.</p>
+          ) : (
+            <ul className="space-y-1.5 text-[15px] leading-relaxed">
+              {tomorrowPendingItems.map((it, i) => (
+                <li key={i}>• {it}</li>
+              ))}
+            </ul>
+          )}
         </div>
 
         <Field label="Reasons for missed tasks / overdue check-ins / interruptions (saved permanently)">
           <textarea
-            className={`${textareaClass} text-sm`}
+            className={textareaClass}
             value={missedReasons}
             onChange={(e) => setMissedReasons(e.target.value)}
             placeholder="Record honest reasons for any skipped tasks, unfinished exercises, or overdue check-ins..."
           />
         </Field>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#EAEEE9] dark:border-[#202621]">
-          <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pt-3 border-t border-[#EAEEE9] dark:border-[#202621]">
+          <label className="flex items-start gap-3 text-[15px] leading-snug cursor-pointer">
             <input
               type="checkbox"
               checked={honestAck}
               onChange={(e) => setHonestAck(e.target.checked)}
-              className="w-4 h-4 accent-[#B9FF62]"
+              className="w-5 h-5 mt-0.5 accent-[#B9FF62] shrink-0"
             />
             <span>I reviewed this report honestly without fabricating completion or evidence.</span>
           </label>
@@ -774,58 +923,59 @@ export function GoalReviewsTab({
             type="button"
             disabled={!onSavePlan || !honestAck || confirming}
             onClick={handleConfirmEod}
+            className="w-full sm:w-auto"
           >
             <ShieldCheck className="w-4 h-4" />
-            <span>{confirming ? 'Saving…' : 'Confirm & Save Daily Report'}</span>
+            <span>{confirming ? 'Saving…' : 'Confirm & Save Report'}</span>
           </PrimaryButton>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex overflow-x-auto gap-2 pb-1">
           {(['daily', 'weekly', 'monthly'] as const).map((p) => (
             <button
               key={p}
               type="button"
               onClick={() => setPeriod(p)}
-              className={`h-11 px-4 rounded-xl text-sm font-semibold capitalize cursor-pointer ${
+              className={`min-h-[46px] px-5 rounded-xl text-[15px] font-semibold capitalize whitespace-nowrap shrink-0 cursor-pointer ${
                 period === p
                   ? 'bg-[#B9FF62] text-[#0B0D0C]'
-                  : 'border border-[#D4DBD3] dark:border-[#2C332D] text-[#4D584F] dark:text-[#A4AEA6]'
+                  : 'border border-[#D4DBD3] dark:border-[#2C332D] text-[#4D584F] dark:text-[#B4BEB6]'
               }`}
             >
               {p} Review
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2.5 text-sm text-[#58635A] dark:text-[#9AA39C]">
-          <span>Range: {review.rangeStart} → {review.rangeEnd}</span>
+        <div className="flex flex-wrap items-center gap-2.5 text-sm text-[#58635A] dark:text-[#A4AEA6]">
+          <span className="tabular-nums">Range: {review.rangeStart} → {review.rangeEnd}</span>
           <input type="date" className={`${inputClass} w-auto`} value={anchorDate} onChange={(e) => setAnchorDate(e.target.value)} />
         </div>
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5">
-          <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">Time Spent</div>
-          <div className="text-3xl font-bold font-display tabular-nums mt-1.5">{review.totalMinutes}m</div>
+        <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6">
+          <div className="text-sm font-medium text-[#58635A] dark:text-[#A4AEA6]">Time Spent</div>
+          <div className="text-3xl sm:text-4xl font-bold font-display tabular-nums mt-2">{review.totalMinutes}m</div>
         </div>
-        <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5">
-          <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">Concepts Completed</div>
-          <div className="text-3xl font-bold font-display tabular-nums mt-1.5 text-[#4B8200] dark:text-[#B9FF62]">{review.conceptsCompletedCount}</div>
+        <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6">
+          <div className="text-sm font-medium text-[#58635A] dark:text-[#A4AEA6]">Concepts Completed</div>
+          <div className="text-3xl sm:text-4xl font-bold font-display tabular-nums mt-2 text-[#4B8200] dark:text-[#B9FF62]">{review.conceptsCompletedCount}</div>
         </div>
-        <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5">
-          <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">Problems Solved</div>
-          <div className="text-3xl font-bold font-display tabular-nums mt-1.5">{review.problemsSolved}</div>
+        <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6">
+          <div className="text-sm font-medium text-[#58635A] dark:text-[#A4AEA6]">Problems Solved</div>
+          <div className="text-3xl sm:text-4xl font-bold font-display tabular-nums mt-2">{review.problemsSolved}</div>
         </div>
-        <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5">
-          <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">Checks / Assessments</div>
-          <div className="text-3xl font-bold font-display tabular-nums mt-1.5">{review.assessmentsAttempted}</div>
+        <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6">
+          <div className="text-sm font-medium text-[#58635A] dark:text-[#A4AEA6]">Checks / Assessments</div>
+          <div className="text-3xl sm:text-4xl font-bold font-display tabular-nums mt-2">{review.assessmentsAttempted}</div>
         </div>
       </div>
 
-      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5">
-        <div className="text-base font-semibold mb-3">Time Invested Across Your Five Goals</div>
-        <div className="h-60">
+      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6">
+        <div className="text-lg font-bold mb-4">Time Invested Across Your Goals</div>
+        <div className="h-64">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={chartData} margin={{ top: 6, right: 12, left: -12, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
@@ -838,33 +988,33 @@ export function GoalReviewsTab({
         </div>
       </div>
 
-      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 overflow-x-auto text-sm">
-        <div className="text-base font-semibold mb-3">Goal-by-Goal Breakdown</div>
-        <table className="w-full text-left border-collapse min-w-[500px]">
+      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 overflow-x-auto text-[15px]">
+        <div className="text-lg font-bold mb-4">Goal-by-Goal Breakdown</div>
+        <table className="w-full text-left border-collapse min-w-[520px]">
           <thead>
-            <tr className="border-b border-[#EAEEE9] dark:border-[#202621] text-[#58635A] dark:text-[#9AA39C]">
-              <th className="py-2.5 pr-4">Personal Goal</th>
-              <th className="py-2.5 pr-4">Time</th>
-              <th className="py-2.5 pr-4">Concepts Done</th>
-              <th className="py-2.5 pr-4">Problems</th>
-              <th className="py-2.5">Checks</th>
+            <tr className="border-b border-[#EAEEE9] dark:border-[#202621] text-sm text-[#58635A] dark:text-[#A4AEA6]">
+              <th className="py-3 pr-4">Personal Goal</th>
+              <th className="py-3 pr-4">Time</th>
+              <th className="py-3 pr-4">Concepts Done</th>
+              <th className="py-3 pr-4">Problems</th>
+              <th className="py-3">Checks</th>
             </tr>
           </thead>
           <tbody>
             {review.byGoal.map((b) => (
               <tr key={b.goalId} className="border-b border-[#F1F4F0] dark:border-[#1B201C] last:border-0">
-                <td className="py-3 pr-4 font-semibold">{b.goalTitle}</td>
-                <td className="py-3 pr-4 tabular-nums">{b.minutes}m</td>
-                <td className="py-3 pr-4 tabular-nums text-[#4B8200] dark:text-[#B9FF62] font-semibold">{b.conceptsCompleted}</td>
-                <td className="py-3 pr-4 tabular-nums">{b.problemsSolved}</td>
-                <td className="py-3 tabular-nums">{b.assessments}</td>
+                <td className="py-3.5 pr-4 font-semibold">{b.goalTitle}</td>
+                <td className="py-3.5 pr-4 tabular-nums">{b.minutes}m</td>
+                <td className="py-3.5 pr-4 tabular-nums text-[#4B8200] dark:text-[#B9FF62] font-semibold">{b.conceptsCompleted}</td>
+                <td className="py-3.5 pr-4 tabular-nums">{b.problemsSolved}</td>
+                <td className="py-3.5 tabular-nums">{b.assessments}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <ReviewCard title="What I Learned" items={review.learnedHighlights} empty="No daily notes logged in this range yet." />
         <ReviewCard title="What I Practiced" items={review.practicedHighlights} empty="No practice logged in this range yet." />
         <ReviewCard title="Completed Concepts" items={review.completedConcepts} empty="Verify concepts using the Done button to populate." />
@@ -879,12 +1029,12 @@ export function GoalReviewsTab({
 
 function ReviewCard({ title, items, empty }: { title: string; items: string[]; empty: string }) {
   return (
-    <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 space-y-2.5">
-      <div className="font-semibold text-base">{title}</div>
+    <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 space-y-3">
+      <div className="font-bold text-lg">{title}</div>
       {items.length === 0 ? (
-        <p className="text-sm text-[#58635A] dark:text-[#9AA39C] leading-relaxed">{empty}</p>
+        <p className="text-[15px] text-[#58635A] dark:text-[#A4AEA6] leading-relaxed">{empty}</p>
       ) : (
-        <ul className="space-y-2 text-sm text-[#3C463E] dark:text-[#C5CFC7] leading-relaxed">
+        <ul className="space-y-2.5 text-[15px] text-[#3C463E] dark:text-[#D5DED6] leading-relaxed">
           {items.map((it, i) => (
             <li key={i}>• {it}</li>
           ))}

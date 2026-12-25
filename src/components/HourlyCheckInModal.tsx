@@ -16,6 +16,7 @@ import { useReminders, type PendingCheckInFile } from '../context/ReminderContex
 import { useToast } from '../context/ToastContext.tsx';
 import { fetchWithOfflineCache } from '../lib/syncEngine.ts';
 import { authFetch } from '../lib/firebase.ts';
+import { enqueuePgMutation } from '../lib/personalGoalsOfflineSync.ts';
 import type { CheckInCompletionStatus, CareerGoal, Project, Skill } from '../types/career.ts';
 import type { PersonalGoalsState } from '../types/personalGoals.ts';
 import {
@@ -90,6 +91,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]>('Coding');
   const [activityPerformed, setActivityPerformed] = useState('');
   const [workCompleted, setWorkCompleted] = useState('');
+  const [remainingText, setRemainingText] = useState('');
   const [actualMinutes, setActualMinutes] = useState(String(preferences.intervalMinutes || 60));
   const [estimatedMinutes, setEstimatedMinutes] = useState('');
   const [completionStatus, setCompletionStatus] = useState<CheckInCompletionStatus>('Completed');
@@ -103,6 +105,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
   const [noEvidenceReason, setNoEvidenceReason] = useState('');
   const [attachment, setAttachment] = useState<PendingCheckInFile | null>(null);
   const [alsoLogActivity, setAlsoLogActivity] = useState(true);
+  const [showExtras, setShowExtras] = useState(false);
 
   const [showHoldBox, setShowHoldBox] = useState(false);
   const [holdMode, setHoldMode] = useState<'hold' | 'unavailable'>('hold');
@@ -129,7 +132,10 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
       const cat = CATEGORIES.find((c) => c === targetCheckIn.category) || 'Coding';
       setCategory(cat);
       setActivityPerformed(targetCheckIn.activityPerformed || targetCheckIn.summary || '');
-      setWorkCompleted(targetCheckIn.workCompleted || '');
+      const rawComp = targetCheckIn.workCompleted || '';
+      const remSplit = rawComp.split(/\nRemaining:\s*/i);
+      setWorkCompleted(remSplit[0] || '');
+      setRemainingText(remSplit[1] || '');
       setActualMinutes(String(targetCheckIn.actualMinutes || preferences.intervalMinutes || 60));
       setEstimatedMinutes(
         targetCheckIn.estimatedMinutes !== null && targetCheckIn.estimatedMinutes !== undefined
@@ -146,10 +152,12 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
       setEvidenceUrl(targetCheckIn.evidenceUrl || '');
       setNoEvidenceReason(targetCheckIn.noEvidenceReason || '');
       setHoldReason(targetCheckIn.holdReason || '');
+      setShowExtras(Boolean(targetCheckIn.evidenceUrl || targetCheckIn.hasUploadedFile));
     } else {
       setCategory('Coding');
       setActivityPerformed('');
       setWorkCompleted('');
+      setRemainingText('');
       setActualMinutes(String(preferences.intervalMinutes || 60));
       setEstimatedMinutes('');
       setCompletionStatus('Completed');
@@ -163,6 +171,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
       setEvidenceUrl('');
       setNoEvidenceReason('');
       setHoldReason('');
+      setShowExtras(false);
     }
   }, [modalOpen, targetCheckIn, preferences.intervalMinutes]);
 
@@ -225,17 +234,11 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
     setValidationError('');
 
     if (!activityPerformed.trim()) {
-      setValidationError('Enter the activity you performed during this hour.');
+      setValidationError('Answer "What did you work on?" before saving.');
       return;
     }
     if (!workCompleted.trim()) {
-      setValidationError('Describe the actual work completed or concrete output.');
-      return;
-    }
-    if (!hasEvidence && !noEvidenceReason.trim()) {
-      setValidationError(
-        'Attach supporting evidence (URL or file) OR explain why evidence is unavailable.',
-      );
+      setValidationError('Answer "What did you complete?" before saving.');
       return;
     }
     if (evidenceUrl.trim() && !/^https?:\/\/\S+$/i.test(evidenceUrl.trim())) {
@@ -243,13 +246,21 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
       return;
     }
 
+    const combinedCompleted = remainingText.trim()
+      ? `${workCompleted.trim()}\nRemaining: ${remainingText.trim()}`
+      : workCompleted.trim();
+    const effectiveNoEvidence =
+      hasEvidence
+        ? noEvidenceReason.trim()
+        : noEvidenceReason.trim() || 'Quick text check-in (self-reported, pending evidence)';
+
     setSaving(true);
     try {
       const minsNum = Math.max(1, Math.min(240, Number(actualMinutes) || 30));
       await submitCheckIn({
         category,
         activityPerformed: activityPerformed.trim(),
-        workCompleted: workCompleted.trim(),
+        workCompleted: combinedCompleted,
         actualMinutes: minsNum,
         estimatedMinutes: estimatedMinutes.trim()
           ? Math.max(0, Math.min(240, Number(estimatedMinutes) || 0))
@@ -259,27 +270,36 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
         linkedGoalId: linkedGoalId || null,
         linkedTrackSlug: linkedTrackSlug || null,
         linkedTopicSlug: linkedTopicSlug || null,
-        evidenceType: evidenceType || 'GitHub Link',
+        evidenceType: evidenceType || 'Learning Notes',
         evidenceUrl: evidenceUrl.trim(),
-        noEvidenceReason: noEvidenceReason.trim(),
+        noEvidenceReason: effectiveNoEvidence,
         completionStatus,
         alsoLogActivity,
         attachment,
       });
 
-      // Sync check-in minutes directly into Personal Goal & concept tracker
+      // Sync check-in minutes directly into Personal Goal & concept tracker (with offline replay queue)
       if (linkedGoalId && pgState?.goals.some((g) => g.id === linkedGoalId)) {
-        await authFetch('/api/v1/personal-goals/log-time', {
+        const logBody = {
+          goalId: linkedGoalId,
+          conceptId: linkedConceptId || null,
+          minutes: minsNum,
+          note: activityPerformed.trim(),
+          source: 'check-in',
+        };
+        const logRes = await authFetch('/api/v1/personal-goals/log-time', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            goalId: linkedGoalId,
-            conceptId: linkedConceptId || null,
-            minutes: minsNum,
-            note: activityPerformed.trim(),
-            source: 'check-in',
-          }),
-        }).catch(() => {});
+          body: JSON.stringify(logBody),
+        }).catch(() => null);
+        if (!logRes || logRes.headers.get('x-careeros-source') === 'local-db') {
+          await enqueuePgMutation(userId, {
+            method: 'POST',
+            path: '/api/v1/personal-goals/log-time',
+            body: logBody,
+            label: `Check-in ${minsNum}m`,
+          });
+        }
       }
       onLogged?.();
     } catch (err) {
@@ -392,6 +412,112 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
           </div>
         )}
 
+        {/* 4 Simple Check-In Questions */}
+        <Field label="1. What did you work on? *">
+          <input
+            type="text"
+            className={`${inputClass} text-sm`}
+            value={activityPerformed}
+            onChange={(e) => setActivityPerformed(e.target.value)}
+            placeholder="e.g. DSA Time Complexity / React Auth / Speaking drill"
+          />
+        </Field>
+
+        <Field label="2. What did you complete? *">
+          <textarea
+            className={`${textareaClass} text-sm min-h-[84px]`}
+            value={workCompleted}
+            onChange={(e) => setWorkCompleted(e.target.value)}
+            placeholder="Simple summary of what you finished during this hour..."
+          />
+        </Field>
+
+        <Field label="3. What is remaining?">
+          <input
+            type="text"
+            className={`${inputClass} text-sm`}
+            value={remainingText}
+            onChange={(e) => setRemainingText(e.target.value)}
+            placeholder="Anything unfinished that should carry over..."
+          />
+        </Field>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="4. Time spent (min) *">
+            <input
+              type="number"
+              min={1}
+              max={240}
+              className={`${inputClass} tabular-nums text-sm`}
+              value={actualMinutes}
+              onChange={(e) => setActualMinutes(e.target.value)}
+            />
+          </Field>
+          <Field label="Goal">
+            <select
+              className={`${inputClass} text-sm`}
+              value={linkedGoalId}
+              onChange={(e) => {
+                setLinkedGoalId(e.target.value);
+                setLinkedConceptId('');
+              }}
+            >
+              <option value="">Select goal (optional)</option>
+              {[
+                ...(pgState?.goals || []),
+                ...goals.filter((g) => !(pgState?.goals || []).some((pg) => pg.id === g.id)),
+              ].map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.title}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Completion status">
+            <select
+              className={`${inputClass} text-sm`}
+              value={completionStatus}
+              onChange={(e) => setCompletionStatus(e.target.value as CheckInCompletionStatus)}
+            >
+              {COMPLETION_STATUSES.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+
+        {/* Linked Personal Goal Concept */}
+        {pgState && linkedGoalId && pgState.goals.some((g) => g.id === linkedGoalId) && (
+          <Field label="Concept worked on (auto-adds minutes to this concept)">
+            <select
+              className={`${inputClass} text-sm`}
+              value={linkedConceptId}
+              onChange={(e) => setLinkedConceptId(e.target.value)}
+            >
+              <option value="">General goal progress</option>
+              {pgState.concepts
+                .filter((c) => c.goalId === linkedGoalId)
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title}
+                  </option>
+                ))}
+            </select>
+          </Field>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setShowExtras((v) => !v)}
+          className="text-sm font-semibold text-[#4B8200] dark:text-[#B9FF62] hover:underline cursor-pointer"
+        >
+          {showExtras ? 'Hide optional evidence & links' : '+ Add optional evidence, screenshot, or links'}
+        </button>
+
+        {showExtras && (
+          <div className="space-y-4">
         {/* Category */}
         <div className="flex flex-wrap gap-1.5">
           {CATEGORIES.map((c) => (
@@ -410,36 +536,8 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
           ))}
         </div>
 
-        <Field label="Activity performed *">
-          <input
-            type="text"
-            className={inputClass}
-            value={activityPerformed}
-            onChange={(e) => setActivityPerformed(e.target.value)}
-            placeholder="e.g. Implemented graph BFS solutions / Built auth middleware"
-          />
-        </Field>
-
-        <Field label="Actual work completed *">
-          <textarea
-            className={textareaClass}
-            value={workCompleted}
-            onChange={(e) => setWorkCompleted(e.target.value)}
-            placeholder="State concrete output, commits, problems solved, pages studied, or blockers encountered..."
-          />
-        </Field>
-
+        {/* Linked Skill / Project / Planned */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <Field label="Duration (min)">
-            <input
-              type="number"
-              min={1}
-              max={240}
-              className={`${inputClass} tabular-nums`}
-              value={actualMinutes}
-              onChange={(e) => setActualMinutes(e.target.value)}
-            />
-          </Field>
           <Field label="Planned (optional)">
             <input
               type="number"
@@ -451,23 +549,6 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
               placeholder="e.g. 60"
             />
           </Field>
-          <Field label="Completion status">
-            <select
-              className={inputClass}
-              value={completionStatus}
-              onChange={(e) => setCompletionStatus(e.target.value as CheckInCompletionStatus)}
-            >
-              {COMPLETION_STATUSES.map((st) => (
-                <option key={st} value={st}>
-                  {st}
-                </option>
-              ))}
-            </select>
-          </Field>
-        </div>
-
-        {/* Linked Skill / Project / Goal */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <Field label="Related skill">
             <select
               className={inputClass}
@@ -496,47 +577,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
               ))}
             </select>
           </Field>
-          <Field label="Related goal">
-            <select
-              className={inputClass}
-              value={linkedGoalId}
-              onChange={(e) => {
-                setLinkedGoalId(e.target.value);
-                setLinkedConceptId('');
-              }}
-            >
-              <option value="">None</option>
-              {[
-                ...(pgState?.goals || []),
-                ...goals.filter((g) => !(pgState?.goals || []).some((pg) => pg.id === g.id)),
-              ].map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.title}
-                </option>
-              ))}
-            </select>
-          </Field>
         </div>
-
-        {/* Linked Personal Goal Concept */}
-        {pgState && linkedGoalId && pgState.goals.some((g) => g.id === linkedGoalId) && (
-          <Field label="Goal Concept worked on (auto-syncs minutes to Goals tracker)">
-            <select
-              className={inputClass}
-              value={linkedConceptId}
-              onChange={(e) => setLinkedConceptId(e.target.value)}
-            >
-              <option value="">General goal progress</option>
-              {pgState.concepts
-                .filter((c) => c.goalId === linkedGoalId)
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.title}
-                  </option>
-                ))}
-            </select>
-          </Field>
-        )}
 
         {/* Strict Evidence Block */}
         <div className="rounded-2xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-4 space-y-3">
@@ -643,6 +684,8 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
           />
           <span>Also record in Daily Log & Analytics (keeps exact evidence status)</span>
         </label>
+          </div>
+        )}
 
         {/* Inline Hold / Unavailable Box */}
         {showHoldBox && (

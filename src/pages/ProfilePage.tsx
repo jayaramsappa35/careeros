@@ -21,9 +21,9 @@ import { fetchWithOfflineCache } from '../lib/syncEngine.ts';
 import { exportBackupOffline, exportBackupOnline } from '../lib/backupAndReports.ts';
 import { FileAttachments } from '../components/FileAttachments.tsx';
 import { ReminderSettingsCard } from '../components/ReminderSettingsCard.tsx';
+import { SecurityPrivacyPanel } from '../components/security/SecurityPrivacyPanel.tsx';
 import type { AuditLog, EducationItem, Profile } from '../types/career.ts';
 import {
-  ConfirmModal,
   DangerButton,
   ErrorBanner,
   Field,
@@ -53,6 +53,7 @@ export function ProfilePage() {
   const [openEdu, setOpenEdu] = useState(false);
   const [editingEduId, setEditingEduId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletePhrase, setDeletePhrase] = useState('');
 
   const [fullName, setFullName] = useState('');
   const [headline, setHeadline] = useState('');
@@ -224,6 +225,10 @@ export function ProfilePage() {
   };
 
   const deleteAccount = async () => {
+    if (deletePhrase.trim() !== 'DELETE') {
+      toast.error('Type DELETE exactly to confirm permanent account removal.');
+      return;
+    }
     const res = await authFetch('/api/v1/me', { method: 'DELETE' });
     if (res.ok) await signOut();
   };
@@ -377,6 +382,9 @@ export function ProfilePage() {
         </div>
       </div>
 
+      {/* Strict Account Privacy, 2FA, Active Devices & Encrypted Backups */}
+      <SecurityPrivacyPanel />
+
       {/* Hourly Check-Ins & Offline Sync Settings */}
       <ReminderSettingsCard />
 
@@ -465,14 +473,46 @@ export function ProfilePage() {
         </form>
       </Modal>
 
-      <ConfirmModal
+      <Modal
         open={confirmDelete}
+        onClose={() => {
+          setConfirmDelete(false);
+          setDeletePhrase('');
+        }}
         title="Delete CareerOS Account?"
-        message="This permanently removes your profile, projects, skills, activities, achievements, and all saved records from the database. Export your JSON backup first if needed."
-        confirmLabel="Permanently Delete"
-        onConfirm={deleteAccount}
-        onClose={() => setConfirmDelete(false)}
-      />
+        subtitle="Permanent removal of your profile, goals, roadmaps, usage logs, notes, and backups."
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-[#5A665C] dark:text-[#98A39A]">
+            Export a JSON or encrypted AES-256-GCM backup first if you want to keep a copy. Type <strong className="font-mono text-red-500">DELETE</strong> below to confirm:
+          </p>
+          <input
+            className={inputClass}
+            value={deletePhrase}
+            onChange={(e) => setDeletePhrase(e.target.value)}
+            placeholder="Type DELETE"
+            autoFocus
+          />
+          <div className="flex justify-end gap-2">
+            <SecondaryButton
+              type="button"
+              onClick={() => {
+                setConfirmDelete(false);
+                setDeletePhrase('');
+              }}
+            >
+              Cancel
+            </SecondaryButton>
+            <DangerButton
+              type="button"
+              disabled={deletePhrase.trim() !== 'DELETE'}
+              onClick={deleteAccount}
+            >
+              Permanently Delete
+            </DangerButton>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

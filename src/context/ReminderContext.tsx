@@ -335,8 +335,8 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         await setLocalKV(userId, 'lastNotifiedWindowKey', winKey);
         if (permission === 'granted') {
           await showReminderNotification(
-            'CareerOS Hourly Accountability',
-            `What happened during ${win.label}? Report work completed and attach supporting evidence.`,
+            'What did you do during the last hour?',
+            `Record ${win.label} under Communication, Full-Stack, AI Engineering, DSA, or Others.`,
             `careeros-checkin-${winKey}`,
           );
         }

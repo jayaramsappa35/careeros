@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   auth,
+  authFetch,
   completeRedirectSignIn,
   createAccountWithEmail,
   formatFirebaseAuthError,
@@ -11,6 +12,7 @@ import {
   signInWithGoogle,
 } from '../lib/firebase.ts';
 import { clearUserOfflineData, fetchWithOfflineCache, runFullSync } from '../lib/syncEngine.ts';
+import { clearDeviceSessionKey, getOrCreateDeviceSessionKey } from '../lib/securityClient.ts';
 import type { Profile } from '../types/career.ts';
 
 interface AuthContextValue {
@@ -102,6 +104,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       unsub();
     };
   }, []);
+
+  // Device session heartbeat & automatic idle-expiration/revocation enforcement
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    const pingSession = async () => {
+      if (!active || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      try {
+        const res = await authFetch('/api/v1/security/sessions/heartbeat', {
+          method: 'POST',
+          body: JSON.stringify({ sessionKey: getOrCreateDeviceSessionKey() }),
+        });
+        if (res.status === 401) {
+          const j = await res.json().catch(() => ({}));
+          if (j?.revoked || j?.expired) {
+            clearDeviceSessionKey();
+            await logOut();
+            setProfile(null);
+            setAuthNotice(j.error || 'Your session ended. Please sign in again.');
+          }
+        }
+      } catch {
+        // Ignore transient offline errors
+      }
+    };
+    pingSession();
+    const id = window.setInterval(pingSession, 5 * 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [user]);
 
   const clearAuthFeedback = () => {
     setAuthError(null);
@@ -208,6 +242,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore storage errors
     }
+    clearDeviceSessionKey();
     await logOut();
     setProfile(null);
     setAuthError(null);

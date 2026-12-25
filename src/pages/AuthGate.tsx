@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
+import { evaluatePasswordStrength } from '../lib/securityClient.ts';
 import { ErrorBanner } from '../components/ui/Primitives.tsx';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
@@ -61,8 +62,9 @@ export function AuthGate() {
       return;
     }
 
-    if (mode === 'signup' && password.length < 6) {
-      setLocalError('Password must be at least 6 characters.');
+    const strength = evaluatePasswordStrength(password);
+    if (mode === 'signup' && !strength.meetsPolicy) {
+      setLocalError('Use a stronger password: at least 10 characters with uppercase, lowercase, and a number.');
       return;
     }
 
@@ -194,7 +196,7 @@ export function AuthGate() {
                     id="auth-password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                    placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter your password'}
+                    placeholder={mode === 'signup' ? 'Min 10 chars, A-z & 0-9' : 'Enter your password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     disabled={busy}
@@ -209,6 +211,28 @@ export function AuthGate() {
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+                {mode === 'signup' && password.length > 0 && (() => {
+                  const st = evaluatePasswordStrength(password);
+                  const barColor = st.score <= 2 ? 'bg-[#FF7A3D]' : st.score === 3 ? 'bg-amber-400' : 'bg-[#B9FF62]';
+                  return (
+                    <div className="mt-2 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between text-[#9AA39C]">
+                        <span>Password strength</span>
+                        <span className="font-semibold text-[#F4F6F4]">{st.label}</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[#232924] overflow-hidden">
+                        <div className={`h-full transition-all ${barColor}`} style={{ width: `${(st.score / 5) * 100}%` }} />
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[#8A958C]">
+                        <span className={st.checks.length ? 'text-[#B9FF62]' : ''}>10+ chars</span>
+                        <span className={st.checks.upper ? 'text-[#B9FF62]' : ''}>Uppercase</span>
+                        <span className={st.checks.lower ? 'text-[#B9FF62]' : ''}>Lowercase</span>
+                        <span className={st.checks.digit ? 'text-[#B9FF62]' : ''}>Number</span>
+                        <span className={st.checks.symbol ? 'text-[#B9FF62]' : ''}>Symbol</span>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 

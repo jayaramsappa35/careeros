@@ -41,6 +41,9 @@ import { runCareerAI } from './gemini.ts';
 import { monitoringRouter } from './monitoringRoutes.ts';
 import { reportsRouter } from './reportsRoutes.ts';
 import { personalGoalsRouter } from './personalGoalsRoutes.ts';
+import { timeTrackerRouter } from './timeTrackerRoutes.ts';
+import { securityRouter } from './securityRoutes.ts';
+import { mobileUsageRouter } from './mobileUsageRoutes.ts';
 import {
   achievementSchema,
   activitySchema,
@@ -111,6 +114,9 @@ apiRouter.use(requireAuth);
 apiRouter.use(monitoringRouter);
 apiRouter.use(reportsRouter);
 apiRouter.use(personalGoalsRouter);
+apiRouter.use(timeTrackerRouter);
+apiRouter.use(securityRouter);
+apiRouter.use(mobileUsageRouter);
 
 function handleError(res: Response, error: unknown, fallback = 'An unexpected error occurred.'): void {
   console.error(fallback, error);

@@ -188,6 +188,15 @@ export function computeResumeTarget(concepts: GoalConceptRecord[]): GoalConceptR
   return incomplete[0] || concepts[0];
 }
 
+export function computeLastCompletedConcept(concepts: GoalConceptRecord[]): GoalConceptRecord | null {
+  const completed = concepts.filter((c) => c.status === 'Completed');
+  if (completed.length === 0) return null;
+  completed.sort((a, b) =>
+    (b.lastVerifiedAt || b.lastStudiedAt || '').localeCompare(a.lastVerifiedAt || a.lastStudiedAt || ''),
+  );
+  return completed[0];
+}
+
 export function mergeLearningNotesSnapshot(
   existingRaw: Partial<ConceptLearningNotes> | null | undefined,
   incoming: Partial<Omit<ConceptLearningNotes, 'noteHistory' | 'updatedAt'>>,
@@ -402,26 +411,52 @@ export function computeGoalInsights({
 
 export function generateSmartDailyPlan({
   insights,
-  availableMinutes,
+  availableMinutes = 120,
   previousLogs,
 }: {
   insights: GoalInsightSummary[];
   availableMinutes: number;
   previousLogs: GoalDailyLogRecord[];
 }): GoalDailyPlanItem[] {
-  const totalBudget = Math.max(30, Math.min(720, Math.round(availableMinutes)));
+  const totalBudget = Math.max(25, Math.min(720, Math.round(availableMinutes)));
   const count = Math.max(1, insights.length);
 
   // Weight slightly toward goals with more revision/weak concepts
   const weights = insights.map((ins) => {
-    const base = ins.goal.goalKey === 'goal-dsa-cpp' ? 1.25 : ins.goal.goalKey === 'goal-communication' ? 0.75 : ins.goal.goalKey === 'goal-essential-ai' ? 0.65 : 1.15;
+    const base =
+      ins.goal.goalKey === 'goal-dsa-cpp'
+        ? 1.25
+        : ins.goal.goalKey === 'goal-communication'
+          ? 0.75
+          : ins.goal.goalKey === 'goal-essential-ai'
+            ? 0.65
+            : 1.15;
     const weakBoost = ins.revisionDueConcepts > 0 ? 0.25 : 0;
     return base + weakBoost;
   });
   const wSum = weights.reduce((a, b) => a + b, 0) || count;
 
+  // Keep total realistic and never exceed budget when user lowers available time
+  const minFloor = totalBudget >= count * 10 ? 10 : 5;
+  const rawAllocs = insights.map((_, i) =>
+    Math.max(minFloor, Math.round((totalBudget * (weights[i] / wSum)) / 5) * 5),
+  );
+  let sum = rawAllocs.reduce((a, b) => a + b, 0);
+  // Trim largest allocations in 5m steps so total never exceeds user's availableMinutes
+  let guard = 0;
+  while (sum > totalBudget && guard < 100) {
+    guard++;
+    let maxIdx = 0;
+    for (let i = 1; i < rawAllocs.length; i++) {
+      if (rawAllocs[i] > rawAllocs[maxIdx]) maxIdx = i;
+    }
+    if (rawAllocs[maxIdx] <= minFloor) break;
+    rawAllocs[maxIdx] -= 5;
+    sum -= 5;
+  }
+
   return insights.map((ins, i) => {
-    const allocated = Math.max(10, Math.round((totalBudget * (weights[i] / wSum)) / 5) * 5);
+    const allocated = rawAllocs[i];
     const prevLog = previousLogs
       .filter((l) => l.goalId === ins.goal.id && l.pendingActivitiesText.trim())
       .sort((a, b) => b.logDate.localeCompare(a.logDate))[0];

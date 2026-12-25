@@ -40,14 +40,14 @@ export function PageHeader({
   return (
     <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 mb-6">
       <div className="min-w-0">
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#101411] dark:text-[#F4F6F4]">
+        <h1 className="text-[26px] sm:text-3xl font-bold tracking-tight leading-tight text-[#101411] dark:text-[#F4F6F4]">
           {title}
         </h1>
-        <p className="mt-1 text-sm text-[#58635A] dark:text-[#9AA39C] max-w-2xl">
+        <p className="mt-1.5 text-[15px] leading-relaxed text-[#58635A] dark:text-[#A4AEA6] max-w-2xl">
           {subtitle}
         </p>
       </div>
-      {action && <div className="shrink-0 flex items-center gap-2">{action}</div>}
+      {action && <div className="shrink-0 flex flex-wrap items-center gap-2.5">{action}</div>}
     </div>
   );
 }
@@ -60,7 +60,7 @@ export function PrimaryButton({
   return (
     <button
       {...props}
-      className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 rounded-xl bg-[#B9FF62] text-[#0B0D0C] font-semibold text-sm hover:bg-[#a9f24e] active:scale-[0.98] transition disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer ${className}`}
+      className={`inline-flex items-center justify-center gap-2 min-h-[44px] px-4.5 py-2.5 rounded-xl bg-[#B9FF62] text-[#0B0D0C] font-semibold text-[15px] sm:text-sm hover:bg-[#a9f24e] active:scale-[0.98] transition disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer ${className}`}
     >
       {children}
     </button>
@@ -75,7 +75,7 @@ export function SecondaryButton({
   return (
     <button
       {...props}
-      className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 rounded-xl bg-transparent border border-[#D4DBD3] dark:border-[#2C332D] text-[#101411] dark:text-[#E7ECE8] font-medium text-sm hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] active:scale-[0.98] transition disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer ${className}`}
+      className={`inline-flex items-center justify-center gap-2 min-h-[44px] px-4.5 py-2.5 rounded-xl bg-transparent border border-[#D4DBD3] dark:border-[#2C332D] text-[#101411] dark:text-[#E7ECE8] font-medium text-[15px] sm:text-sm hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] active:scale-[0.98] transition disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer ${className}`}
     >
       {children}
     </button>
@@ -180,7 +180,7 @@ export function Field({
 }) {
   return (
     <label className="block">
-      <span className="block text-xs font-medium text-[#4D584F] dark:text-[#A4AEA6] mb-1.5">
+      <span className="block text-sm font-medium text-[#4D584F] dark:text-[#B4BEB6] mb-1.5">
         {label}
       </span>
       {children}
@@ -190,10 +190,10 @@ export function Field({
 }
 
 export const inputClass =
-  'w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#F8FAF7] dark:bg-[#0E110F] border border-[#D4DBD3] dark:border-[#2A312B] text-sm text-[#101411] dark:text-[#F4F6F4] placeholder-[#7B867D] focus:outline-none focus:ring-2 focus:ring-[#B9FF62]/60 focus:border-[#B9FF62] transition';
+  'w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#F8FAF7] dark:bg-[#0E110F] border border-[#D4DBD3] dark:border-[#2A312B] text-base sm:text-sm text-[#101411] dark:text-[#F4F6F4] placeholder-[#7B867D] focus:outline-none focus:ring-2 focus:ring-[#B9FF62]/60 focus:border-[#B9FF62] transition';
 
 export const textareaClass =
-  'w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAF7] dark:bg-[#0E110F] border border-[#D4DBD3] dark:border-[#2A312B] text-sm text-[#101411] dark:text-[#F4F6F4] placeholder-[#7B867D] focus:outline-none focus:ring-2 focus:ring-[#B9FF62]/60 focus:border-[#B9FF62] transition resize-y min-h-[84px]';
+  'w-full px-4 py-3 rounded-xl bg-[#F8FAF7] dark:bg-[#0E110F] border border-[#D4DBD3] dark:border-[#2A312B] text-base sm:text-sm leading-relaxed text-[#101411] dark:text-[#F4F6F4] placeholder-[#7B867D] focus:outline-none focus:ring-2 focus:ring-[#B9FF62]/60 focus:border-[#B9FF62] transition resize-y min-h-[96px]';
 
 export function Modal({
   open,
@@ -230,22 +230,22 @@ export function Modal({
         className={`relative w-full ${wide ? 'sm:max-w-2xl' : 'sm:max-w-lg'} max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#28302A] shadow-2xl`}
       >
         <div className="w-10 h-1 bg-[#CBD4CA] dark:bg-[#323B34] rounded-full mx-auto mt-3 sm:hidden" />
-        <div className="sticky top-0 z-10 flex items-start justify-between gap-4 px-5 py-4 bg-white dark:bg-[#141715] border-b border-[#EAEEE9] dark:border-[#222823]">
-          <div>
-            <h2 className="text-lg font-semibold text-[#101411] dark:text-[#F4F6F4]">{title}</h2>
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-4 px-5 sm:px-6 py-4 sm:py-5 bg-white dark:bg-[#141715] border-b border-[#EAEEE9] dark:border-[#222823]">
+          <div className="min-w-0">
+            <h2 className="text-xl font-bold leading-snug text-[#101411] dark:text-[#F4F6F4]">{title}</h2>
             {subtitle && (
-              <p className="mt-0.5 text-xs text-[#5E6A60] dark:text-[#8E9890]">{subtitle}</p>
+              <p className="mt-1 text-sm leading-relaxed text-[#5E6A60] dark:text-[#9AA39C]">{subtitle}</p>
             )}
           </div>
           <button
             onClick={onClose}
             aria-label="Close dialog"
-            className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[#5E6A60] dark:text-[#9AA39C] hover:bg-[#EAEEE9] dark:hover:bg-[#1E241F] cursor-pointer"
+            className="min-w-[44px] min-h-[44px] shrink-0 rounded-xl flex items-center justify-center text-[#5E6A60] dark:text-[#9AA39C] hover:bg-[#EAEEE9] dark:hover:bg-[#1E241F] cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
-        <div className="p-5 pb-8 sm:pb-5">{children}</div>
+        <div className="p-5 sm:p-6 pb-10 sm:pb-6">{children}</div>
       </div>
     </div>
   );

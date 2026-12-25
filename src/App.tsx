@@ -28,6 +28,8 @@ import { DailyReviewPage } from './pages/DailyReviewPage.tsx';
 import { AccountabilityPage } from './pages/AccountabilityPage.tsx';
 import { ReportsPage } from './pages/ReportsPage.tsx';
 import { EvidencePage } from './pages/EvidencePage.tsx';
+import { TimeTrackerPage } from './pages/TimeTrackerPage.tsx';
+import { MobileUsagePage } from './pages/MobileUsagePage.tsx';
 import {
   applyNativeSystemBars,
   attachNativeBackButton,
@@ -133,6 +135,8 @@ function AppShell() {
         <Route path="/communication" element={<CommunicationPage onDataChanged={bump} />} />
         <Route path="/networking" element={<NetworkingPage onDataChanged={bump} />} />
         <Route path="/goals" element={<GoalsPage onDataChanged={bump} />} />
+        <Route path="/time-tracker" element={<TimeTrackerPage onDataChanged={bump} />} />
+        <Route path="/mobile-usage" element={<MobileUsagePage onDataChanged={bump} />} />
         <Route path="/knowledge" element={<KnowledgePage />} />
         <Route path="/resumes" element={<ResumesPage />} />
         <Route path="/daily-review" element={<DailyReviewPage onDataChanged={bump} />} />

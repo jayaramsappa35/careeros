@@ -37,39 +37,44 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Validate backend API base URL variable
         run: |
           if [ -z "$VITE_API_BASE_URL" ]; then
-            echo "::warning::VITE_API_BASE_URL repository variable is not set. Bundled APK API calls will target https://localhost until you set VITE_API_BASE_URL under Settings -> Secrets and variables -> Actions -> Variables."
+            echo "::notice::VITE_API_BASE_URL repository variable is not set. Bundled APK API calls will target https://localhost until you set VITE_API_BASE_URL under Settings -> Secrets and variables -> Actions -> Variables."
           else
             echo "Target CareerOS backend URL: $VITE_API_BASE_URL"
           fi
 
-      - name: Setup Node.js 24 (required by Capacitor CLI v9)
+      - name: Setup Node.js 24 (>=24.12.0 for Capacitor CLI v9 and Firebase)
         uses: actions/setup-node@v7
         with:
-          node-version: '24'
+          node-version: '>=24.12.0 <25'
+          package-manager-cache: false
 
       - name: Setup Java 21 (Android Studio toolchain)
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '21'
+          problem-matcher: false
 
       - name: Setup Android SDK command-line tools
         uses: android-actions/setup-android@v4
 
       - name: Setup Gradle caching
         uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Install project dependencies
         run: |
           if [ -f package-lock.json ]; then
-            npm ci
+            npm ci --legacy-peer-deps --no-audit --no-fund
           else
-            npm install --no-audit --no-fund --legacy-peer-deps
+            npm install --legacy-peer-deps --no-audit --no-fund
           fi
 
       - name: Type-check application
@@ -89,15 +94,21 @@ jobs:
 
       - name: Configure Android permissions, obsidian launch theme, and launcher icons
         run: |
-          node <<'EOF'
+          node --input-type=commonjs <<'EOF'
           const fs = require('fs');
           const path = require('path');
           const { execFileSync } = require('child_process');
 
-          // 1. Add required permissions for offline cloud sync and local accountability notifications
+          // 1. Add required permissions for offline cloud sync, local notifications, and opt-in UsageStats
           const manifestPath = path.join('android', 'app', 'src', 'main', 'AndroidManifest.xml');
           if (fs.existsSync(manifestPath)) {
             let manifest = fs.readFileSync(manifestPath, 'utf8');
+            if (!manifest.includes('xmlns:tools=')) {
+              manifest = manifest.replace(
+                '<manifest ',
+                '<manifest xmlns:tools="http://schemas.android.com/tools" ',
+              );
+            }
             const permissions = [
               'android.permission.INTERNET',
               'android.permission.POST_NOTIFICATIONS',
@@ -111,36 +122,228 @@ jobs:
                 manifest = manifest.replace('</manifest>', `${tag}\n</manifest>`);
               }
             }
+            // Opt-in Android Usage Access permission: only used after user grants access in Settings
+            if (!manifest.includes('android.permission.PACKAGE_USAGE_STATS')) {
+              const usageTag =
+                '    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />';
+              manifest = manifest.replace('</manifest>', `${usageTag}\n</manifest>`);
+            }
             fs.writeFileSync(manifestPath, manifest, 'utf8');
+          }
+
+          // 1b. Write native Capacitor plugin CareerOSUsageStatsPlugin (aggregate foreground time only)
+          const javaBaseDir = path.join('android', 'app', 'src', 'main', 'java');
+          if (fs.existsSync(javaBaseDir)) {
+            const findMainActivity = (dir) => {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) {
+                  const found = findMainActivity(full);
+                  if (found) return found;
+                } else if (ent.name === 'MainActivity.java') {
+                  return full;
+                }
+              }
+              return null;
+            };
+            const mainActivityPath = findMainActivity(javaBaseDir);
+            if (mainActivityPath) {
+              let mainActivity = fs.readFileSync(mainActivityPath, 'utf8');
+              const pkgMatch = mainActivity.match(/^\s*package\s+([a-zA-Z0-9_.]+)\s*;/m);
+              const pkgName = pkgMatch ? pkgMatch[1] : 'app.careeros.mobile';
+              const pluginDir = path.dirname(mainActivityPath);
+              const pluginPath = path.join(pluginDir, 'CareerOSUsageStatsPlugin.java');
+              const pluginJava = `package ${pkgName};
+
+          import android.app.AppOpsManager;
+          import android.app.usage.UsageStats;
+          import android.app.usage.UsageStatsManager;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.ApplicationInfo;
+          import android.content.pm.PackageManager;
+          import android.os.Process;
+          import android.provider.Settings;
+          import com.getcapacitor.JSArray;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.text.SimpleDateFormat;
+          import java.util.Calendar;
+          import java.util.Date;
+          import java.util.HashMap;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+
+          @CapacitorPlugin(name = "CareerOSUsageStats")
+          public class CareerOSUsageStatsPlugin extends Plugin {
+              private boolean hasUsageAccess() {
+                  Context context = getContext();
+                  AppOpsManager appOps = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
+                  if (appOps == null) return false;
+                  int mode = appOps.unsafeCheckOpNoThrow(
+                      AppOpsManager.OPSTR_GET_USAGE_STATS,
+                      Process.myUid(),
+                      context.getPackageName()
+                  );
+                  return mode == AppOpsManager.MODE_ALLOWED;
+              }
+
+              @PluginMethod
+              public void checkPermission(PluginCall call) {
+                  JSObject ret = new JSObject();
+                  ret.put("granted", hasUsageAccess());
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void openUsageSettings(PluginCall call) {
+                  try {
+                      Intent intent = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      getContext().startActivity(intent);
+                      JSObject ret = new JSObject();
+                      ret.put("opened", true);
+                      call.resolve(ret);
+                  } catch (Exception e) {
+                      JSObject ret = new JSObject();
+                      ret.put("opened", false);
+                      call.resolve(ret);
+                  }
+              }
+
+              @PluginMethod
+              public void getDailyUsage(PluginCall call) {
+                  JSObject ret = new JSObject();
+                  JSArray records = new JSArray();
+                  if (!hasUsageAccess()) {
+                      ret.put("records", records);
+                      call.resolve(ret);
+                      return;
+                  }
+                  String dateStr = call.getString("date");
+                  try {
+                      SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+                      Calendar cal = Calendar.getInstance();
+                      if (dateStr != null && dateStr.matches("\\\\d{4}-\\\\d{2}-\\\\d{2}")) {
+                          Date parsed = fmt.parse(dateStr);
+                          if (parsed != null) cal.setTime(parsed);
+                      } else {
+                          dateStr = fmt.format(cal.getTime());
+                      }
+                      cal.set(Calendar.HOUR_OF_DAY, 0);
+                      cal.set(Calendar.MINUTE, 0);
+                      cal.set(Calendar.SECOND, 0);
+                      cal.set(Calendar.MILLISECOND, 0);
+                      long startMs = cal.getTimeInMillis();
+                      long endMs = Math.min(System.currentTimeMillis(), startMs + 86400000L);
+                      if (endMs <= startMs) {
+                          ret.put("records", records);
+                          call.resolve(ret);
+                          return;
+                      }
+
+                      Context ctx = getContext();
+                      UsageStatsManager usm = (UsageStatsManager) ctx.getSystemService(Context.USAGE_STATS_SERVICE);
+                      PackageManager pm = ctx.getPackageManager();
+                      if (usm == null) {
+                          ret.put("records", records);
+                          call.resolve(ret);
+                          return;
+                      }
+
+                      // Aggregate foreground duration per package ONLY — no messages, URLs, or screen content.
+                      List<UsageStats> stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startMs, endMs);
+                      Map<String, Long> totals = new HashMap<>();
+                      if (stats != null) {
+                          for (UsageStats s : stats) {
+                              long fg = s.getTotalTimeInForeground();
+                              if (fg >= 60000L) {
+                                  totals.put(s.getPackageName(), totals.getOrDefault(s.getPackageName(), 0L) + fg);
+                              }
+                          }
+                      }
+                      for (Map.Entry<String, Long> entry : totals.entrySet()) {
+                          String pkg = entry.getKey();
+                          long mins = Math.round(entry.getValue() / 60000.0);
+                          if (mins <= 0 || mins > 1440) continue;
+                          String appLabel = pkg;
+                          try {
+                              ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                              CharSequence lbl = pm.getApplicationLabel(ai);
+                              if (lbl != null) appLabel = lbl.toString();
+                          } catch (Exception ignored) {}
+                          JSObject item = new JSObject();
+                          item.put("packageName", pkg);
+                          item.put("appName", appLabel);
+                          item.put("durationMinutes", mins);
+                          item.put("usageDate", dateStr);
+                          records.put(item);
+                      }
+                  } catch (Exception ignored) {}
+                  ret.put("records", records);
+                  call.resolve(ret);
+              }
+          }
+          `.replace(/^          /gm, '');
+              fs.writeFileSync(pluginPath, pluginJava, 'utf8');
+
+              if (!mainActivity.includes('CareerOSUsageStatsPlugin.class')) {
+                if (!mainActivity.includes('import android.os.Bundle;')) {
+                  mainActivity = mainActivity.replace(
+                    `package ${pkgName};`,
+                    `package ${pkgName};\n\nimport android.os.Bundle;`,
+                  );
+                }
+                if (mainActivity.includes('super.onCreate(savedInstanceState);')) {
+                  mainActivity = mainActivity.replace(
+                    'super.onCreate(savedInstanceState);',
+                    'registerPlugin(CareerOSUsageStatsPlugin.class);\n        super.onCreate(savedInstanceState);',
+                  );
+                } else {
+                  mainActivity = mainActivity.replace(
+                    /public class MainActivity extends BridgeActivity\s*\{/,
+                    'public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(CareerOSUsageStatsPlugin.class);\n        super.onCreate(savedInstanceState);\n    }',
+                  );
+                }
+                fs.writeFileSync(mainActivityPath, mainActivity, 'utf8');
+              }
+            }
           }
 
           // 2. Match native window/status/navigation bars to obsidian #0B0D0C to avoid white launch flash
           const stylesPath = path.join('android', 'app', 'src', 'main', 'res', 'values', 'styles.xml');
           if (fs.existsSync(stylesPath)) {
             let styles = fs.readFileSync(stylesPath, 'utf8');
-            if (!styles.includes('android:windowBackground')) {
-              const themeItems =
+            styles = styles.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/g, (full, attrs, body) => {
+              if (body.includes('android:windowBackground')) return full;
+              const items =
                 '        <item name="android:windowBackground">#0B0D0C</item>\n' +
                 '        <item name="android:statusBarColor">#0B0D0C</item>\n' +
-                '        <item name="android:navigationBarColor">#0B0D0C</item>\n' +
-                '    </style>';
-              styles = styles.replace(/<\/style>/g, themeItems);
-              fs.writeFileSync(stylesPath, styles, 'utf8');
-            }
+                '        <item name="android:navigationBarColor">#0B0D0C</item>\n';
+              return `<style${attrs}>${body}${items}    </style>`;
+            });
+            fs.writeFileSync(stylesPath, styles, 'utf8');
           }
 
-          // 3. Convert CareerOS icon into properly sized PNG launcher icons (prevents AAPT2 duplicate resource errors)
+          // 3. Convert CareerOS icon into properly sized PNG launcher icons (prefer ImageMagick 7 `magick` to avoid IMv7 deprecation warnings)
           const iconSrc = path.join('src', 'assets', 'images', 'careeros_app_icon_1798127087840.jpg');
           const resDir = path.join('android', 'app', 'src', 'main', 'res');
           if (fs.existsSync(iconSrc) && fs.existsSync(resDir)) {
-            let hasConvert = false;
-            try {
-              execFileSync('convert', ['-version'], { stdio: 'ignore' });
-              hasConvert = true;
-            } catch {
-              hasConvert = false;
+            let imageCmd = null;
+            for (const candidate of ['magick', 'convert']) {
+              try {
+                execFileSync(candidate, ['-version'], { stdio: 'ignore' });
+                imageCmd = candidate;
+                break;
+              } catch {
+                // try next candidate
+              }
             }
-            if (hasConvert) {
+            if (imageCmd) {
               const sizes = {
                 'mipmap-mdpi': '48x48',
                 'mipmap-hdpi': '72x72',
@@ -152,7 +355,7 @@ jobs:
                 const targetDir = path.join(resDir, dir);
                 if (fs.existsSync(targetDir)) {
                   for (const name of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
-                    execFileSync('convert', [
+                    execFileSync(imageCmd, [
                       iconSrc,
                       '-resize',
                       `${size}^`,
@@ -173,19 +376,27 @@ jobs:
 
       - name: Install required Android SDK platform and build-tools
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
+          set +o pipefail
+          { yes || true; } | sdkmanager --licenses >/dev/null 2>&1 || true
           COMPILE_SDK=$(grep -oE 'compileSdkVersion\s*=\s*[0-9]+' android/variables.gradle 2>/dev/null | grep -oE '[0-9]+' | head -n1 || true)
           if [ -z "$COMPILE_SDK" ]; then
             COMPILE_SDK=$(grep -oE 'compileSdkVersion\s*\)\s*:\s*[0-9]+|compileSdkVersion\s*:\s*[0-9]+' node_modules/@capacitor/android/capacitor/build.gradle 2>/dev/null | grep -oE '[0-9]+' | head -n1 || true)
           fi
           TARGET_SDK="${COMPILE_SDK:-37}"
           echo "Detected target Android compileSdk: $TARGET_SDK"
-          sdkmanager "platform-tools" "platforms;android-${TARGET_SDK}" || \
-            sdkmanager --channel=1 "platform-tools" "platforms;android-${TARGET_SDK}" || true
+          INSTALLED=$(sdkmanager --list_installed 2>/dev/null || true)
+          if ! echo "$INSTALLED" | grep -q "platforms;android-${TARGET_SDK} "; then
+            sdkmanager "platform-tools" "platforms;android-${TARGET_SDK}" || \
+              sdkmanager --channel=1 "platform-tools" "platforms;android-${TARGET_SDK}"
+          else
+            echo "Android platform android-${TARGET_SDK} already installed."
+          fi
           BUILD_TOOLS=$(sdkmanager --list 2>/dev/null | grep -oE "build-tools;${TARGET_SDK}\.[0-9]+\.[0-9]+" | sort -V | tail -n1 || true)
-          if [ -n "$BUILD_TOOLS" ]; then
+          if [ -n "$BUILD_TOOLS" ] && ! echo "$INSTALLED" | grep -q "${BUILD_TOOLS} "; then
             echo "Installing $BUILD_TOOLS"
-            sdkmanager "$BUILD_TOOLS" || true
+            sdkmanager "$BUILD_TOOLS"
+          elif [ -n "$BUILD_TOOLS" ]; then
+            echo "$BUILD_TOOLS already installed."
           fi
 
       - name: Prepare optional signing keystore
@@ -216,7 +427,7 @@ jobs:
         run: |
           chmod +x gradlew
           if [ "$SIGNED" = "true" ] && [ "$INPUT_BUILD_TYPE" = "release" ]; then
-            ./gradlew --no-daemon --stacktrace assembleRelease \
+            ./gradlew --no-daemon --warning-mode=summary --stacktrace assembleRelease \
               -Pandroid.injected.signing.store.file="$(pwd)/app/careeros-signing.jks" \
               -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
               -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
@@ -224,7 +435,7 @@ jobs:
             echo "APK_PATH=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
             echo "ARTIFACT_NAME=careeros-android-release-apk" >> "$GITHUB_ENV"
           elif [ "$SIGNED" = "true" ]; then
-            ./gradlew --no-daemon --stacktrace assembleDebug \
+            ./gradlew --no-daemon --warning-mode=summary --stacktrace assembleDebug \
               -Pandroid.injected.signing.store.file="$(pwd)/app/careeros-signing.jks" \
               -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
               -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
@@ -232,7 +443,7 @@ jobs:
             echo "APK_PATH=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
             echo "ARTIFACT_NAME=careeros-android-debug-apk" >> "$GITHUB_ENV"
           else
-            ./gradlew --no-daemon --stacktrace assembleDebug
+            ./gradlew --no-daemon --warning-mode=summary --stacktrace assembleDebug
             echo "APK_PATH=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
             echo "ARTIFACT_NAME=careeros-android-debug-apk" >> "$GITHUB_ENV"
           fi
@@ -247,7 +458,7 @@ jobs:
         run: rm -f android/app/careeros-signing.jks
 
       - name: Upload downloadable APK artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: ${{ env.APK_PATH }}

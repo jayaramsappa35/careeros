@@ -36,6 +36,7 @@ export const profiles = pgTable('profiles', {
   portfolioUrl: text('portfolio_url').default('').notNull(),
   weeklyStudyGoalHours: integer('weekly_study_goal_hours').default(10).notNull(),
   themePreference: text('theme_preference').default('dark').notNull(),
+  goalSeedVersion: integer('goal_seed_version').default(0).notNull(),
   archivedAt: timestamp('archived_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -1182,12 +1183,14 @@ export const goalConcepts = pgTable(
     simpleExplanation: text('simple_explanation').default('').notNull(),
     whyLearn: text('why_learn').default('').notNull(),
     smallerConceptsJson: jsonb('smaller_concepts_json').default([]).notNull(),
+    prerequisitesJson: jsonb('prerequisites_json').default([]).notNull(),
     practicalExamplesJson: jsonb('practical_examples_json').default([]).notNull(),
     exercisesJson: jsonb('exercises_json').default([]).notNull(),
     commonMistakesJson: jsonb('common_mistakes_json').default([]).notNull(),
     expectedOutcome: text('expected_outcome').default('').notNull(),
     outcomeChecklistJson: jsonb('outcome_checklist_json').default([]).notNull(),
     completionCriteriaJson: jsonb('completion_criteria_json').default([]).notNull(),
+    assessmentsJson: jsonb('assessments_json').default([]).notNull(),
     miniCheckQuestion: text('mini_check_question').default('').notNull(),
     miniCheckOptionsJson: jsonb('mini_check_options_json').default([]).notNull(),
     miniCheckCorrectIndex: integer('mini_check_correct_index').default(0).notNull(),
@@ -1291,4 +1294,126 @@ export const goalDailyPlans = pgTable(
   (t) => [uniqueIndex('goal_daily_plans_user_date_uq').on(t.userId, t.planDate)],
 );
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 24-HOUR DAILY TIME TRACKER & FIVE-CATEGORY PROGRESS SYSTEM
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const hourlyTimeEntries = pgTable(
+  'hourly_time_entries',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    entryDate: text('entry_date').notNull(), // YYYY-MM-DD in Asia/Kolkata
+    hourSlot: integer('hour_slot').notNull(), // 0..23
+    entryStatus: text('entry_status').default('logged').notNull(), // 'logged' | 'unavailable' | 'unrecorded'
+    category: text('category').notNull(), // One of the 5 fixed categories
+    activityName: text('activity_name').default('').notNull(),
+    description: text('description').default('').notNull(),
+    durationMinutes: integer('duration_minutes').default(0).notNull(), // 0..60
+    startTime: text('start_time').default('').notNull(), // optional HH:MM
+    endTime: text('end_time').default('').notNull(), // optional HH:MM
+    source: text('source').default('manual').notNull(), // 'manual' | 'automatic'
+    linkedGoalId: uuid('linked_goal_id').references(() => careerGoals.id, { onDelete: 'set null' }),
+    linkedConceptId: uuid('linked_concept_id').references(() => goalConcepts.id, { onDelete: 'set null' }),
+    changeHistoryJson: jsonb('change_history_json').default([]).notNull(),
+    clientMutationId: text('client_mutation_id').unique(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('hourly_time_entries_user_date_idx').on(t.userId, t.entryDate),
+    index('hourly_time_entries_user_date_hour_idx').on(t.userId, t.entryDate, t.hourSlot),
+    index('hourly_time_entries_user_cat_date_idx').on(t.userId, t.category, t.entryDate),
+  ],
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PERSONAL MOBILE ACTIVITY TRACKING (OPT-IN ANDROID USAGESTATS + MANUAL)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const mobileUsageSettings = pgTable('mobile_usage_settings', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  trackingEnabled: boolean('tracking_enabled').default(false).notNull(),
+  permissionStatus: text('permission_status').default('not-granted').notNull(), // 'granted' | 'not-granted' | 'unavailable-web'
+  autoSyncEnabled: boolean('auto_sync_enabled').default(false).notNull(),
+  dailyScreenLimitMinutes: integer('daily_screen_limit_minutes').default(180).notNull(),
+  appCategoryRulesJson: jsonb('app_category_rules_json').default({}).notNull(), // Record<packageName, { category: string; isLearning: boolean }>
+  lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const mobileUsageRecords = pgTable(
+  'mobile_usage_records',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    usageDate: text('usage_date').notNull(), // YYYY-MM-DD in Asia/Kolkata
+    hourSlot: integer('hour_slot'), // nullable 0..23 when hourly breakdown is available
+    packageName: text('package_name').default('').notNull(),
+    appName: text('app_name').notNull(),
+    category: text('category').default('Others').notNull(),
+    isLearning: boolean('is_learning').default(false).notNull(),
+    durationMinutes: integer('duration_minutes').default(0).notNull(),
+    startTime: text('start_time').default('').notNull(),
+    endTime: text('end_time').default('').notNull(),
+    source: text('source').default('manual').notNull(), // 'automatic' | 'manual'
+    notes: text('notes').default('').notNull(),
+    linkedGoalId: uuid('linked_goal_id').references(() => careerGoals.id, { onDelete: 'set null' }),
+    clientMutationId: text('client_mutation_id').unique(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('mobile_usage_user_date_idx').on(t.userId, t.usageDate),
+    index('mobile_usage_user_app_idx').on(t.userId, t.appName),
+    index('mobile_usage_user_cat_idx').on(t.userId, t.category, t.usageDate),
+  ],
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ACCOUNT PRIVACY, TWO-FACTOR AUTHENTICATION & DEVICE SESSION MANAGEMENT
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const userSecuritySettings = pgTable('user_security_settings', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  idleTimeoutMinutes: integer('idle_timeout_minutes').default(60).notNull(),
+  twoFactorEnabled: boolean('two_factor_enabled').default(false).notNull(),
+  totpSecretEnc: text('totp_secret_enc').default('').notNull(), // AES-256-GCM encrypted base32 secret
+  totpPendingSecretEnc: text('totp_pending_secret_enc').default('').notNull(),
+  recoveryCodesHashJson: jsonb('recovery_codes_hash_json').default([]).notNull(), // SHA-256 hashed single-use codes
+  requireMfaForSensitive: boolean('require_mfa_for_sensitive').default(false).notNull(),
+  last2faVerifiedAt: timestamp('last_2fa_verified_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    sessionKeyHash: text('session_key_hash').notNull().unique(), // SHA-256 hash of client-held opaque key
+    deviceLabel: text('device_label').default('Web Browser').notNull(),
+    browserOrOs: text('browser_or_os').default('').notNull(),
+    ipMasked: text('ip_masked').default('').notNull(),
+    isRevoked: boolean('is_revoked').default(false).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    lastActiveAt: timestamp('last_active_at', { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('user_sessions_user_idx').on(t.userId),
+    index('user_sessions_user_active_idx').on(t.userId, t.isRevoked),
+  ],
+);
 

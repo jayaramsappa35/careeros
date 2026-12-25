@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   BarChart3,
   BookOpen,
   CalendarClock,
@@ -20,7 +24,16 @@ import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
-import { computeGoalInsights, getTodayInTimezone } from '../lib/personalGoalsEngine.ts';
+import {
+  computeGoalInsights,
+  computeLastCompletedConcept,
+  computeResumeTarget,
+  getTodayInTimezone,
+} from '../lib/personalGoalsEngine.ts';
+import {
+  enqueuePgMutation,
+  mirrorPersonalGoalsSnapshot,
+} from '../lib/personalGoalsOfflineSync.ts';
 import {
   cacheSnapshot,
   fetchWithOfflineCache,
@@ -34,6 +47,7 @@ import type {
   PersonalGoalsState,
 } from '../types/personalGoals.ts';
 import {
+  ConfirmModal,
   ErrorBanner,
   Field,
   Modal,
@@ -100,6 +114,20 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const [cOutcome, setCOutcome] = useState('');
   const [cExercise, setCExercise] = useState('');
 
+  // Dynamic personal goal CRUD / archive / delete state
+  const [pgGoalModalOpen, setPgGoalModalOpen] = useState(false);
+  const [editingPgGoalId, setEditingPgGoalId] = useState<string | null>(null);
+  const [pgTitle, setPgTitle] = useState('');
+  const [pgDescription, setPgDescription] = useState('');
+  const [pgCategory, setPgCategory] = useState('Personal Goal');
+  const [pgPriority, setPgPriority] = useState<'Critical' | 'High' | 'Medium' | 'Low'>('High');
+  const [pgStatus, setPgStatus] = useState<'Active' | 'Paused' | 'Completed'>('Active');
+  const [pgTargetDate, setPgTargetDate] = useState('');
+  const [pgInitialStage, setPgInitialStage] = useState('Stage 1: Foundations');
+  const [deleteGoalTarget, setDeleteGoalTarget] = useState<{ id: string; title: string } | null>(null);
+  const [deleteStageTarget, setDeleteStageTarget] = useState<{ id: string; title: string } | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+
   // Legacy/custom career goal modal state
   const [openAddCustom, setOpenAddCustom] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -123,6 +151,9 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
       ]);
       if (!pgRes.ok) throw new Error(`Failed to load personal goals (HTTP ${pgRes.status}).`);
       const pgData = (await pgRes.json()) as PersonalGoalsState;
+      if (pgRes.headers.get('x-careeros-source') !== 'local-db') {
+        mirrorPersonalGoalsSnapshot(userId, pgData).catch(() => {});
+      }
       setPgState(pgData);
       setSelectedGoalId((prev) => prev || pgData.goals[0]?.id || '');
 
@@ -157,6 +188,7 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   }, [searchParams, pgState, setSearchParams]);
 
   const goals = pgState?.goals || [];
+  const archivedGoals = pgState?.archivedGoals || [];
   const stages = pgState?.stages || [];
   const concepts = pgState?.concepts || [];
   const verifications = pgState?.verifications || [];
@@ -203,7 +235,8 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
 
   // Concept & Stage API mutations
   const handlePatchConcept = async (id: string, patch: Record<string, unknown>) => {
-    const res = await authFetch(`/api/v1/personal-goals/concepts/${encodeURIComponent(id)}`, {
+    const path = `/api/v1/personal-goals/concepts/${encodeURIComponent(id)}`;
+    const res = await authFetch(path, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
@@ -212,20 +245,31 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
       toast.error('Could not update concept.');
       return;
     }
-    toast.success('Concept updated.');
+    if (res.headers.get('x-careeros-source') === 'local-db') {
+      await enqueuePgMutation(userId, { method: 'PATCH', path, body: patch, label: 'Concept update' });
+      toast.info('Saved offline — will sync when online');
+    } else {
+      toast.success('Concept updated.');
+    }
     await loadAll();
     onDataChanged();
   };
 
   const handleDeleteConcept = async (id: string) => {
-    const res = await authFetch(`/api/v1/personal-goals/concepts/${encodeURIComponent(id)}`, {
+    const path = `/api/v1/personal-goals/concepts/${encodeURIComponent(id)}`;
+    const res = await authFetch(path, {
       method: 'DELETE',
     });
     if (!res.ok) {
       toast.error('Could not delete concept.');
       return;
     }
-    toast.success('Concept removed.');
+    if (res.headers.get('x-careeros-source') === 'local-db') {
+      await enqueuePgMutation(userId, { method: 'DELETE', path, label: 'Delete concept' });
+      toast.info('Removed offline — will sync when online');
+    } else {
+      toast.success('Concept removed.');
+    }
     await loadAll();
     onDataChanged();
   };
@@ -246,14 +290,20 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
     error?: string;
   }> => {
     try {
-      const res = await authFetch(`/api/v1/personal-goals/concepts/${encodeURIComponent(id)}/verify`, {
+      const path = `/api/v1/personal-goals/concepts/${encodeURIComponent(id)}/verify`;
+      const res = await authFetch(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) return { error: data.error || 'Verification failed.' };
-      toast.success(`Concept status updated: ${data.verification?.resultingStatus}`);
+      if (res.headers.get('x-careeros-source') === 'local-db') {
+        await enqueuePgMutation(userId, { method: 'POST', path, body: payload, label: 'Concept verification' });
+        toast.info('Verification saved offline — will sync when online');
+      } else {
+        toast.success(`Concept status updated: ${data.verification?.resultingStatus}`);
+      }
       await loadAll();
       onDataChanged();
       return {
@@ -269,20 +319,26 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const handleAddStage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedGoal || !stageTitle.trim()) return;
+    const payload = {
+      goalId: selectedGoal.id,
+      title: stageTitle.trim(),
+      summary: stageSummary.trim(),
+    };
     const res = await authFetch('/api/v1/personal-goals/stages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        goalId: selectedGoal.id,
-        title: stageTitle.trim(),
-        summary: stageSummary.trim(),
-      }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
       toast.error('Could not add stage.');
       return;
     }
-    toast.success('Stage added to roadmap.');
+    if (res.headers.get('x-careeros-source') === 'local-db') {
+      await enqueuePgMutation(userId, { method: 'POST', path: '/api/v1/personal-goals/stages', body: payload, label: 'Add stage' });
+      toast.info('Saved offline — will sync when online');
+    } else {
+      toast.success('Stage added to roadmap.');
+    }
     setStageTitle('');
     setStageSummary('');
     setAddStageOpen(false);
@@ -292,43 +348,203 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const handlePatchStage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStageId || !editStageTitle.trim()) return;
-    const res = await authFetch(`/api/v1/personal-goals/stages/${encodeURIComponent(editingStageId)}`, {
+    const path = `/api/v1/personal-goals/stages/${encodeURIComponent(editingStageId)}`;
+    const payload = {
+      title: editStageTitle.trim(),
+      summary: editStageSummary.trim(),
+    };
+    const res = await authFetch(path, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: editStageTitle.trim(),
-        summary: editStageSummary.trim(),
-      }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
       toast.error('Could not update stage.');
       return;
     }
-    toast.success('Stage updated.');
+    if (res.headers.get('x-careeros-source') === 'local-db') {
+      await enqueuePgMutation(userId, { method: 'PATCH', path, body: payload, label: 'Update stage' });
+      toast.info('Saved offline — will sync when online');
+    } else {
+      toast.success('Stage updated.');
+    }
     setEditingStageId(null);
+    await loadAll();
+  };
+
+  const resetPgGoalForm = () => {
+    setEditingPgGoalId(null);
+    setPgTitle('');
+    setPgDescription('');
+    setPgCategory('Personal Goal');
+    setPgPriority('High');
+    setPgStatus('Active');
+    setPgTargetDate('');
+    setPgInitialStage('Stage 1: Foundations');
+  };
+
+  const handleSavePgGoal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pgTitle.trim()) return;
+    if (editingPgGoalId) {
+      const path = `/api/v1/personal-goals/goals/${encodeURIComponent(editingPgGoalId)}`;
+      const payload = {
+        title: pgTitle.trim(),
+        description: pgDescription.trim(),
+        category: pgCategory.trim() || 'Personal Goal',
+        priority: pgPriority,
+        status: pgStatus,
+        targetDate: pgTargetDate,
+      };
+      const res = await authFetch(path, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        toast.error(d.error || 'Could not update goal.');
+        return;
+      }
+      toast.success('Goal updated.');
+    } else {
+      const payload = {
+        title: pgTitle.trim(),
+        description: pgDescription.trim(),
+        category: pgCategory.trim() || 'Personal Goal',
+        priority: pgPriority,
+        targetDate: pgTargetDate,
+        initialStageTitle: pgInitialStage.trim() || 'Stage 1: Foundations',
+      };
+      const res = await authFetch('/api/v1/personal-goals/goals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        toast.error(d.error || 'Could not create goal.');
+        return;
+      }
+      const created = await res.json().catch(() => ({}));
+      if (created?.goal?.id) setSelectedGoalId(created.goal.id);
+      toast.success('New learning goal created.');
+    }
+    setPgGoalModalOpen(false);
+    resetPgGoalForm();
+    await loadAll();
+    onDataChanged();
+  };
+
+  const handleArchivePgGoal = async (goalId: string, archive: boolean) => {
+    const res = await authFetch(`/api/v1/personal-goals/goals/${encodeURIComponent(goalId)}/archive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archive }),
+    });
+    if (!res.ok) {
+      toast.error(archive ? 'Could not archive goal.' : 'Could not restore goal.');
+      return;
+    }
+    toast.success(archive ? 'Goal archived.' : 'Goal restored to active list.');
+    if (archive && selectedGoalId === goalId) setSelectedGoalId('');
+    await loadAll();
+    onDataChanged();
+  };
+
+  const handleConfirmDeletePgGoal = async () => {
+    if (!deleteGoalTarget) return;
+    const res = await authFetch(`/api/v1/personal-goals/goals/${encodeURIComponent(deleteGoalTarget.id)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      toast.error('Could not delete goal.');
+      return;
+    }
+    toast.success('Goal deleted.');
+    if (selectedGoalId === deleteGoalTarget.id) setSelectedGoalId('');
+    setDeleteGoalTarget(null);
+    await loadAll();
+    onDataChanged();
+  };
+
+  const handleConfirmDeleteStage = async () => {
+    if (!deleteStageTarget) return;
+    const res = await authFetch(`/api/v1/personal-goals/stages/${encodeURIComponent(deleteStageTarget.id)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      toast.error('Could not delete stage.');
+      return;
+    }
+    toast.success('Stage deleted.');
+    setDeleteStageTarget(null);
+    await loadAll();
+    onDataChanged();
+  };
+
+  const handleMoveStage = async (idx: number, direction: -1 | 1) => {
+    const targetIdx = idx + direction;
+    if (targetIdx < 0 || targetIdx >= selectedGoalStages.length) return;
+    const reordered = selectedGoalStages.slice();
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(targetIdx, 0, moved);
+    const res = await authFetch('/api/v1/personal-goals/stages/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderedIds: reordered.map((s) => s.id) }),
+    });
+    if (!res.ok) {
+      toast.error('Could not reorder stages.');
+      return;
+    }
+    await loadAll();
+  };
+
+  const handleMoveConcept = async (stageConcepts: typeof concepts, idx: number, direction: -1 | 1) => {
+    const targetIdx = idx + direction;
+    if (targetIdx < 0 || targetIdx >= stageConcepts.length) return;
+    const reordered = stageConcepts.slice();
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(targetIdx, 0, moved);
+    const res = await authFetch('/api/v1/personal-goals/concepts/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderedIds: reordered.map((c) => c.id) }),
+    });
+    if (!res.ok) {
+      toast.error('Could not reorder concepts.');
+      return;
+    }
     await loadAll();
   };
 
   const handleAddConcept = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedGoal || !addConceptStageId || !cTitle.trim() || !cOutcome.trim()) return;
+    const payload = {
+      goalId: selectedGoal.id,
+      stageId: addConceptStageId,
+      title: cTitle.trim(),
+      simpleExplanation: cExplain.trim(),
+      expectedOutcome: cOutcome.trim(),
+      exercises: cExercise.trim() ? [cExercise.trim()] : [],
+    };
     const res = await authFetch('/api/v1/personal-goals/concepts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        goalId: selectedGoal.id,
-        stageId: addConceptStageId,
-        title: cTitle.trim(),
-        simpleExplanation: cExplain.trim(),
-        expectedOutcome: cOutcome.trim(),
-        exercises: cExercise.trim() ? [cExercise.trim()] : [],
-      }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
       toast.error('Could not add concept.');
       return;
     }
-    toast.success('Concept added.');
+    if (res.headers.get('x-careeros-source') === 'local-db') {
+      await enqueuePgMutation(userId, { method: 'POST', path: '/api/v1/personal-goals/concepts', body: payload, label: 'Add concept' });
+      toast.info('Saved offline — will sync when online');
+    } else {
+      toast.success('Concept added.');
+    }
     setCTitle('');
     setCExplain('');
     setCOutcome('');
@@ -348,7 +564,12 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
       toast.error('Could not save daily log.');
       return;
     }
-    toast.success(`Saved daily log for ${payload.logDate}.`);
+    if (res.headers.get('x-careeros-source') === 'local-db') {
+      await enqueuePgMutation(userId, { method: 'PUT', path: '/api/v1/personal-goals/daily-log', body: payload, label: `Daily log (${payload.logDate})` });
+      toast.info('Log saved offline — will sync when online');
+    } else {
+      toast.success(`Saved daily log for ${payload.logDate}.`);
+    }
     await loadAll();
     onDataChanged();
   };
@@ -363,7 +584,12 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
       toast.error('Could not save daily plan.');
       return;
     }
-    toast.success('Daily plan saved.');
+    if (res.headers.get('x-careeros-source') === 'local-db') {
+      await enqueuePgMutation(userId, { method: 'PUT', path: '/api/v1/personal-goals/daily-plan', body: plan, label: `Daily plan (${plan.planDate})` });
+      toast.info('Plan saved offline — will sync when online');
+    } else {
+      toast.success('Daily plan saved.');
+    }
     await loadAll();
   };
 
@@ -462,26 +688,45 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const allWeakItems = insights.flatMap((ins) =>
     ins.weakConcepts.map((concept) => ({ goalTitle: ins.goal.title, concept })),
   );
+  const lastCompleted = useMemo(() => computeLastCompletedConcept(concepts), [concepts]);
+  const resumeConcept = useMemo(() => computeResumeTarget(concepts), [concepts]);
+  const unfinishedPlanTasks = (pgState?.dailyPlan?.items || []).filter((it) => !it.done);
+  const resumeNotePreview =
+    resumeConcept?.learningNotes?.whatILearned?.trim() ||
+    resumeConcept?.learningNotes?.nextAction?.trim() ||
+    resumeConcept?.expectedOutcome?.trim() ||
+    '';
 
   return (
-    <div className="space-y-5 pb-20">
+    <div className="space-y-6 pb-24">
       <PageHeader
         title="Personal Goals & Daily Progress"
-        subtitle="Your five personal long-term goals with ordered roadmaps, concept verification, daily plans, and reviews."
+        subtitle="Create, organize, and track your custom learning goals with flexible roadmaps, concept verification, daily plans, and reviews."
         action={
-          <PrimaryButton onClick={() => setTab('tracker')}>
-            <Plus className="w-4 h-4" /> Log Today
-          </PrimaryButton>
+          <div className="flex flex-wrap gap-2.5">
+            <SecondaryButton
+              type="button"
+              onClick={() => {
+                resetPgGoalForm();
+                setPgGoalModalOpen(true);
+              }}
+            >
+              <Plus className="w-4 h-4" /> New Goal
+            </SecondaryButton>
+            <PrimaryButton onClick={() => setTab('tracker')}>
+              <Plus className="w-4 h-4" /> Log Today
+            </PrimaryButton>
+          </div>
         }
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
 
       {/* Navigation Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-[#EAEEE9] dark:border-[#202621] pb-3">
+      <div className="flex overflow-x-auto flex-nowrap sm:flex-wrap gap-2 border-b border-[#EAEEE9] dark:border-[#202621] pb-3.5 -mx-1 px-1">
         {(
           [
-            { id: 'overview', label: 'My 5 Goals', icon: Target },
+            { id: 'overview', label: `My Goals (${goals.length})`, icon: Target },
             { id: 'roadmaps', label: 'Roadmaps', icon: Compass },
             { id: 'daily-plan', label: 'Daily Plan', icon: CalendarClock },
             { id: 'tracker', label: 'Daily Tracker', icon: BookOpen },
@@ -495,13 +740,13 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`inline-flex items-center gap-2 h-11 px-4 rounded-xl text-sm font-semibold whitespace-nowrap transition cursor-pointer ${
+              className={`inline-flex items-center gap-2 min-h-[46px] px-5 rounded-xl text-[15px] font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
                 tab === t.id
                   ? 'bg-[#B9FF62] text-[#0B0D0C]'
                   : 'text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D]'
               }`}
             >
-              <Icon className="w-4 h-4" />
+              <Icon className="w-4 h-4 shrink-0" />
               <span>{t.label}</span>
             </button>
           );
@@ -515,53 +760,101 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
           {/* ── OVERVIEW: FIVE PERSONAL GOALS DASHBOARD ────────────── */}
           {tab === 'overview' && (
             <div className="space-y-6">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+                <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6">
                   <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">Active Personal Goals</div>
-                  <div className="text-3xl font-bold font-display tabular-nums mt-1.5">{goals.length}</div>
+                  <div className="text-3xl sm:text-4xl font-bold font-display tabular-nums mt-2">{goals.length}</div>
                 </div>
-                <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5">
+                <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6">
                   <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">Concepts Verified</div>
-                  <div className="text-3xl font-bold font-display tabular-nums mt-1.5 text-[#4B8200] dark:text-[#B9FF62]">
+                  <div className="text-3xl sm:text-4xl font-bold font-display tabular-nums mt-2 text-[#4B8200] dark:text-[#B9FF62]">
                     {totalCompletedConcepts}/{totalConcepts}
                   </div>
                 </div>
-                <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5">
+                <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6">
                   <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">Logged Today ({today})</div>
-                  <div className="text-3xl font-bold font-display tabular-nums mt-1.5">{totalTodayMinutes}m</div>
+                  <div className="text-3xl sm:text-4xl font-bold font-display tabular-nums mt-2">{totalTodayMinutes}m</div>
                 </div>
-                <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5">
+                <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6">
                   <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">Revisions Due</div>
-                  <div className="text-3xl font-bold font-display tabular-nums mt-1.5 text-[#C2410C] dark:text-[#FF7A3D]">
+                  <div className="text-3xl sm:text-4xl font-bold font-display tabular-nums mt-2 text-[#C2410C] dark:text-[#FF7A3D]">
                     {totalRevisionsDue}
                   </div>
                 </div>
               </div>
 
+              {(lastCompleted || resumeConcept || unfinishedPlanTasks.length > 0) && (
+                <SurfaceCard className="p-5 sm:p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-lg sm:text-xl font-bold font-display">Where You Left Off</div>
+                    <div className="flex flex-wrap gap-2.5 w-full sm:w-auto">
+                      {resumeConcept && (
+                        <PrimaryButton type="button" onClick={() => setSelectedConceptId(resumeConcept.id)} className="flex-1 sm:flex-initial">
+                          <span>Open Current Concept</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </PrimaryButton>
+                      )}
+                      <SecondaryButton type="button" onClick={() => setTab('daily-plan')} className="flex-1 sm:flex-initial">
+                        Daily Plan ({unfinishedPlanTasks.length} left)
+                      </SecondaryButton>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-1.5">
+                      <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">Last Completed Concept</div>
+                      <div className="text-[15px] font-semibold leading-snug">
+                        {lastCompleted ? lastCompleted.title : 'No concept verified yet'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-1.5">
+                      <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">
+                        Current Concept{resumeConcept ? ` · ${resumeConcept.status}` : ''}
+                      </div>
+                      <div className="text-[15px] font-semibold leading-snug">
+                        {resumeConcept ? resumeConcept.title : 'All concepts completed'}
+                      </div>
+                      {resumeNotePreview && (
+                        <div className="text-sm text-[#58635A] dark:text-[#9AA39C] leading-relaxed line-clamp-2">
+                          Saved note: {resumeNotePreview}
+                        </div>
+                      )}
+                    </div>
+                    <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-1.5">
+                      <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">Unfinished Tasks Today</div>
+                      <div className="text-[15px] font-semibold leading-snug">
+                        {unfinishedPlanTasks.length > 0
+                          ? `${unfinishedPlanTasks.length} remaining — next: ${unfinishedPlanTasks[0].title}`
+                          : 'No pending plan tasks saved yet'}
+                      </div>
+                    </div>
+                  </div>
+                </SurfaceCard>
+              )}
+
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 {insights.map((ins) => (
-                  <SurfaceCard key={ins.goal.id} className="p-6 flex flex-col justify-between gap-5">
+                  <SurfaceCard key={ins.goal.id} className="p-6 sm:p-7 flex flex-col justify-between gap-6">
                     <div className="space-y-4">
                       <div className="flex items-start justify-between gap-4">
-                        <div className="space-y-1">
-                          <h3 className="text-xl font-display font-bold leading-snug">{ins.goal.title}</h3>
-                          <p className="text-sm leading-relaxed text-[#556157] dark:text-[#A4AEA6]">
+                        <div className="space-y-1.5 min-w-0">
+                          <h3 className="text-[22px] sm:text-2xl font-display font-bold leading-snug">{ins.goal.title}</h3>
+                          <p className="text-[15px] leading-relaxed text-[#556157] dark:text-[#A4AEA6]">
                             {ins.goal.description}
                           </p>
                         </div>
-                        <span className="text-2xl font-bold font-display tabular-nums text-[#4B8200] dark:text-[#B9FF62] shrink-0">
+                        <span className="text-3xl font-bold font-display tabular-nums text-[#4B8200] dark:text-[#B9FF62] shrink-0">
                           {ins.progressPct}%
                         </span>
                       </div>
 
-                      <div className="h-2.5 rounded-full bg-[#E8EDE7] dark:bg-[#232924] overflow-hidden">
+                      <div className="h-3 rounded-full bg-[#E8EDE7] dark:bg-[#232924] overflow-hidden">
                         <div
                           className="h-full bg-[#B9FF62] rounded-full transition-all"
                           style={{ width: `${ins.progressPct}%` }}
                         />
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[15px] leading-relaxed">
                         <div>
                           <span className="text-[#58635A] dark:text-[#96A198]">Current stage:</span>{' '}
                           <span className="font-semibold">
@@ -587,17 +880,17 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                       </div>
 
                       {ins.currentConcept && (
-                        <div className="text-sm rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 space-y-1">
-                          <div className="text-xs font-semibold uppercase tracking-wide text-[#556157] dark:text-[#96A198]">
+                        <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-1.5">
+                          <div className="text-sm font-semibold text-[#556157] dark:text-[#96A198]">
                             Next Recommended Action
                           </div>
-                          <div className="font-medium leading-relaxed">{ins.nextRecommendedAction}</div>
+                          <div className="text-[15px] font-medium leading-relaxed">{ins.nextRecommendedAction}</div>
                         </div>
                       )}
 
                       {ins.weakConcepts.length > 0 && (
-                        <div className="text-sm text-[#C2410C] dark:text-[#FF9D70] inline-flex items-center gap-2 font-medium">
-                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <div className="text-[15px] text-[#C2410C] dark:text-[#FF9D70] flex items-start gap-2.5 font-medium leading-snug">
+                          <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
                           <span>
                             {ins.weakConcepts.length} weak/revision concept(s):{' '}
                             {ins.weakConcepts.slice(0, 2).map((w) => w.title).join(', ')}
@@ -606,41 +899,128 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                       )}
                     </div>
 
-                    <div className="flex flex-wrap gap-2.5 pt-3 border-t border-[#EAEEE9] dark:border-[#202621]">
-                      <PrimaryButton type="button" onClick={() => openGoalRoadmap(ins.goal.id)}>
-                        <span>Open Roadmap</span>
-                        <ArrowRight className="w-4 h-4" />
-                      </PrimaryButton>
-                      {ins.currentConcept && (
-                        <SecondaryButton
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-[#EAEEE9] dark:border-[#202621]">
+                      <div className="flex flex-wrap gap-2.5">
+                        <PrimaryButton type="button" onClick={() => openGoalRoadmap(ins.goal.id)} className="flex-1 sm:flex-initial">
+                          <span>Open Roadmap</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </PrimaryButton>
+                        {ins.currentConcept && (
+                          <SecondaryButton
+                            type="button"
+                            onClick={() => setSelectedConceptId(ins.currentConcept!.id)}
+                            className="flex-1 sm:flex-initial"
+                          >
+                            Current Concept
+                          </SecondaryButton>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-end gap-1">
+                        <button
                           type="button"
-                          onClick={() => setSelectedConceptId(ins.currentConcept!.id)}
+                          onClick={() => {
+                            setEditingPgGoalId(ins.goal.id);
+                            setPgTitle(ins.goal.title);
+                            setPgDescription(ins.goal.description || '');
+                            setPgCategory(ins.goal.category || 'Personal Goal');
+                            setPgPriority((ins.goal.priority as 'Critical' | 'High' | 'Medium' | 'Low') || 'High');
+                            setPgStatus((ins.goal.status as 'Active' | 'Paused' | 'Completed') || 'Active');
+                            setPgTargetDate(ins.goal.targetDate || '');
+                            setPgGoalModalOpen(true);
+                          }}
+                          aria-label={`Edit ${ins.goal.title}`}
+                          title="Edit goal"
+                          className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] hover:text-[#4B8200] dark:hover:text-[#B9FF62] transition cursor-pointer"
                         >
-                          Open Current Concept
-                        </SecondaryButton>
-                      )}
+                          <Pencil className="w-[18px] h-[18px]" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleArchivePgGoal(ins.goal.id, true)}
+                          aria-label={`Archive ${ins.goal.title}`}
+                          title="Archive goal"
+                          className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] hover:text-[#D97706] dark:hover:text-[#FBBF24] transition cursor-pointer"
+                        >
+                          <Archive className="w-[18px] h-[18px]" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteGoalTarget({ id: ins.goal.id, title: ins.goal.title })}
+                          aria-label={`Delete ${ins.goal.title}`}
+                          title="Delete goal"
+                          className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-red-500/10 hover:text-red-500 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-[18px] h-[18px]" />
+                        </button>
+                      </div>
                     </div>
                   </SurfaceCard>
                 ))}
               </div>
 
+              {archivedGoals.length > 0 && (
+                <SurfaceCard className="p-5 sm:p-6 space-y-3.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowArchived((v) => !v)}
+                    className="w-full min-h-[44px] flex items-center justify-between text-left cursor-pointer"
+                  >
+                    <span className="text-[15px] font-semibold inline-flex items-center gap-2.5 text-[#556157] dark:text-[#A4AEA6]">
+                      <Archive className="w-5 h-5" />
+                      <span>Archived Goals ({archivedGoals.length})</span>
+                    </span>
+                    {showArchived ? <ChevronDown className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
+                  </button>
+                  {showArchived && (
+                    <div className="space-y-2.5 pt-3 border-t border-[#EAEEE9] dark:border-[#202621]">
+                      {archivedGoals.map((ag) => (
+                        <div
+                          key={ag.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E7E1] dark:border-[#242A25] p-4"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[15px] font-semibold truncate">{ag.title}</div>
+                            <div className="text-sm text-[#58635A] dark:text-[#9AA39C] mt-0.5 tabular-nums">
+                              {ag.category} · {ag.progressPct}% complete
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <SecondaryButton type="button" onClick={() => handleArchivePgGoal(ag.id, false)}>
+                              <ArchiveRestore className="w-4 h-4" /> Restore
+                            </SecondaryButton>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteGoalTarget({ id: ag.id, title: ag.title })}
+                              aria-label={`Delete ${ag.title}`}
+                              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-red-500/10 hover:text-red-500 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-[18px] h-[18px]" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </SurfaceCard>
+              )}
+
               {allWeakItems.length > 0 && (
-                <SurfaceCard className="p-5 space-y-3">
-                  <div className="text-base font-semibold inline-flex items-center gap-2 text-[#C2410C] dark:text-[#FF9D70]">
-                    <AlertTriangle className="w-5 h-5" />
+                <SurfaceCard className="p-5 sm:p-6 space-y-4">
+                  <div className="text-lg font-semibold inline-flex items-center gap-2.5 text-[#C2410C] dark:text-[#FF9D70]">
+                    <AlertTriangle className="w-5 h-5 shrink-0" />
                     <span>Upcoming Revisions &amp; Weak Areas ({allWeakItems.length})</span>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
                     {allWeakItems.slice(0, 6).map(({ goalTitle, concept }) => (
                       <button
                         key={concept.id}
                         type="button"
                         onClick={() => setSelectedConceptId(concept.id)}
-                        className="text-left rounded-xl border border-[#E2E7E1] dark:border-[#262C27] p-4 hover:border-[#FF7A3D]/60 transition cursor-pointer"
+                        className="text-left rounded-xl border border-[#E2E7E1] dark:border-[#262C27] p-4 sm:p-5 min-h-[84px] hover:border-[#FF7A3D]/60 transition cursor-pointer"
                       >
-                        <div className="text-xs text-[#58635A] dark:text-[#96A198] truncate">{goalTitle}</div>
-                        <div className="text-sm font-semibold truncate mt-1">{concept.title}</div>
-                        <div className={`text-xs font-semibold mt-1.5 ${conceptStatusClass(concept.status)}`}>
+                        <div className="text-sm text-[#58635A] dark:text-[#96A198] truncate">{goalTitle}</div>
+                        <div className="text-[15px] font-semibold truncate mt-1">{concept.title}</div>
+                        <div className={`text-sm font-semibold mt-1.5 tabular-nums ${conceptStatusClass(concept.status)}`}>
                           {concept.status}
                           {concept.revisionDueDate ? ` · Due ${concept.revisionDueDate}` : ''}
                         </div>
@@ -655,17 +1035,17 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
           {/* ── ROADMAPS: GOAL -> STAGE -> CONCEPT DRILL-DOWN ──────── */}
           {tab === 'roadmaps' && (
             <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex overflow-x-auto flex-nowrap sm:flex-wrap gap-2 pb-1 -mx-1 px-1">
                   {goals.map((g) => (
                     <button
                       key={g.id}
                       type="button"
                       onClick={() => setSelectedGoalId(g.id)}
-                      className={`h-10 px-4 rounded-xl text-sm font-semibold cursor-pointer ${
+                      className={`min-h-[46px] px-4 rounded-xl text-[15px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition ${
                         selectedGoal?.id === g.id
                           ? 'bg-[#101412] text-[#B9FF62] dark:bg-[#B9FF62] dark:text-[#0B0D0C]'
-                          : 'border border-[#D4DBD3] dark:border-[#2C332D] text-[#3F4A41] dark:text-[#B8C2BA]'
+                          : 'border border-[#D4DBD3] dark:border-[#2C332D] text-[#3F4A41] dark:text-[#B8C2BA] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D]'
                       }`}
                     >
                       {g.title}
@@ -673,24 +1053,24 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                   ))}
                 </div>
                 {selectedGoal && (
-                  <SecondaryButton type="button" onClick={() => setAddStageOpen(true)}>
+                  <SecondaryButton type="button" onClick={() => setAddStageOpen(true)} className="w-full sm:w-auto shrink-0">
                     <Plus className="w-4 h-4" /> Add Stage
                   </SecondaryButton>
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                 <div className="relative flex-1 min-w-[220px]">
-                  <Search className="w-4 h-4 text-[#6E7A70] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-[18px] h-[18px] text-[#6E7A70] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
-                    className={`${inputClass} pl-10 h-11 text-sm`}
+                    className={`${inputClass} pl-11 min-h-[48px] text-base sm:text-sm`}
                     value={roadmapQuery}
                     onChange={(e) => setRoadmapQuery(e.target.value)}
                     placeholder="Search stages, concepts, or outcomes..."
                   />
                 </div>
                 <select
-                  className={`${inputClass} w-auto h-11 text-sm`}
+                  className={`${inputClass} w-full sm:w-auto min-h-[48px] text-base sm:text-sm`}
                   value={roadmapStatusFilter}
                   onChange={(e) => setRoadmapStatusFilter(e.target.value as 'All' | ConceptStatus)}
                 >
@@ -703,8 +1083,8 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
               </div>
 
               {selectedGoal && (
-                <div className="space-y-3">
-                  {selectedGoalStages.map((stage) => {
+                <div className="space-y-4">
+                  {selectedGoalStages.map((stage, stageIdx) => {
                     const q = roadmapQuery.trim().toLowerCase();
                     const allStageConcepts = concepts
                       .filter((c) => c.stageId === stage.id)
@@ -728,81 +1108,138 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                         key={stage.id}
                         className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] overflow-hidden"
                       >
-                        <div className="px-5 py-4 flex items-center justify-between gap-3 hover:bg-[#F8FAF7] dark:hover:bg-[#181C19]">
+                        <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F8FAF7] dark:hover:bg-[#181C19] transition">
                           <button
                             type="button"
                             onClick={() => setExpandedStageId(isOpen ? '' : stage.id)}
-                            className="flex-1 text-left flex items-center gap-3 min-w-0 cursor-pointer"
+                            className="flex-1 text-left flex items-start gap-3 min-w-0 cursor-pointer"
                           >
                             {isOpen ? (
-                              <ChevronDown className="w-5 h-5 shrink-0 text-[#4B8200] dark:text-[#B9FF62]" />
+                              <ChevronDown className="w-5 h-5 mt-1 shrink-0 text-[#4B8200] dark:text-[#B9FF62]" />
                             ) : (
-                              <ChevronRight className="w-5 h-5 shrink-0" />
+                              <ChevronRight className="w-5 h-5 mt-1 shrink-0 text-[#6E7A70]" />
                             )}
-                            <div className="min-w-0">
-                              <div className="text-base font-bold leading-snug">
+                            <div className="min-w-0 flex-1">
+                              <div className="text-lg sm:text-xl font-bold leading-snug">
                                 Stage {stage.stageNumber}: {stage.title}
                               </div>
-                              <div className="text-sm text-[#58635A] dark:text-[#9AA39C] mt-0.5 leading-relaxed">
+                              <div className="text-[15px] text-[#58635A] dark:text-[#9AA39C] mt-1 leading-relaxed">
                                 {stage.summary}
                               </div>
                             </div>
                           </button>
-                          <div className="flex items-center gap-3 shrink-0">
-                            <span className="text-sm font-semibold tabular-nums text-[#556157] dark:text-[#A4AEA6]">
+                          <div className="flex items-center justify-between sm:justify-end gap-1 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#EAEEE9] dark:border-[#202621]">
+                            <span className="text-sm font-semibold tabular-nums text-[#556157] dark:text-[#A4AEA6] mr-2">
                               {doneCount}/{allStageConcepts.length} done
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingStageId(stage.id);
-                                setEditStageTitle(stage.title);
-                                setEditStageSummary(stage.summary);
-                              }}
-                              aria-label="Edit stage"
-                              className="p-2 text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] cursor-pointer"
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </button>
+                            <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                disabled={stageIdx === 0}
+                                onClick={() => handleMoveStage(stageIdx, -1)}
+                                aria-label="Move stage up"
+                                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] hover:text-[#4B8200] dark:hover:text-[#B9FF62] disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowUp className="w-[18px] h-[18px]" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={stageIdx === selectedGoalStages.length - 1}
+                                onClick={() => handleMoveStage(stageIdx, 1)}
+                                aria-label="Move stage down"
+                                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] hover:text-[#4B8200] dark:hover:text-[#B9FF62] disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowDown className="w-[18px] h-[18px]" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingStageId(stage.id);
+                                  setEditStageTitle(stage.title);
+                                  setEditStageSummary(stage.summary);
+                                }}
+                                aria-label="Edit stage"
+                                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] hover:text-[#4B8200] dark:hover:text-[#B9FF62] cursor-pointer"
+                              >
+                                <Pencil className="w-[18px] h-[18px]" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteStageTarget({ id: stage.id, title: stage.title })}
+                                aria-label="Delete stage"
+                                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                              >
+                                <Trash2 className="w-[18px] h-[18px]" />
+                              </button>
+                            </div>
                           </div>
                         </div>
 
                         {isOpen && (
-                          <div className="border-t border-[#EAEEE9] dark:border-[#202621] p-4 space-y-3 bg-[#FAFBF9] dark:bg-[#101311]">
-                            {stConcepts.map((c) => (
-                              <div
-                                key={c.id}
-                                className="rounded-xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-4 flex flex-wrap items-center justify-between gap-4"
-                              >
-                                <div className="space-y-1.5 min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-2.5">
-                                    <span className="text-base font-semibold">{c.title}</span>
-                                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
-                                      <span className={`w-2 h-2 rounded-full ${conceptDotClass(c.status)}`} />
-                                      <span className={conceptStatusClass(c.status)}>{c.status}</span>
-                                    </span>
+                          <div className="border-t border-[#EAEEE9] dark:border-[#202621] p-4 sm:p-5 space-y-3.5 bg-[#FAFBF9] dark:bg-[#101311]">
+                            {stConcepts.map((c) => {
+                              const fullIdx = allStageConcepts.findIndex((item) => item.id === c.id);
+                              const canReorder = !q && roadmapStatusFilter === 'All';
+                              return (
+                                <div
+                                  key={c.id}
+                                  className="rounded-xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                                >
+                                  <div className="space-y-2 min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-2.5">
+                                      <span className="text-[17px] sm:text-lg font-semibold leading-snug">{c.title}</span>
+                                      <span className="inline-flex items-center gap-1.5 text-sm font-semibold">
+                                        <span className={`w-2.5 h-2.5 rounded-full ${conceptDotClass(c.status)}`} />
+                                        <span className={conceptStatusClass(c.status)}>{c.status}</span>
+                                      </span>
+                                    </div>
+                                    <p className="text-[15px] leading-relaxed text-[#556157] dark:text-[#A4AEA6]">
+                                      Outcome: {c.expectedOutcome}
+                                    </p>
                                   </div>
-                                  <p className="text-sm leading-relaxed text-[#556157] dark:text-[#A4AEA6]">
-                                    Outcome: {c.expectedOutcome}
-                                  </p>
+                                  <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-2.5 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#EAEEE9] dark:border-[#202621]">
+                                    <div className="flex items-center gap-1.5">
+                                      {canReorder && (
+                                        <div className="flex items-center gap-0.5">
+                                          <button
+                                            type="button"
+                                            disabled={fullIdx <= 0}
+                                            onClick={() => handleMoveConcept(allStageConcepts, fullIdx, -1)}
+                                            aria-label={`Move ${c.title} up`}
+                                            className="min-w-[42px] min-h-[42px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] hover:text-[#4B8200] dark:hover:text-[#B9FF62] disabled:opacity-30 cursor-pointer"
+                                          >
+                                            <ArrowUp className="w-4 h-4" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={fullIdx >= allStageConcepts.length - 1}
+                                            onClick={() => handleMoveConcept(allStageConcepts, fullIdx, 1)}
+                                            aria-label={`Move ${c.title} down`}
+                                            className="min-w-[42px] min-h-[42px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] hover:text-[#4B8200] dark:hover:text-[#B9FF62] disabled:opacity-30 cursor-pointer"
+                                          >
+                                            <ArrowDown className="w-4 h-4" />
+                                          </button>
+                                        </div>
+                                      )}
+                                      <span className="text-sm font-semibold text-[#58635A] dark:text-[#9AA39C] tabular-nums px-1">
+                                        {c.actualMinutes}m
+                                      </span>
+                                    </div>
+                                    <PrimaryButton
+                                      type="button"
+                                      onClick={() => setSelectedConceptId(c.id)}
+                                      className="w-full sm:w-auto min-h-[46px]"
+                                    >
+                                      Open / Done
+                                    </PrimaryButton>
+                                  </div>
                                 </div>
-                                <div className="flex items-center gap-3 shrink-0">
-                                  <span className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C] tabular-nums">
-                                    {c.actualMinutes}m
-                                  </span>
-                                  <PrimaryButton
-                                    type="button"
-                                    onClick={() => setSelectedConceptId(c.id)}
-                                  >
-                                    Open / Done
-                                  </PrimaryButton>
-                                </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                             <button
                               type="button"
                               onClick={() => setAddConceptStageId(stage.id)}
-                              className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#4B8200] dark:text-[#B9FF62] pt-1.5 cursor-pointer hover:underline"
+                              className="inline-flex items-center gap-2 min-h-[44px] text-[15px] font-semibold text-[#4B8200] dark:text-[#B9FF62] px-1 cursor-pointer hover:underline"
                             >
                               <Plus className="w-4 h-4" /> Add concept to Stage {stage.stageNumber}
                             </button>
@@ -850,7 +1287,7 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
 
           {/* ── OTHER / CUSTOM CAREER GOALS (PRESERVED) ────────────── */}
           {tab === 'custom' && (
-            <div className="space-y-4">
+            <div className="space-y-5">
               <div className="flex justify-end">
                 <PrimaryButton
                   type="button"
@@ -863,21 +1300,21 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                 </PrimaryButton>
               </div>
               {customItems.length === 0 ? (
-                <SurfaceCard className="p-8 text-center text-sm text-[#58635A] dark:text-[#9AA39C]">
-                  No additional custom goals yet. Your five core personal goals live inside the “My 5 Goals” tab.
+                <SurfaceCard className="p-8 text-center text-[15px] leading-relaxed text-[#58635A] dark:text-[#9AA39C]">
+                  No additional milestone goals yet. Your main learning goals live inside the “My Goals ({goals.length})” tab.
                 </SurfaceCard>
               ) : (
                 customItems.map((g) => (
                   <SurfaceCard key={g.id} className="p-6">
                     <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <h3 className="text-lg font-semibold">{g.title}</h3>
-                        <div className="mt-1 text-sm text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+                      <div className="min-w-0">
+                        <h3 className="text-xl font-semibold leading-snug">{g.title}</h3>
+                        <div className="mt-1.5 text-sm text-[#58635A] dark:text-[#9AA39C] tabular-nums leading-relaxed">
                           {g.priority} · {g.category} · {g.status}
                           {g.targetDate ? ` · Target ${formatShortDate(g.targetDate)}` : ''} · {g.progressPct}% complete
                         </div>
                       </div>
-                      <div className="flex items-center gap-0.5 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           onClick={() => {
                             setEditingId(g.id);
@@ -891,36 +1328,40 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                             setOpenAddCustom(true);
                           }}
                           aria-label="Edit goal"
-                          className="p-2 text-[#7A857C] hover:text-[#B9FF62] cursor-pointer"
+                          className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-[#7A857C] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] hover:text-[#4B8200] dark:hover:text-[#B9FF62] transition cursor-pointer"
                         >
-                          <Pencil className="w-4 h-4" />
+                          <Pencil className="w-[18px] h-[18px]" />
                         </button>
-                        <button onClick={() => removeCustom(g.id)} aria-label="Delete goal" className="p-2 text-[#7A857C] hover:text-red-500 cursor-pointer">
-                          <Trash2 className="w-4 h-4" />
+                        <button
+                          onClick={() => removeCustom(g.id)}
+                          aria-label="Delete goal"
+                          className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-[#7A857C] hover:bg-red-500/10 hover:text-red-500 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-[18px] h-[18px]" />
                         </button>
                       </div>
                     </div>
-                    {g.description && <p className="mt-2 text-sm text-[#4F5B51] dark:text-[#B4BEB6]">{g.description}</p>}
-                    <div className="mt-3 space-y-1.5">
+                    {g.description && <p className="mt-3 text-[15px] leading-relaxed text-[#4F5B51] dark:text-[#B4BEB6]">{g.description}</p>}
+                    <div className="mt-4 space-y-1">
                       {g.milestones.map((m) => (
                         <button
                           key={m.id}
                           onClick={() => toggleMilestone(g.id, m.id, !m.isCompleted)}
-                          className="w-full flex items-center gap-2 text-left text-sm cursor-pointer"
+                          className="w-full min-h-[44px] flex items-center gap-3 text-left text-[15px] px-2 rounded-xl hover:bg-[#F4F6F3] dark:hover:bg-[#181C19] transition cursor-pointer"
                         >
-                          {m.isCompleted ? <CheckCircle2 className="w-4 h-4 text-[#B9FF62]" /> : <Circle className="w-4 h-4 text-[#6E7A70]" />}
+                          {m.isCompleted ? <CheckCircle2 className="w-5 h-5 shrink-0 text-[#4B8200] dark:text-[#B9FF62]" /> : <Circle className="w-5 h-5 shrink-0 text-[#6E7A70]" />}
                           <span className={m.isCompleted ? 'line-through text-[#6E7A70]' : ''}>{m.title}</span>
                         </button>
                       ))}
                     </div>
-                    <div className="mt-3 flex gap-2">
+                    <div className="mt-4 flex flex-col sm:flex-row gap-2.5">
                       <input
-                        className={inputClass}
+                        className={`${inputClass} flex-1`}
                         value={milestoneInputs[g.id] ?? ''}
                         onChange={(e) => setMilestoneInputs((prev) => ({ ...prev, [g.id]: e.target.value }))}
                         placeholder="Add milestone step..."
                       />
-                      <SecondaryButton onClick={() => addMilestone(g.id)}>Add</SecondaryButton>
+                      <SecondaryButton onClick={() => addMilestone(g.id)} className="w-full sm:w-auto">Add</SecondaryButton>
                     </div>
                   </SurfaceCard>
                 ))
@@ -1023,6 +1464,99 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
           </div>
         </form>
       </Modal>
+
+      {/* Dynamic Personal Goal Create / Edit Modal */}
+      <Modal
+        open={pgGoalModalOpen}
+        onClose={() => {
+          setPgGoalModalOpen(false);
+          resetPgGoalForm();
+        }}
+        title={editingPgGoalId ? 'Edit Learning Goal' : 'Create New Learning Goal'}
+        subtitle="You have full control over goals, stages, concepts, prerequisites, and progress."
+      >
+        <form onSubmit={handleSavePgGoal} className="space-y-4">
+          <Field label="Goal Title *">
+            <input
+              className={inputClass}
+              value={pgTitle}
+              onChange={(e) => setPgTitle(e.target.value)}
+              placeholder="e.g. Cloud Architecture (AWS)"
+              required
+            />
+          </Field>
+          <Field label="Description">
+            <textarea
+              className={textareaClass}
+              value={pgDescription}
+              onChange={(e) => setPgDescription(e.target.value)}
+              placeholder="What you want to achieve and build..."
+            />
+          </Field>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Field label="Category">
+              <input className={inputClass} value={pgCategory} onChange={(e) => setPgCategory(e.target.value)} />
+            </Field>
+            <Field label="Priority">
+              <select className={inputClass} value={pgPriority} onChange={(e) => setPgPriority(e.target.value as 'Critical' | 'High' | 'Medium' | 'Low')}>
+                {['Critical', 'High', 'Medium', 'Low'].map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </Field>
+            {editingPgGoalId && (
+              <Field label="Status">
+                <select className={inputClass} value={pgStatus} onChange={(e) => setPgStatus(e.target.value as 'Active' | 'Paused' | 'Completed')}>
+                  {['Active', 'Paused', 'Completed'].map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
+              </Field>
+            )}
+            <Field label="Target Date">
+              <input type="date" className={inputClass} value={pgTargetDate} onChange={(e) => setPgTargetDate(e.target.value)} />
+            </Field>
+          </div>
+          {!editingPgGoalId && (
+            <Field label="Initial Stage Title">
+              <input
+                className={inputClass}
+                value={pgInitialStage}
+                onChange={(e) => setPgInitialStage(e.target.value)}
+                placeholder="Stage 1: Foundations"
+              />
+            </Field>
+          )}
+          <div className="flex justify-end gap-2">
+            <SecondaryButton
+              type="button"
+              onClick={() => {
+                setPgGoalModalOpen(false);
+                resetPgGoalForm();
+              }}
+            >
+              Cancel
+            </SecondaryButton>
+            <PrimaryButton type="submit">{editingPgGoalId ? 'Save Changes' : 'Create Goal'}</PrimaryButton>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Delete Personal Goal Confirmation */}
+      <ConfirmModal
+        open={Boolean(deleteGoalTarget)}
+        title="Delete Learning Goal?"
+        message={`Permanently delete "${deleteGoalTarget?.title || ''}" and all of its stages and concepts? You can also archive it instead to keep your history.`}
+        confirmLabel="Delete Goal"
+        onConfirm={handleConfirmDeletePgGoal}
+        onClose={() => setDeleteGoalTarget(null)}
+      />
+
+      {/* Delete Stage Confirmation */}
+      <ConfirmModal
+        open={Boolean(deleteStageTarget)}
+        title="Delete Roadmap Stage?"
+        message={`Delete stage "${deleteStageTarget?.title || ''}" and all concepts inside it? Goal completion percentage will recalculate automatically.`}
+        confirmLabel="Delete Stage"
+        onConfirm={handleConfirmDeleteStage}
+        onClose={() => setDeleteStageTarget(null)}
+      />
     </div>
   );
 }

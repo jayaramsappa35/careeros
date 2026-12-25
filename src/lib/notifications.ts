@@ -212,8 +212,8 @@ export async function syncNativeSchedule(params: {
         const win = computeCurrentWindow(cursor, params.intervalMinutes, tz);
         notifications.push({
           id: slotId++,
-          title: 'CareerOS Hourly Accountability',
-          body: `Report what you completed during ${win.label} and attach supporting evidence.`,
+          title: 'What did you do during the last hour?',
+          body: `Log your ${win.label} activity under Communication, Full-Stack, AI Engineering, DSA, or Others.`,
           schedule: { at: new Date(cursor), allowWhileIdle: true },
           extra: { target: 'checkin', windowLabel: win.label },
         });

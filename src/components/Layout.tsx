@@ -18,6 +18,7 @@ import {
   Moon,
   Plus,
   Search,
+  Smartphone,
   Sparkles,
   Sun,
   Target,
@@ -75,6 +76,8 @@ const SIDEBAR_GROUPS = [
     items: [
       { to: '/', label: 'Dashboard', icon: LayoutDashboard },
       { to: '/goals', label: 'Goals & Roadmaps', icon: Target },
+      { to: '/time-tracker', label: '24h Time Tracker', icon: Clock },
+      { to: '/mobile-usage', label: 'Mobile Usage', icon: Smartphone },
       { to: '/timeline', label: 'Timeline', icon: Clock },
       { to: '/analytics', label: 'Analytics', icon: BarChart3 },
     ],
@@ -119,6 +122,8 @@ const MOBILE_PRIMARY_TABS = [
 ];
 
 const MOBILE_MORE_LINKS = [
+  { to: '/time-tracker', label: '24h Time Tracker', icon: Clock },
+  { to: '/mobile-usage', label: 'Mobile Usage', icon: Smartphone },
   { to: '/learning', label: 'Learning', icon: BookOpen },
   { to: '/accountability', label: 'Progress Monitor', icon: BellRing },
   { to: '/reports', label: 'Reports & Backups', icon: FileBarChart2 },

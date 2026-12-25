@@ -40,6 +40,8 @@ import {
 import { MonthlyConsistencyHeatmap } from '../components/dashboard/MonthlyConsistencyHeatmap.tsx';
 import { ProductivityTrendChart } from '../components/dashboard/ProductivityTrendChart.tsx';
 import { PersonalGoalsHomeStrip } from '../components/dashboard/PersonalGoalsHomeStrip.tsx';
+import { TimeTrackerHomeStrip } from '../components/dashboard/TimeTrackerHomeStrip.tsx';
+import { MobileUsageHomeStrip } from '../components/dashboard/MobileUsageHomeStrip.tsx';
 
 interface TodayReviewSummary {
   review: DailyReview | null;
@@ -138,6 +140,12 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
         <div className="space-y-6">
           {/* Five Personal Goals, Today's Plan & Weak Areas */}
           <PersonalGoalsHomeStrip refreshKey={refreshKey} />
+
+          {/* 24-Hour Five-Category Time Snapshot */}
+          <TimeTrackerHomeStrip refreshKey={refreshKey} />
+
+          {/* Mobile App Usage Snapshot */}
+          <MobileUsageHomeStrip refreshKey={refreshKey} />
 
           {/* Primary KPI Row */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

@@ -3,7 +3,8 @@ export type PersonalGoalKey =
   | 'goal-fullstack-dev'
   | 'goal-dsa-cpp'
   | 'goal-communication'
-  | 'goal-essential-ai';
+  | 'goal-essential-ai'
+  | 'goal-system-design';
 
 export type ConceptStatus =
   | 'Not Started'
@@ -72,7 +73,17 @@ export interface PersonalGoalRecord {
   status: string;
   targetDate: string;
   progressPct: number;
+  archivedAt?: string | null;
   updatedAt?: string;
+}
+
+export interface ConceptAssessmentEntry {
+  id: string;
+  date: string;
+  title: string;
+  scorePct: number | null;
+  passed: boolean;
+  notes: string;
 }
 
 export interface GoalRoadmapStageRecord {
@@ -94,12 +105,14 @@ export interface GoalConceptRecord {
   simpleExplanation: string;
   whyLearn: string;
   smallerConcepts: string[];
+  prerequisites?: string[];
   practicalExamples: string[];
   exercises: string[];
   commonMistakes: string[];
   expectedOutcome: string;
   outcomeChecklist: string[];
   completionCriteria: string[];
+  assessments?: ConceptAssessmentEntry[];
   miniCheckQuestion: string;
   miniCheckOptions: string[];
   miniCheckCorrectIndex: number;
@@ -178,6 +191,7 @@ export interface GoalDailyPlanRecord {
 
 export interface PersonalGoalsState {
   goals: PersonalGoalRecord[];
+  archivedGoals?: PersonalGoalRecord[];
   customGoals: PersonalGoalRecord[];
   stages: GoalRoadmapStageRecord[];
   concepts: GoalConceptRecord[];

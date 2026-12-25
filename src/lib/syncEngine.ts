@@ -1,4 +1,6 @@
 import { authFetch } from './firebase.ts';
+import { replayPgMutations } from './personalGoalsOfflineSync.ts';
+import { replayTtMutations } from './timeTrackerOffline.ts';
 import {
   offlineDb,
   type PendingOfflineFile,
@@ -400,6 +402,22 @@ export async function runFullSync(userId: string): Promise<SyncRunResult> {
           });
           filesFailed++;
         }
+      }
+
+      // Replay queued offline Personal Goals mutations (notes, status, daily plan, logs)
+      try {
+        const pgResult = await replayPgMutations(userId, authFetch);
+        synced += pgResult.synced;
+      } catch {
+        // Keep queued items for next retry
+      }
+
+      // Replay queued offline 24-hour Time Tracker mutations
+      try {
+        const ttResult = await replayTtMutations(userId, authFetch);
+        synced += ttResult.synced;
+      } catch {
+        // Keep queued items for next retry
       }
 
       await setLocalKV(userId, 'lastSyncedAt', new Date().toISOString());

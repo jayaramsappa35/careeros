@@ -1,0 +1,412 @@
+import { Router, type Response } from 'express';
+import { and, desc, eq, gte, lte } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../db/index.ts';
+import { mobileUsageRecords, mobileUsageSettings } from '../db/schema.ts';
+import type { AuthRequest } from '../middleware/auth.ts';
+import { getDateRangeForPeriod, getIstNowParts } from '../lib/timeTrackerUtils.ts';
+
+export const mobileUsageRouter = Router();
+
+const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format.');
+
+const recordSchema = z.object({
+  usageDate: dateSchema,
+  hourSlot: z.number().int().min(0).max(23).nullable().optional(),
+  packageName: z.string().trim().max(180).default(''),
+  appName: z.string().trim().min(1, 'App name is required.').max(120),
+  category: z.string().trim().min(1).max(80).default('Others'),
+  isLearning: z.boolean().default(false),
+  durationMinutes: z.number().int().min(1, 'Duration must be at least 1 minute.').max(1440),
+  startTime: z.string().regex(/^(\d{2}:\d{2})?$/).default(''),
+  endTime: z.string().regex(/^(\d{2}:\d{2})?$/).default(''),
+  source: z.enum(['automatic', 'manual']).default('manual'),
+  notes: z.string().trim().max(1000).default(''),
+  linkedGoalId: z.string().uuid().nullable().optional(),
+  clientMutationId: z.string().trim().max(120).optional(),
+});
+
+const settingsSchema = z.object({
+  trackingEnabled: z.boolean().optional(),
+  permissionStatus: z.enum(['granted', 'not-granted', 'unavailable-web']).optional(),
+  autoSyncEnabled: z.boolean().optional(),
+  dailyScreenLimitMinutes: z.number().int().min(15).max(1440).optional(),
+  appCategoryRules: z
+    .record(
+      z.string().max(180),
+      z.object({
+        category: z.string().min(1).max(80),
+        isLearning: z.boolean(),
+      }),
+    )
+    .optional(),
+});
+
+function handleError(res: Response, err: unknown, msg: string) {
+  console.error(msg, err);
+  res.status(500).json({ error: msg });
+}
+
+function defaultIsLearning(category: string): boolean {
+  const lower = category.toLowerCase();
+  return lower !== 'others' && lower !== 'social' && lower !== 'entertainment' && lower !== 'gaming';
+}
+
+// ── GET /api/v1/mobile-usage/summary?period=daily|weekly&date=YYYY-MM-DD ────
+mobileUsageRouter.get('/mobile-usage/summary', async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const nowIst = getIstNowParts();
+    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : nowIst.date;
+    const parsedDate = dateSchema.safeParse(rawDate);
+    const anchorDate = parsedDate.success ? parsedDate.data : nowIst.date;
+    const period: 'daily' | 'weekly' = req.query.period === 'weekly' ? 'weekly' : 'daily';
+    const range = getDateRangeForPeriod(period, anchorDate);
+
+    const [settingsRows, recordRows] = await Promise.all([
+      db.select().from(mobileUsageSettings).where(eq(mobileUsageSettings.userId, userId)).limit(1),
+      db
+        .select()
+        .from(mobileUsageRecords)
+        .where(
+          and(
+            eq(mobileUsageRecords.userId, userId),
+            gte(mobileUsageRecords.usageDate, range.start),
+            lte(mobileUsageRecords.usageDate, range.end),
+          ),
+        )
+        .orderBy(desc(mobileUsageRecords.usageDate), desc(mobileUsageRecords.durationMinutes)),
+    ]);
+
+    let totalMinutes = 0;
+    let learningMinutes = 0;
+    let nonLearningMinutes = 0;
+    let automaticMinutes = 0;
+    let manualMinutes = 0;
+
+    const appMap = new Map<
+      string,
+      {
+        appName: string;
+        packageName: string;
+        category: string;
+        isLearning: boolean;
+        minutes: number;
+        automaticMinutes: number;
+        manualMinutes: number;
+      }
+    >();
+    const hourlyMap = new Map<number, { hourSlot: number; learningMinutes: number; nonLearningMinutes: number; totalMinutes: number }>();
+    for (let h = 0; h < 24; h++) {
+      hourlyMap.set(h, { hourSlot: h, learningMinutes: 0, nonLearningMinutes: 0, totalMinutes: 0 });
+    }
+    const categoryMap = new Map<string, { category: string; minutes: number; isLearning: boolean }>();
+    const dailyMap = new Map<string, { date: string; label: string; learningMinutes: number; nonLearningMinutes: number; totalMinutes: number }>();
+    for (const d of range.dates) {
+      dailyMap.set(d, {
+        date: d,
+        label: d.slice(5).replace('-', '/'),
+        learningMinutes: 0,
+        nonLearningMinutes: 0,
+        totalMinutes: 0,
+      });
+    }
+
+    for (const r of recordRows) {
+      const m = Math.max(0, r.durationMinutes);
+      totalMinutes += m;
+      if (r.isLearning) learningMinutes += m;
+      else nonLearningMinutes += m;
+      if (r.source === 'automatic') automaticMinutes += m;
+      else manualMinutes += m;
+
+      const appKey = (r.packageName || r.appName).toLowerCase();
+      const existingApp = appMap.get(appKey) || {
+        appName: r.appName,
+        packageName: r.packageName,
+        category: r.category,
+        isLearning: r.isLearning,
+        minutes: 0,
+        automaticMinutes: 0,
+        manualMinutes: 0,
+      };
+      existingApp.minutes += m;
+      if (r.source === 'automatic') existingApp.automaticMinutes += m;
+      else existingApp.manualMinutes += m;
+      appMap.set(appKey, existingApp);
+
+      const catEntry = categoryMap.get(r.category) || {
+        category: r.category,
+        minutes: 0,
+        isLearning: r.isLearning,
+      };
+      catEntry.minutes += m;
+      categoryMap.set(r.category, catEntry);
+
+      if (r.hourSlot !== null && r.hourSlot >= 0 && r.hourSlot <= 23) {
+        const hp = hourlyMap.get(r.hourSlot)!;
+        hp.totalMinutes += m;
+        if (r.isLearning) hp.learningMinutes += m;
+        else hp.nonLearningMinutes += m;
+      }
+
+      const dp = dailyMap.get(r.usageDate);
+      if (dp) {
+        dp.totalMinutes += m;
+        if (r.isLearning) dp.learningMinutes += m;
+        else dp.nonLearningMinutes += m;
+      }
+    }
+
+    const s = settingsRows[0];
+    res.json({
+      period,
+      anchorDate,
+      rangeStart: range.start,
+      rangeEnd: range.end,
+      settings: {
+        trackingEnabled: Boolean(s?.trackingEnabled),
+        permissionStatus: s?.permissionStatus || 'not-granted',
+        autoSyncEnabled: Boolean(s?.autoSyncEnabled),
+        dailyScreenLimitMinutes: s?.dailyScreenLimitMinutes ?? 180,
+        appCategoryRules: (s?.appCategoryRulesJson as Record<string, { category: string; isLearning: boolean }>) || {},
+        lastSyncedAt: s?.lastSyncedAt ? s.lastSyncedAt.toISOString() : null,
+      },
+      totals: {
+        totalMinutes,
+        learningMinutes,
+        nonLearningMinutes,
+        automaticMinutes,
+        manualMinutes,
+        learningPct: totalMinutes > 0 ? Math.round((learningMinutes / totalMinutes) * 100) : 0,
+      },
+      byApp: Array.from(appMap.values()).sort((a, b) => b.minutes - a.minutes),
+      byCategory: Array.from(categoryMap.values()).sort((a, b) => b.minutes - a.minutes),
+      hourlySeries: Array.from(hourlyMap.values()),
+      dailySeries: range.dates.map((d) => dailyMap.get(d)!),
+      records: recordRows.map((r) => ({
+        id: r.id,
+        usageDate: r.usageDate,
+        hourSlot: r.hourSlot,
+        packageName: r.packageName,
+        appName: r.appName,
+        category: r.category,
+        isLearning: r.isLearning,
+        durationMinutes: r.durationMinutes,
+        startTime: r.startTime,
+        endTime: r.endTime,
+        source: r.source === 'automatic' ? 'automatic' : 'manual',
+        notes: r.notes,
+        linkedGoalId: r.linkedGoalId,
+        createdAt: r.createdAt.toISOString(),
+        updatedAt: r.updatedAt.toISOString(),
+      })),
+    });
+  } catch (err) {
+    handleError(res, err, 'Failed to load mobile usage summary.');
+  }
+});
+
+// ── PUT /api/v1/mobile-usage/settings ────────────────────────────────────────
+mobileUsageRouter.put('/mobile-usage/settings', async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const parsed = settingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid settings.' });
+      return;
+    }
+    const [existing] = await db
+      .select()
+      .from(mobileUsageSettings)
+      .where(eq(mobileUsageSettings.userId, userId))
+      .limit(1);
+
+    const next = {
+      trackingEnabled: parsed.data.trackingEnabled ?? existing?.trackingEnabled ?? false,
+      permissionStatus: parsed.data.permissionStatus ?? existing?.permissionStatus ?? 'not-granted',
+      autoSyncEnabled: parsed.data.autoSyncEnabled ?? existing?.autoSyncEnabled ?? false,
+      dailyScreenLimitMinutes: parsed.data.dailyScreenLimitMinutes ?? existing?.dailyScreenLimitMinutes ?? 180,
+      appCategoryRulesJson: parsed.data.appCategoryRules ?? existing?.appCategoryRulesJson ?? {},
+      updatedAt: new Date(),
+    };
+
+    const [saved] = await db
+      .insert(mobileUsageSettings)
+      .values({ userId, ...next })
+      .onConflictDoUpdate({
+        target: mobileUsageSettings.userId,
+        set: next,
+      })
+      .returning();
+
+    res.json({
+      settings: {
+        trackingEnabled: saved.trackingEnabled,
+        permissionStatus: saved.permissionStatus,
+        autoSyncEnabled: saved.autoSyncEnabled,
+        dailyScreenLimitMinutes: saved.dailyScreenLimitMinutes,
+        appCategoryRules: saved.appCategoryRulesJson,
+        lastSyncedAt: saved.lastSyncedAt ? saved.lastSyncedAt.toISOString() : null,
+      },
+    });
+  } catch (err) {
+    handleError(res, err, 'Failed to update mobile usage settings.');
+  }
+});
+
+// ── POST /api/v1/mobile-usage/records ────────────────────────────────────────
+mobileUsageRouter.post('/mobile-usage/records', async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const parsed = recordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid mobile usage record.' });
+      return;
+    }
+    const d = parsed.data;
+    if (d.clientMutationId) {
+      const [existing] = await db
+        .select()
+        .from(mobileUsageRecords)
+        .where(
+          and(
+            eq(mobileUsageRecords.userId, userId),
+            eq(mobileUsageRecords.clientMutationId, d.clientMutationId),
+          ),
+        )
+        .limit(1);
+      if (existing) {
+        res.json({ record: existing, deduplicated: true });
+        return;
+      }
+    }
+
+    const [created] = await db
+      .insert(mobileUsageRecords)
+      .values({
+        userId,
+        usageDate: d.usageDate,
+        hourSlot: d.hourSlot ?? null,
+        packageName: d.packageName,
+        appName: d.appName,
+        category: d.category,
+        isLearning: d.isLearning,
+        durationMinutes: d.durationMinutes,
+        startTime: d.startTime,
+        endTime: d.endTime,
+        source: d.source,
+        notes: d.notes,
+        linkedGoalId: d.linkedGoalId ?? null,
+        clientMutationId: d.clientMutationId || null,
+      })
+      .returning();
+
+    res.status(201).json({ record: created });
+  } catch (err) {
+    handleError(res, err, 'Failed to save mobile usage record.');
+  }
+});
+
+// ── POST /api/v1/mobile-usage/sync-batch (from Android UsageStats or CSV) ───
+const syncBatchSchema = z.object({
+  records: z.array(recordSchema).min(1).max(500),
+});
+
+mobileUsageRouter.post('/mobile-usage/sync-batch', async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const parsed = syncBatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid batch payload.' });
+      return;
+    }
+
+    const [settings] = await db
+      .select({ appCategoryRulesJson: mobileUsageSettings.appCategoryRulesJson })
+      .from(mobileUsageSettings)
+      .where(eq(mobileUsageSettings.userId, userId))
+      .limit(1);
+    const rules = (settings?.appCategoryRulesJson as Record<string, { category: string; isLearning: boolean }>) || {};
+
+    let inserted = 0;
+    let skipped = 0;
+
+    for (const d of parsed.data.records) {
+      if (d.clientMutationId) {
+        const [dup] = await db
+          .select({ id: mobileUsageRecords.id })
+          .from(mobileUsageRecords)
+          .where(
+            and(
+              eq(mobileUsageRecords.userId, userId),
+              eq(mobileUsageRecords.clientMutationId, d.clientMutationId),
+            ),
+          )
+          .limit(1);
+        if (dup) {
+          skipped++;
+          continue;
+        }
+      }
+      const rule = d.packageName ? rules[d.packageName] : undefined;
+      const category = rule?.category || d.category || 'Others';
+      const isLearning = rule ? rule.isLearning : (d.isLearning ?? defaultIsLearning(category));
+      await db
+        .insert(mobileUsageRecords)
+        .values({
+          userId,
+          usageDate: d.usageDate,
+          hourSlot: d.hourSlot ?? null,
+          packageName: d.packageName,
+          appName: d.appName,
+          category,
+          isLearning,
+          durationMinutes: d.durationMinutes,
+          startTime: d.startTime,
+          endTime: d.endTime,
+          source: d.source,
+          notes: d.notes,
+          linkedGoalId: d.linkedGoalId ?? null,
+          clientMutationId: d.clientMutationId || null,
+        })
+        .onConflictDoNothing({ target: mobileUsageRecords.clientMutationId });
+      inserted++;
+    }
+
+    await db
+      .insert(mobileUsageSettings)
+      .values({ userId, lastSyncedAt: new Date(), updatedAt: new Date() })
+      .onConflictDoUpdate({
+        target: mobileUsageSettings.userId,
+        set: { lastSyncedAt: new Date(), updatedAt: new Date() },
+      });
+
+    res.status(201).json({ ok: true, inserted, skipped });
+  } catch (err) {
+    handleError(res, err, 'Failed to sync mobile usage batch.');
+  }
+});
+
+// ── DELETE /api/v1/mobile-usage/records/:id ──────────────────────────────────
+mobileUsageRouter.delete('/mobile-usage/records/:id', async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const id = String(req.params.id || '');
+    if (!z.string().uuid().safeParse(id).success) {
+      res.status(400).json({ error: 'Invalid record ID.' });
+      return;
+    }
+    const [deleted] = await db
+      .delete(mobileUsageRecords)
+      .where(and(eq(mobileUsageRecords.id, id), eq(mobileUsageRecords.userId, userId)))
+      .returning({ id: mobileUsageRecords.id });
+    if (!deleted) {
+      res.status(404).json({ error: 'Usage record not found.' });
+      return;
+    }
+    res.json({ deleted: true });
+  } catch (err) {
+    handleError(res, err, 'Failed to delete usage record.');
+  }
+});

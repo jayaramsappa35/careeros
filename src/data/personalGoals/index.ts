@@ -1,6 +1,7 @@
 import type { ConceptTemplate, PersonalGoalTemplate } from '../../types/personalGoals.ts';
 import { EXTRA_AI_FS_CONCEPTS } from './extraAiFs.ts';
 import { EXTRA_DSA_COMM_EAI_CONCEPTS } from './extraDsaCommEai.ts';
+import { GOAL_SYSTEM_DESIGN } from './systemDesignGoal.ts';
 
 function c(
   conceptKey: string,
@@ -1709,6 +1710,9 @@ export const FIVE_PERSONAL_GOALS: PersonalGoalTemplate[] = [
   enrichGoal(GOAL_DSA_CPP),
   enrichGoal(GOAL_COMMUNICATION),
   enrichGoal(GOAL_ESSENTIAL_AI),
+  GOAL_SYSTEM_DESIGN,
 ];
+
+export const INITIAL_PERSONAL_GOALS: PersonalGoalTemplate[] = FIVE_PERSONAL_GOALS;
 
 export const PERSONAL_GOAL_KEYS = new Set(FIVE_PERSONAL_GOALS.map((g) => g.goalKey));
