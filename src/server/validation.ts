@@ -138,20 +138,23 @@ export const activitySchema = z.object({
   title: z.string().trim().min(1).max(200),
   category: z
     .enum([
-      'Coding',
+      'Communication',
+      'Full-Stack Development',
+      'AI Engineering',
       'DSA',
+      'Others',
+      'Coding',
       'Study',
       'Learning',
       'Project',
       'Research',
       'Career',
-      'Communication',
       'Networking',
       'Reading',
       'Review',
       'Other',
     ])
-    .default('Study'),
+    .default('Others'),
   durationMinutes: z.coerce.number().int().min(1).max(1440),
   estimatedMinutes: z.coerce.number().int().min(1).max(1440).nullable().optional(),
   status: z.enum(['Completed', 'In Progress', 'Incomplete']).default('Completed'),
@@ -374,15 +377,26 @@ export const CHECK_IN_EVIDENCE_TYPE_VALUES = [
   'Reflection',
 ] as const;
 
+export const CHECK_IN_CATEGORY_VALUES = [
+  'Communication',
+  'Full-Stack Development',
+  'AI Engineering',
+  'DSA',
+  'Others',
+  'Learning',
+  'Coding',
+  'Projects',
+  'Research',
+  'Other',
+] as const;
+
 export const hourlyCheckInSchema = z.object({
   checkInDate: z.string().trim().min(4).max(20),
   windowStart: z.string().trim().min(1).max(40),
   windowEnd: z.string().trim().min(1).max(40),
   status: z.enum(['completed', 'snoozed', 'skipped', 'hold', 'awaiting']).default('completed'),
   accountabilityStatus: z.enum(ACCOUNTABILITY_STATUS_VALUES).optional(),
-  category: z
-    .enum(['Learning', 'Coding', 'DSA', 'Projects', 'Research', 'Communication', 'Other'])
-    .default('Learning'),
+  category: z.enum(CHECK_IN_CATEGORY_VALUES).default('Others'),
   summary: z.string().trim().max(2000).default(''),
   activityPerformed: z.string().trim().max(500).default(''),
   workCompleted: z.string().trim().max(2500).default(''),
@@ -415,9 +429,7 @@ export const hourlyCheckInUpdateSchema = z.object({
     .enum(['submit_report', 'submit_evidence', 'snooze', 'hold', 'mark_under_review', 'verify', 'needs_correction', 'resume'])
     .optional(),
   accountabilityStatus: z.enum(ACCOUNTABILITY_STATUS_VALUES).optional(),
-  category: z
-    .enum(['Learning', 'Coding', 'DSA', 'Projects', 'Research', 'Communication', 'Other'])
-    .optional(),
+  category: z.enum(CHECK_IN_CATEGORY_VALUES).optional(),
   summary: z.string().trim().max(2000).optional(),
   activityPerformed: z.string().trim().max(500).optional(),
   workCompleted: z.string().trim().max(2500).optional(),

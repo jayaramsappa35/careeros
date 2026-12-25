@@ -13,6 +13,9 @@ import {
   Activity,
   ArrowUpRight,
   Award,
+  BellRing,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Clock,
   Cpu,
@@ -21,7 +24,6 @@ import {
   ShieldAlert,
   Sparkles,
   Target,
-  BellRing,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useReminders } from '../context/ReminderContext.tsx';
@@ -55,6 +57,8 @@ interface TodayReviewSummary {
   };
 }
 
+const DETAILS_STORAGE_KEY = 'careeros_dashboard_details_open';
+
 export function DashboardPage({ refreshKey }: { refreshKey: number }) {
   const { user } = useAuth();
   const reminders = useReminders();
@@ -66,6 +70,36 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
   const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [liveTick, setLiveTick] = useState(0);
+  const [detailsOpen, setDetailsOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(DETAILS_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    const onUpdated = () => setLiveTick((t) => t + 1);
+    window.addEventListener('careeros-time-tracker-updated', onUpdated);
+    window.addEventListener('careeros-sync-updated', onUpdated);
+    return () => {
+      window.removeEventListener('careeros-time-tracker-updated', onUpdated);
+      window.removeEventListener('careeros-sync-updated', onUpdated);
+    };
+  }, []);
+
+  const toggleDetails = () => {
+    setDetailsOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(DETAILS_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -105,7 +139,7 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
     return () => {
       active = false;
     };
-  }, [refreshKey, userId]);
+  }, [refreshKey, liveTick, userId]);
 
   const weeklyGoalPct = data?.kpis.weeklyGoalHours
     ? Math.min(100, Math.round((data.kpis.weeklyHours / data.kpis.weeklyGoalHours) * 100))
@@ -118,16 +152,33 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
   return (
     <div>
       <PageHeader
-        title="Career Overview"
-        subtitle="Every metric below is derived strictly from your persisted CareerOS records."
+        title="Today’s Overview"
+        subtitle="Today-first summary of your 24-hour time tracker, hourly check-ins, and active goals."
         action={
-          <Link
-            to="/ai-assistant"
-            className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-sm font-medium hover:border-[#B9FF62] transition whitespace-nowrap"
-          >
-            <Sparkles className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
-            <span>AI Summary</span>
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={reminders.openCheckIn}
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl bg-[#B9FF62] text-[#0B0D0C] text-sm font-semibold hover:bg-[#a9f24e] transition whitespace-nowrap cursor-pointer"
+            >
+              <BellRing className="w-4 h-4" />
+              <span>Check In</span>
+            </button>
+            <Link
+              to="/my-day?tab=timeline"
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-sm font-medium hover:border-[#B9FF62] transition whitespace-nowrap"
+            >
+              <Clock className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+              <span>24h Timeline</span>
+            </Link>
+            <Link
+              to="/ai-assistant"
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-sm font-medium hover:border-[#B9FF62] transition whitespace-nowrap"
+            >
+              <Sparkles className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+              <span>AI Summary</span>
+            </Link>
+          </div>
         }
       />
 
@@ -137,18 +188,173 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
       {loading && !data ? (
         <SkeletonRows count={5} />
       ) : data ? (
-        <div className="space-y-6">
-          {/* Five Personal Goals, Today's Plan & Weak Areas */}
-          <PersonalGoalsHomeStrip refreshKey={refreshKey} />
+        <div className="space-y-5">
+          {/* Today-First Top Summary: 24-Hour Five-Category Snapshot */}
+          <TimeTrackerHomeStrip refreshKey={refreshKey + liveTick} />
 
-          {/* 24-Hour Five-Category Time Snapshot */}
-          <TimeTrackerHomeStrip refreshKey={refreshKey} />
+          {/* Today's Monitoring 3-Card Row */}
+          {(() => {
+            const completedCheckInsLocal = reminders.todayCheckIns.filter(
+              (c) => c.status === 'completed',
+            ).length;
+            const live = reviewSummary?.liveSnapshot;
+            const completedCheckIns = Math.max(completedCheckInsLocal, live?.checkInsCompleted ?? 0);
+            const missedCheckIns = live?.checkInsMissed ?? 0;
+            const reviewStatus = reviewSummary?.review?.status === 'finalized'
+              ? 'Finalized'
+              : reviewSummary?.review
+              ? 'Draft saved'
+              : 'Not started';
+            const todayMins = live?.actualMinutesTotal ?? 0;
+            const todayHrs = (todayMins / 60).toFixed(1);
+            const missingEvidenceCount = live?.missingEvidence.length ?? 0;
+            const openTasksCount = live?.unfinishedTasks.length ?? 0;
 
-          {/* Mobile App Usage Snapshot */}
-          <MobileUsageHomeStrip refreshKey={refreshKey} />
+            return (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
+                <SurfaceCard className="p-5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-xs text-[#647066] dark:text-[#8E9890]">
+                    <span>Hourly check-ins today</span>
+                    <BellRing
+                      className={`w-4 h-4 ${
+                        reminders.escalationLevel === 'escalated'
+                          ? 'text-[#FF7A3D]'
+                          : 'text-[#4B8200] dark:text-[#B9FF62]'
+                      }`}
+                    />
+                  </div>
+                  <div className="mt-3 flex items-baseline gap-2">
+                    <span className="font-mono text-2xl font-semibold tabular-nums">
+                      {completedCheckIns}
+                    </span>
+                    <span className="text-xs text-[#6E7A70] tabular-nums">
+                      reported{missedCheckIns > 0 ? ` · ${missedCheckIns} missed` : ''}
+                      {reminders.overdueCount > 0 ? ` · ${reminders.overdueCount} overdue` : ''}
+                    </span>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+                    <Link
+                      to="/my-day?tab=check-ins"
+                      className="text-[#58635A] dark:text-[#9AA39C] hover:underline truncate"
+                    >
+                      Hourly Check-Ins
+                    </Link>
+                    <button
+                      onClick={reminders.openCheckIn}
+                      className="font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline whitespace-nowrap cursor-pointer min-h-[32px] px-1"
+                    >
+                      Check in
+                    </button>
+                  </div>
+                </SurfaceCard>
 
-          {/* Primary KPI Row */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <SurfaceCard className="p-5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-xs text-[#647066] dark:text-[#8E9890]">
+                    <span>Daily review</span>
+                    <ClipboardCheck className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+                  </div>
+                  <div className="mt-3 flex items-baseline gap-2">
+                    <span className="text-xl font-semibold text-[#101411] dark:text-[#F4F6F4]">
+                      {reviewStatus}
+                    </span>
+                    <span className="font-mono text-xs text-[#6E7A70] tabular-nums">
+                      {todayHrs}h today
+                    </span>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#647066] dark:text-[#8A958C] truncate">
+                      {reviewSummary?.review?.status === 'finalized'
+                        ? 'Reflection locked for today'
+                        : `Scheduled ${reminders.preferences.dailyReviewTime}`}
+                    </span>
+                    <Link
+                      to="/progress?tab=daily"
+                      className="font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline whitespace-nowrap inline-flex items-center gap-0.5"
+                    >
+                      Open <ArrowUpRight className="w-3.5 h-3.5" />
+                    </Link>
+                  </div>
+                </SurfaceCard>
+
+                <SurfaceCard className="p-5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-xs text-[#647066] dark:text-[#8E9890]">
+                    <span>Missing proof &amp; open tasks</span>
+                    <ShieldAlert
+                      className={`w-4 h-4 ${
+                        missingEvidenceCount > 0 || openTasksCount > 0
+                          ? 'text-[#FF7A3D]'
+                          : 'text-[#4B8200] dark:text-[#B9FF62]'
+                      }`}
+                    />
+                  </div>
+                  <div className="mt-3 flex items-baseline gap-3">
+                    <div>
+                      <span className="font-mono text-2xl font-semibold tabular-nums">
+                        {missingEvidenceCount}
+                      </span>
+                      <span className="ml-1 text-xs text-[#6E7A70]">unverified</span>
+                    </div>
+                    <div className="text-[#D4DBD3] dark:text-[#2E3630]">|</div>
+                    <div>
+                      <span className="font-mono text-2xl font-semibold tabular-nums">
+                        {openTasksCount}
+                      </span>
+                      <span className="ml-1 text-xs text-[#6E7A70]">open</span>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between gap-3 text-xs">
+                    <Link
+                      to="/evidence"
+                      className="font-semibold text-[#C24A10] dark:text-[#FF7A3D] hover:underline whitespace-nowrap"
+                    >
+                      Evidence Vault
+                    </Link>
+                    <Link
+                      to="/progress?tab=daily"
+                      className="font-medium text-[#58635A] dark:text-[#9AA39C] hover:underline whitespace-nowrap"
+                    >
+                      Review tasks
+                    </Link>
+                  </div>
+                </SurfaceCard>
+              </div>
+            );
+          })()}
+
+          {/* Today's Goals Snapshot, Focus Plan & Weak Areas (Goals grid tucked inside Expandable Details) */}
+          <PersonalGoalsHomeStrip refreshKey={refreshKey + liveTick} showGoalsGrid={detailsOpen} />
+
+          {/* Compact Mobile App Usage Snapshot */}
+          <MobileUsageHomeStrip refreshKey={refreshKey + liveTick} />
+
+          {/* Expandable Weekly Analytics, Heatmap & Career Portfolio Details */}
+          <SurfaceCard className="p-4 sm:p-5">
+            <button
+              type="button"
+              onClick={toggleDetails}
+              aria-expanded={detailsOpen}
+              className="w-full min-h-[44px] flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="text-base font-bold text-[#101411] dark:text-[#F4F6F4]">
+                  Weekly Analytics, Consistency &amp; Career Portfolio
+                </div>
+                <div className="mt-1 text-xs sm:text-sm text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+                  {data.kpis.weeklyHours}h / {data.kpis.weeklyGoalHours}h this week · {data.kpis.streakDays}d streak ·{' '}
+                  {data.kpis.activeProjects} active projects · {data.kpis.totalSkills} skills
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-[#F4F6F3] dark:bg-[#0E110F] text-xs font-semibold text-[#2F5700] dark:text-[#B9FF62] whitespace-nowrap shrink-0">
+                <span>{detailsOpen ? 'Hide Details' : 'Expand Details'}</span>
+                {detailsOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </span>
+            </button>
+          </SurfaceCard>
+
+          {detailsOpen && (
+            <div className="space-y-6">
+              {/* Primary KPI Row */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <SurfaceCard className="p-5 flex flex-col justify-between">
               <div className="flex items-center justify-between text-xs text-[#647066] dark:text-[#8E9890]">
                 <span>Hours this week</span>
@@ -380,7 +586,7 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
                   </p>
                 </div>
                 <Link
-                  to="/analytics"
+                  to="/progress?tab=distribution"
                   className="text-xs font-medium text-[#3E6E00] dark:text-[#B9FF62] inline-flex items-center gap-1 whitespace-nowrap"
                 >
                   Report <ArrowUpRight className="w-3.5 h-3.5" />
@@ -534,7 +740,7 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
                   <Activity className="w-4 h-4 text-[#FF7A3D]" />
                   Recent Activities
                 </h2>
-                <Link to="/activities" className="text-xs text-[#3E6E00] dark:text-[#B9FF62]">Journal</Link>
+                <Link to="/my-day?tab=activities" className="text-xs text-[#3E6E00] dark:text-[#B9FF62]">Journal</Link>
               </div>
               {data.recentActivities.length === 0 ? (
                 <p className="text-sm text-[#6E7A70] py-6">No daily activities logged yet. Tap Log Entry to begin.</p>
@@ -582,6 +788,8 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
               )}
             </SurfaceCard>
           </div>
+            </div>
+          )}
 
           {data.kpis.totalActivities === 0 &&
             data.kpis.totalProjects === 0 &&

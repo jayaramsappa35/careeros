@@ -15,13 +15,30 @@ import {
 import type { GoalDailyPlanItem, PersonalGoalsState } from '../../types/personalGoals.ts';
 import { SurfaceCard } from '../ui/Primitives.tsx';
 
-export function PersonalGoalsHomeStrip({ refreshKey }: { refreshKey: number }) {
+export function PersonalGoalsHomeStrip({
+  refreshKey,
+  showGoalsGrid = true,
+}: {
+  refreshKey: number;
+  showGoalsGrid?: boolean;
+}) {
   const { user } = useAuth();
   const userId = user?.uid || null;
   const { overdueCount, overdueSlots, openOverdueSlot } = useReminders();
   const [pgState, setPgState] = useState<PersonalGoalsState | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [liveTick, setLiveTick] = useState(0);
   const today = getTodayInTimezone('Asia/Kolkata');
+
+  useEffect(() => {
+    const onUpdated = () => setLiveTick((t) => t + 1);
+    window.addEventListener('careeros-time-tracker-updated', onUpdated);
+    window.addEventListener('careeros-sync-updated', onUpdated);
+    return () => {
+      window.removeEventListener('careeros-time-tracker-updated', onUpdated);
+      window.removeEventListener('careeros-sync-updated', onUpdated);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -42,7 +59,7 @@ export function PersonalGoalsHomeStrip({ refreshKey }: { refreshKey: number }) {
     return () => {
       active = false;
     };
-  }, [refreshKey, today, userId]);
+  }, [refreshKey, liveTick, today, userId]);
 
   const insights = useMemo(() => {
     if (!pgState) return [];
@@ -233,59 +250,61 @@ export function PersonalGoalsHomeStrip({ refreshKey }: { refreshKey: number }) {
         )}
       </SurfaceCard>
 
-      {/* Learning Goals Grid */}
-      <SurfaceCard className="p-5 sm:p-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Target className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
-            <h2 className="text-xl font-display font-bold">My Learning Goals ({insights.length})</h2>
-          </div>
-          <Link
-            to="/goals"
-            className="inline-flex items-center gap-1.5 min-h-[44px] px-2 text-[15px] font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline"
-          >
-            <span>Open Goals Hub</span>
-            <ArrowRight className="w-4 h-4" />
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {insights.map((ins) => (
+      {/* Learning Goals Grid (expandable on Dashboard) */}
+      {showGoalsGrid && (
+        <SurfaceCard className="p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Target className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
+              <h2 className="text-xl font-display font-bold">My Learning Goals ({insights.length})</h2>
+            </div>
             <Link
-              key={ins.goal.id}
               to="/goals"
-              className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-5 hover:border-[#B9FF62] transition flex flex-col justify-between gap-4"
+              className="inline-flex items-center gap-1.5 min-h-[44px] px-2 text-[15px] font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline"
             >
-              <div>
-                <div className="flex items-start justify-between gap-3">
-                  <span className="text-[17px] font-bold leading-snug">
-                    {ins.goal.title}
-                  </span>
-                  <span className="font-mono text-lg font-bold tabular-nums text-[#3E6E00] dark:text-[#B9FF62] shrink-0">
-                    {ins.progressPct}%
-                  </span>
-                </div>
-                <div className="mt-3 h-2.5 rounded-full bg-[#E2E7E1] dark:bg-[#232924] overflow-hidden">
-                  <div
-                    className="h-full bg-[#B9FF62] rounded-full transition-all"
-                    style={{ width: `${ins.progressPct}%` }}
-                  />
-                </div>
-              </div>
-              <div className="space-y-1.5 text-[15px] text-[#4D584F] dark:text-[#B4BEB6]">
-                <div className="line-clamp-2 font-medium leading-snug">
-                  {ins.currentStage
-                    ? `Stage ${ins.currentStage.stageNumber}: ${ins.currentStage.title}`
-                    : 'Not started'}
-                </div>
-                <div className="tabular-nums text-sm text-[#58635A] dark:text-[#9AA39C]">
-                  {ins.completedConcepts}/{ins.totalConcepts} done · {ins.todayMinutes}m today
-                </div>
-              </div>
+              <span>Open Goals Hub</span>
+              <ArrowRight className="w-4 h-4" />
             </Link>
-          ))}
-        </div>
-      </SurfaceCard>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {insights.map((ins) => (
+              <Link
+                key={ins.goal.id}
+                to="/goals"
+                className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-5 hover:border-[#B9FF62] transition flex flex-col justify-between gap-4"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="text-[17px] font-bold leading-snug">
+                      {ins.goal.title}
+                    </span>
+                    <span className="font-mono text-lg font-bold tabular-nums text-[#3E6E00] dark:text-[#B9FF62] shrink-0">
+                      {ins.progressPct}%
+                    </span>
+                  </div>
+                  <div className="mt-3 h-2.5 rounded-full bg-[#E2E7E1] dark:bg-[#232924] overflow-hidden">
+                    <div
+                      className="h-full bg-[#B9FF62] rounded-full transition-all"
+                      style={{ width: `${ins.progressPct}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5 text-[15px] text-[#4D584F] dark:text-[#B4BEB6]">
+                  <div className="line-clamp-2 font-medium leading-snug">
+                    {ins.currentStage
+                      ? `Stage ${ins.currentStage.stageNumber}: ${ins.currentStage.title}`
+                      : 'Not started'}
+                  </div>
+                  <div className="tabular-nums text-sm text-[#58635A] dark:text-[#9AA39C]">
+                    {ins.completedConcepts}/{ins.totalConcepts} done · {ins.todayMinutes}m today
+                  </div>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </SurfaceCard>
+      )}
 
       {/* Today's Smart Plan + Weak Areas */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

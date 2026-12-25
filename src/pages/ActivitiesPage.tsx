@@ -14,6 +14,8 @@ import {
   type OfflineActivityDraft,
 } from '../lib/offlineQueue.ts';
 import type { Activity } from '../types/career.ts';
+import { ACTIVITY_CATEGORIES } from '../types/timeTracker.ts';
+import { normalizeToFixedCategory } from '../lib/timeTrackerSync.ts';
 import {
   EmptyState,
   ErrorBanner,
@@ -47,7 +49,7 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
 
   const [activityDate, setActivityDate] = useState(todayIso());
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState('Coding');
+  const [category, setCategory] = useState<string>('Full-Stack Development');
   const [durationMinutes, setDurationMinutes] = useState('60');
   const [learningNotes, setLearningNotes] = useState('');
   const [accomplishments, setAccomplishments] = useState('');
@@ -86,7 +88,7 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
     setEditingUpdatedAt(null);
     setActivityDate(todayIso());
     setTitle('');
-    setCategory('Coding');
+    setCategory('Full-Stack Development');
     setDurationMinutes('60');
     setLearningNotes('');
     setAccomplishments('');
@@ -104,7 +106,7 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
     setEditingUpdatedAt(a.updatedAt || null);
     setActivityDate(a.activityDate || todayIso());
     setTitle(a.title);
-    setCategory(a.category || 'Coding');
+    setCategory(normalizeToFixedCategory(a.category, `${a.title} ${a.learningNotes || ''}`));
     setDurationMinutes(String(a.durationMinutes || 30));
     setLearningNotes(a.learningNotes || '');
     setAccomplishments(a.accomplishments || '');
@@ -319,7 +321,7 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
             </Field>
             <Field label="Category">
               <select className={inputClass} value={category} onChange={(e) => setCategory(e.target.value)}>
-                {['Coding', 'Study', 'Project', 'Career', 'Communication', 'Networking', 'Reading', 'Review', 'Other'].map((c) => (
+                {ACTIVITY_CATEGORIES.map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>

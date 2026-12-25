@@ -19,6 +19,8 @@ import { authFetch } from '../lib/firebase.ts';
 import { enqueuePgMutation } from '../lib/personalGoalsOfflineSync.ts';
 import type { CheckInCompletionStatus, CareerGoal, Project, Skill } from '../types/career.ts';
 import type { PersonalGoalsState } from '../types/personalGoals.ts';
+import { ACTIVITY_CATEGORIES, type ActivityCategory } from '../types/timeTracker.ts';
+import { normalizeToFixedCategory } from '../lib/timeTrackerSync.ts';
 import {
   Field,
   Modal,
@@ -27,16 +29,6 @@ import {
   inputClass,
   textareaClass,
 } from './ui/Primitives.tsx';
-
-const CATEGORIES = [
-  'Learning',
-  'Coding',
-  'DSA',
-  'Projects',
-  'Research',
-  'Communication',
-  'Other',
-] as const;
 
 const COMPLETION_STATUSES: CheckInCompletionStatus[] = [
   'Planned',
@@ -88,7 +80,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
 
   const userId = user?.uid || null;
 
-  const [category, setCategory] = useState<(typeof CATEGORIES)[number]>('Coding');
+  const [category, setCategory] = useState<ActivityCategory>('Full-Stack Development');
   const [activityPerformed, setActivityPerformed] = useState('');
   const [workCompleted, setWorkCompleted] = useState('');
   const [remainingText, setRemainingText] = useState('');
@@ -129,8 +121,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
     setAttachment(null);
 
     if (targetCheckIn) {
-      const cat = CATEGORIES.find((c) => c === targetCheckIn.category) || 'Coding';
-      setCategory(cat);
+      setCategory(normalizeToFixedCategory(targetCheckIn.category, targetCheckIn.activityPerformed));
       setActivityPerformed(targetCheckIn.activityPerformed || targetCheckIn.summary || '');
       const rawComp = targetCheckIn.workCompleted || '';
       const remSplit = rawComp.split(/\nRemaining:\s*/i);
@@ -154,7 +145,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
       setHoldReason(targetCheckIn.holdReason || '');
       setShowExtras(Boolean(targetCheckIn.evidenceUrl || targetCheckIn.hasUploadedFile));
     } else {
-      setCategory('Coding');
+      setCategory('Full-Stack Development');
       setActivityPerformed('');
       setWorkCompleted('');
       setRemainingText('');
@@ -257,7 +248,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
     setSaving(true);
     try {
       const minsNum = Math.max(1, Math.min(240, Number(actualMinutes) || 30));
-      await submitCheckIn({
+      const submitResult = await submitCheckIn({
         category,
         activityPerformed: activityPerformed.trim(),
         workCompleted: combinedCompleted,
@@ -268,6 +259,7 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
         linkedSkillId: linkedSkillId || null,
         linkedProjectId: linkedProjectId || null,
         linkedGoalId: linkedGoalId || null,
+        linkedConceptId: linkedConceptId || null,
         linkedTrackSlug: linkedTrackSlug || null,
         linkedTopicSlug: linkedTopicSlug || null,
         evidenceType: evidenceType || 'Learning Notes',
@@ -278,8 +270,12 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
         attachment,
       });
 
-      // Sync check-in minutes directly into Personal Goal & concept tracker (with offline replay queue)
-      if (linkedGoalId && pgState?.goals.some((g) => g.id === linkedGoalId)) {
+      // Fallback goal sync only if TimeTracker auto-sync didn't already credit a learning goal
+      if (
+        !submitResult.appliedGoalUpdate &&
+        linkedGoalId &&
+        pgState?.goals.some((g) => g.id === linkedGoalId)
+      ) {
         const logBody = {
           goalId: linkedGoalId,
           conceptId: linkedConceptId || null,
@@ -412,6 +408,26 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
           </div>
         )}
 
+        {/* Fixed 5-Category Quick Picker */}
+        <Field label="Activity category (auto-syncs to 24h timeline)">
+          <div className="flex flex-wrap gap-1.5">
+            {ACTIVITY_CATEGORIES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setCategory(c)}
+                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  category === c
+                    ? 'bg-[#B9FF62] text-[#0B0D0C]'
+                    : 'bg-[#EEF2ED] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] text-[#4D584F] dark:text-[#9AA39C]'
+                }`}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+        </Field>
+
         {/* 4 Simple Check-In Questions */}
         <Field label="1. What did you work on? *">
           <input
@@ -518,24 +534,6 @@ export function HourlyCheckInModal({ onLogged }: { onLogged?: () => void }) {
 
         {showExtras && (
           <div className="space-y-4">
-        {/* Category */}
-        <div className="flex flex-wrap gap-1.5">
-          {CATEGORIES.map((c) => (
-            <button
-              key={c}
-              type="button"
-              onClick={() => setCategory(c)}
-              className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                category === c
-                  ? 'bg-[#B9FF62] text-[#0B0D0C]'
-                  : 'bg-[#EEF2ED] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] text-[#4D584F] dark:text-[#9AA39C]'
-              }`}
-            >
-              {c}
-            </button>
-          ))}
-        </div>
-
         {/* Linked Skill / Project / Planned */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <Field label="Planned (optional)">

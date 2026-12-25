@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { normalizeToFixedCategory } from '../lib/timeTrackerSync.ts';
 
 export type TimerMode = 'pomodoro' | 'stopwatch';
 export type TimerTargetTab = 'activity' | 'learning' | 'communication';
@@ -30,7 +31,7 @@ const DEFAULT_STATE: PersistedTimerState = {
   isBreak: false,
   targetTab: 'activity',
   label: '',
-  category: 'Coding',
+  category: 'Full-Stack Development',
   status: 'idle',
   startedAtMs: null,
   accumulatedMs: 0,
@@ -53,7 +54,7 @@ function loadInitialState(): PersistedTimerState {
           ? parsed.targetTab
           : 'activity',
       label: typeof parsed.label === 'string' ? parsed.label.slice(0, 140) : '',
-      category: typeof parsed.category === 'string' ? parsed.category : 'Coding',
+      category: normalizeToFixedCategory(typeof parsed.category === 'string' ? parsed.category : 'Full-Stack Development'),
       status:
         parsed.status === 'running' || parsed.status === 'paused' || parsed.status === 'completed'
           ? parsed.status

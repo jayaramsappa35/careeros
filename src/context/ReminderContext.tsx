@@ -22,6 +22,11 @@ import type {
   ReminderPreferences,
 } from '../types/career.ts';
 import { computeOverdueSlots, type OverdueSlot } from '../lib/personalGoalsEngine.ts';
+import {
+  normalizeToFixedCategory,
+  parseHourSlotFromWindow,
+  syncBlockToTimeTracker,
+} from '../lib/timeTrackerSync.ts';
 import { useAuth } from './AuthContext.tsx';
 import { useToast } from './ToastContext.tsx';
 
@@ -56,8 +61,20 @@ export interface PendingCheckInFile {
   dataBase64: string;
 }
 
+export type UnifiedCheckInCategory =
+  | 'Communication'
+  | 'Full-Stack Development'
+  | 'AI Engineering'
+  | 'DSA'
+  | 'Others'
+  | 'Learning'
+  | 'Coding'
+  | 'Projects'
+  | 'Research'
+  | 'Other';
+
 export interface CheckInSubmitPayload {
-  category: 'Learning' | 'Coding' | 'DSA' | 'Projects' | 'Research' | 'Communication' | 'Other';
+  category: UnifiedCheckInCategory;
   activityPerformed: string;
   workCompleted: string;
   actualMinutes: number;
@@ -65,6 +82,7 @@ export interface CheckInSubmitPayload {
   linkedSkillId: string | null;
   linkedProjectId: string | null;
   linkedGoalId: string | null;
+  linkedConceptId?: string | null;
   linkedTrackSlug?: string | null;
   linkedTopicSlug?: string | null;
   evidenceType: string;
@@ -82,6 +100,7 @@ interface ReminderContextValue {
   pendingCheckIns: HourlyCheckIn[];
   overdueSlots: OverdueSlot[];
   overdueCount: number;
+  escalationLevel: 'none' | 'warning' | 'escalated';
   currentWindow: { checkInDate: string; windowStart: string; windowEnd: string; label: string };
   targetCheckIn: HourlyCheckIn | null;
   modalOpen: boolean;
@@ -92,9 +111,10 @@ interface ReminderContextValue {
   closeCheckIn: () => void;
   savePreferences: (patch: Partial<ReminderPreferences>) => Promise<void>;
   enableNotifications: () => Promise<PermissionStateLabel>;
+  sendTestNotification: () => Promise<void>;
   pauseReminders: () => Promise<void>;
   resumeReminders: () => Promise<void>;
-  submitCheckIn: (payload: CheckInSubmitPayload) => Promise<void>;
+  submitCheckIn: (payload: CheckInSubmitPayload) => Promise<{ syncedTimelineMinutes: number; appliedGoalUpdate: boolean }>;
   snoozeCheckIn: (minutes: 15 | 30 | 60, record?: HourlyCheckIn | null, reason?: string) => Promise<void>;
   holdCheckIn: (reason: string, record?: HourlyCheckIn | null) => Promise<void>;
   updateCheckInStatus: (
@@ -125,6 +145,7 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
   const notifiedPlanRef = useRef<string>('');
   const notifiedSnoozeRef = useRef<string>('');
   const lastFollowUpAtRef = useRef<number>(0);
+  const lastEscalationKeyRef = useRef<string>('');
 
   const tz = preferences.timezone || DEFAULT_TIMEZONE;
   const currentWindow = computeCurrentWindow(nowTick, preferences.intervalMinutes, tz);
@@ -135,6 +156,8 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
     now: nowTick,
   });
   const overdueCount = overdueSlots.length;
+  const escalationLevel: 'none' | 'warning' | 'escalated' =
+    overdueCount >= 2 ? 'escalated' : overdueCount === 1 ? 'warning' : 'none';
 
   const loadLocalAndRemote = useCallback(async () => {
     const perm = await getNotificationPermission();
@@ -292,13 +315,32 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         now,
       });
       const followUpMin = Math.max(0, preferences.followUpMinutes ?? 15);
+      if (overdueNow.length >= 2) {
+        const milestone = Math.floor(overdueNow.length / 2) * 2;
+        const escKey = `${zonedNow.date}:${milestone}`;
+        const savedEscKey = await getLocalKV<string>(userId, 'lastEscalationKey');
+        if (lastEscalationKeyRef.current !== escKey && savedEscKey !== escKey) {
+          lastEscalationKeyRef.current = escKey;
+          await setLocalKV(userId, 'lastEscalationKey', escKey);
+          setDueBanner(true);
+          if (permission === 'granted') {
+            await showReminderNotification(
+              `ESCALATED: ${overdueNow.length} Missed Hours Today`,
+              `Catch up on ${overdueNow[0].label}–${overdueNow[overdueNow.length - 1].label} before daily wrap-up.`,
+              `careeros-escalation-${escKey}`,
+            );
+          }
+        }
+      }
       if (overdueNow.length > 0 && followUpMin > 0) {
         const msSinceLast = now.getTime() - lastFollowUpAtRef.current;
         if (lastFollowUpAtRef.current === 0 || msSinceLast >= followUpMin * 60 * 1000) {
           lastFollowUpAtRef.current = now.getTime();
           if (permission === 'granted') {
             await showReminderNotification(
-              `CareerOS Follow-Up: ${overdueNow.length} Overdue Check-In${overdueNow.length > 1 ? 's' : ''}`,
+              overdueNow.length >= 2
+                ? `Urgent Catch-Up: ${overdueNow.length} Overdue Hours`
+                : `CareerOS Follow-Up: 1 Overdue Check-In`,
               `Catch up on missed window ${overdueNow[overdueNow.length - 1].label} with report or interruption reason.`,
               `careeros-followup-${zonedNow.date}-${Math.floor(now.getTime() / (followUpMin * 60 * 1000))}`,
             );
@@ -386,6 +428,28 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
     }
     return result;
   }, [preferences, toast]);
+
+  const sendTestNotification = useCallback(async () => {
+    let activePerm = permission;
+    if (activePerm === 'default') {
+      activePerm = await requestNotificationPermission();
+      setPermission(activePerm);
+    }
+    if (activePerm !== 'granted') {
+      toast.info('Device push alerts are blocked or unsupported here. In-app hourly banner alerts remain active.');
+      return;
+    }
+    const fired = await showReminderNotification(
+      'CareerOS Test Notification',
+      `Hourly reminders are active (${preferences.intervalMinutes}m interval, ${preferences.timezone || DEFAULT_TIMEZONE}).`,
+      `careeros-test-${Date.now()}`,
+    );
+    if (fired) {
+      toast.success('Test notification sent!');
+    } else {
+      toast.info('Notification triggered — check your browser/OS notification tray.');
+    }
+  }, [permission, preferences.intervalMinutes, preferences.timezone, toast]);
 
   const pauseReminders = useCallback(async () => {
     await savePreferences({ paused: true });
@@ -539,6 +603,21 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
 
       await mergeLocalCheckIn(optimistic);
 
+      const syncCategory = normalizeToFixedCategory(payload.category, payload.activityPerformed);
+      const syncSlot = parseHourSlotFromWindow(win.windowStart);
+      const syncTimeTrackerNow = async () =>
+        syncBlockToTimeTracker({
+          userId,
+          entryDate: win.checkInDate,
+          hourSlot: syncSlot,
+          category: syncCategory,
+          activityName: payload.activityPerformed.trim(),
+          description: payload.workCompleted.trim(),
+          durationMinutes: payload.actualMinutes,
+          linkedConceptId: payload.linkedConceptId || null,
+          clientMutationIdPrefix: `checkin-${win.checkInDate}-${win.windowStart.replace(':', '')}`,
+        });
+
       let syncedId: string | null = targetCheckIn?.id && !targetCheckIn.id.startsWith('local-') ? targetCheckIn.id : null;
       if (typeof navigator !== 'undefined' && navigator.onLine) {
         try {
@@ -557,16 +636,25 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
             if (payload.attachment) {
               await uploadAttachment(syncedId, payload.attachment);
             }
+            const ttSync = await syncTimeTrackerNow().catch(() => ({
+              syncedMinutes: 0,
+              appliedGoalUpdate: false,
+            }));
             await loadLocalAndRemote();
             setTargetCheckIn(null);
             setDueBanner(false);
             setModalOpen(false);
             toast.success(
-              hasProof
+              ttSync.syncedMinutes > 0
+                ? `Check-in & ${ttSync.syncedMinutes}m synced to 24h timeline`
+                : hasProof
                 ? 'Check-in saved — status: Evidence submitted (pending verification)'
                 : 'Check-in saved — status: Evidence required',
             );
-            return;
+            return {
+              syncedTimelineMinutes: ttSync.syncedMinutes,
+              appliedGoalUpdate: ttSync.appliedGoalUpdate,
+            };
           }
           const errBody = await r.json().catch(() => ({}));
           if (r.status >= 400 && r.status < 500) {
@@ -595,14 +683,22 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
           payload: syncedId ? { action: 'submit_report', ...body } : body,
         });
       }
+      const ttOfflineSync = await syncTimeTrackerNow().catch(() => ({
+        syncedMinutes: 0,
+        appliedGoalUpdate: false,
+      }));
       setTargetCheckIn(null);
       setDueBanner(false);
       setModalOpen(false);
       toast.info(
         hasProof
-          ? 'Saved offline (Evidence submitted) — will sync when online'
-          : 'Saved offline (Evidence required) — will sync when online',
+          ? 'Saved offline & queued for 24h timeline — will sync when online'
+          : 'Saved offline & queued for 24h timeline — will sync when online',
       );
+      return {
+        syncedTimelineMinutes: ttOfflineSync.syncedMinutes,
+        appliedGoalUpdate: ttOfflineSync.appliedGoalUpdate,
+      };
     },
     [targetCheckIn, currentWindow, mergeLocalCheckIn, uploadAttachment, loadLocalAndRemote, userId, toast],
   );
@@ -860,6 +956,7 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         pendingCheckIns,
         overdueSlots,
         overdueCount,
+        escalationLevel,
         currentWindow,
         targetCheckIn,
         modalOpen,
@@ -881,7 +978,7 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
             windowEnd: slot.windowEnd,
             status: 'awaiting',
             accountabilityStatus: 'Awaiting response',
-            category: 'Other',
+            category: 'Others',
             summary: `Overdue catch-up (${slot.label})`,
             activityPerformed: '',
             workCompleted: '',
@@ -918,6 +1015,7 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         },
         savePreferences,
         enableNotifications,
+        sendTestNotification,
         pauseReminders,
         resumeReminders,
         submitCheckIn,

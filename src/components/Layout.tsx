@@ -589,10 +589,24 @@ export function Layout({
                   </div>
 
                   {/* Live Hourly Check-In & Device Notification Status */}
-                  <div className="px-4 py-3 bg-[#F6F8F5] dark:bg-[#101311] border-b border-[#EAEEE9] dark:border-[#202621] space-y-2">
+                  <div
+                    className={`px-4 py-3 border-b border-[#EAEEE9] dark:border-[#202621] space-y-2 ${
+                      reminders.escalationLevel === 'escalated'
+                        ? 'bg-[#FF7A3D]/12'
+                        : 'bg-[#F6F8F5] dark:bg-[#101311]'
+                    }`}
+                  >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-[#2F5700] dark:text-[#B9FF62]">
-                        {reminders.overdueCount > 0
+                      <span
+                        className={`text-xs font-semibold ${
+                          reminders.escalationLevel === 'escalated'
+                            ? 'text-[#C24A10] dark:text-[#FF9D70]'
+                            : 'text-[#2F5700] dark:text-[#B9FF62]'
+                        }`}
+                      >
+                        {reminders.escalationLevel === 'escalated'
+                          ? `ESCALATED: ${reminders.overdueCount} Missed Hours`
+                          : reminders.overdueCount > 0
                           ? `${reminders.overdueCount} Overdue Check-In${reminders.overdueCount > 1 ? 's' : ''}`
                           : reminders.dueBanner
                           ? `Check-In Open (${reminders.currentWindow.label})`
@@ -604,11 +618,15 @@ export function Layout({
                         type="button"
                         onClick={() => {
                           setNotifOpen(false);
-                          reminders.openCheckIn();
+                          if (reminders.overdueCount > 0 && reminders.overdueSlots.length > 0) {
+                            reminders.openOverdueSlot(reminders.overdueSlots[reminders.overdueSlots.length - 1]);
+                          } else {
+                            reminders.openCheckIn();
+                          }
                         }}
                         className="px-2.5 py-1 rounded-lg bg-[#B9FF62] text-[#0B0D0C] text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                       >
-                        Check In
+                        {reminders.overdueCount > 0 ? 'Catch Up' : 'Check In'}
                       </button>
                     </div>
                     {reminders.permission !== 'granted' && reminders.permission !== 'unsupported' && (
@@ -677,19 +695,36 @@ export function Layout({
         {/* Hourly Accountability Prompt Strip */}
         {(reminders.dueBanner || (reminders.overdueCount > 0 && reminders.preferences.enabled && !reminders.preferences.paused)) && (
           <div className="px-4 lg:px-8 pt-3">
-            <div className="max-w-[1360px] mx-auto rounded-xl bg-[#B9FF62]/12 border border-[#B9FF62]/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+            <div
+              className={`max-w-[1360px] mx-auto rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm border ${
+                reminders.escalationLevel === 'escalated'
+                  ? 'bg-[#FF7A3D]/14 border-[#FF7A3D]/60'
+                  : 'bg-[#B9FF62]/12 border-[#B9FF62]/35'
+              }`}
+            >
               <div className="flex flex-wrap items-center gap-2.5">
-                <span className="font-medium text-[#2F5700] dark:text-[#B9FF62]">
-                  Accountability check-in open for {reminders.currentWindow.label}
+                {reminders.escalationLevel === 'escalated' && (
+                  <AlertTriangle className="w-4 h-4 text-[#C24A10] dark:text-[#FF7A3D] shrink-0" />
+                )}
+                <span
+                  className={`font-semibold ${
+                    reminders.escalationLevel === 'escalated'
+                      ? 'text-[#A83C09] dark:text-[#FF9D70]'
+                      : 'text-[#2F5700] dark:text-[#B9FF62]'
+                  }`}
+                >
+                  {reminders.escalationLevel === 'escalated'
+                    ? `ESCALATED (${reminders.overdueCount} missed hours) · Current window ${reminders.currentWindow.label}`
+                    : `Accountability check-in open for ${reminders.currentWindow.label}`}
                   {reminders.pendingCheckIns.length > 0 ? ` · ${reminders.pendingCheckIns.length} pending` : ''}
                 </span>
-                {reminders.overdueCount > 0 && (
+                {reminders.overdueCount > 0 && reminders.overdueSlots.length > 0 && (
                   <button
                     type="button"
                     onClick={() => reminders.openOverdueSlot(reminders.overdueSlots[reminders.overdueSlots.length - 1])}
-                    className="px-2.5 py-1 rounded-lg bg-[#FF7A3D]/20 border border-[#FF7A3D]/50 text-[#A83C09] dark:text-[#FF9D70] text-xs font-semibold cursor-pointer tabular-nums"
+                    className="px-2.5 py-1 rounded-lg bg-[#FF7A3D] text-[#0B0D0C] text-xs font-bold cursor-pointer tabular-nums whitespace-nowrap"
                   >
-                    {reminders.overdueCount} OVERDUE · Catch up
+                    Catch Up Latest ({reminders.overdueCount})
                   </button>
                 )}
               </div>
@@ -720,7 +755,7 @@ export function Layout({
                 </button>
                 <button
                   onClick={reminders.openCheckIn}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#B9FF62] text-[#0B0D0C] text-xs font-semibold cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#B9FF62] text-[#0B0D0C] text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
                   Submit Report
                 </button>
@@ -948,6 +983,7 @@ export function Layout({
           setQuickAddPrefill(prefill);
           setQuickAddOpen(true);
         }}
+        onSyncedTimeline={() => onDataChanged?.()}
       />
 
       <SyncCenterModal />

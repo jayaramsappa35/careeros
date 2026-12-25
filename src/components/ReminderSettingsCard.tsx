@@ -1,4 +1,4 @@
-import { Bell, Pause, Play, Smartphone } from 'lucide-react';
+import { Bell, BellRing, Pause, Play, Smartphone } from 'lucide-react';
 import { useReminders } from '../context/ReminderContext.tsx';
 import { useSync } from '../context/SyncContext.tsx';
 import { isNativeCapacitor } from '../lib/notifications.ts';
@@ -10,6 +10,7 @@ export function ReminderSettingsCard() {
     permission,
     savePreferences,
     enableNotifications,
+    sendTestNotification,
     pauseReminders,
     resumeReminders,
     openCheckIn,
@@ -196,6 +197,10 @@ export function ReminderSettingsCard() {
                 ? 'In-App Only'
                 : 'Enable Notifications'}
             </span>
+          </SecondaryButton>
+          <SecondaryButton type="button" className="min-h-[40px] text-sm" onClick={sendTestNotification}>
+            <BellRing className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+            <span>Send Test Notification</span>
           </SecondaryButton>
           <SecondaryButton type="button" className="min-h-[40px] text-sm" onClick={openPanel}>
             <span>

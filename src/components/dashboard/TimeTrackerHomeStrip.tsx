@@ -8,7 +8,18 @@ import { SurfaceCard } from '../ui/Primitives.tsx';
 
 export function TimeTrackerHomeStrip({ refreshKey }: { refreshKey: number }) {
   const [data, setData] = useState<TimeTrackerDayResponse | null>(null);
+  const [liveTick, setLiveTick] = useState(0);
   const today = getIstNowParts().date;
+
+  useEffect(() => {
+    const onUpdated = () => setLiveTick((t) => t + 1);
+    window.addEventListener('careeros-time-tracker-updated', onUpdated);
+    window.addEventListener('careeros-sync-updated', onUpdated);
+    return () => {
+      window.removeEventListener('careeros-time-tracker-updated', onUpdated);
+      window.removeEventListener('careeros-sync-updated', onUpdated);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -21,7 +32,7 @@ export function TimeTrackerHomeStrip({ refreshKey }: { refreshKey: number }) {
     return () => {
       active = false;
     };
-  }, [refreshKey, today]);
+  }, [refreshKey, liveTick, today]);
 
   if (!data) return null;
 
@@ -36,10 +47,10 @@ export function TimeTrackerHomeStrip({ refreshKey }: { refreshKey: number }) {
           </span>
         </div>
         <Link
-          to="/time-tracker"
+          to="/my-day?tab=timeline"
           className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline"
         >
-          <span>Open 24h Tracker</span>
+          <span>Open 24h Timeline</span>
           <ArrowRight className="w-4 h-4" />
         </Link>
       </div>

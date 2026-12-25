@@ -19,6 +19,17 @@ interface HomeMobileSummary {
 
 export function MobileUsageHomeStrip({ refreshKey }: { refreshKey: number }) {
   const [summary, setSummary] = useState<HomeMobileSummary | null>(null);
+  const [liveTick, setLiveTick] = useState(0);
+
+  useEffect(() => {
+    const onUpdated = () => setLiveTick((t) => t + 1);
+    window.addEventListener('careeros-time-tracker-updated', onUpdated);
+    window.addEventListener('careeros-sync-updated', onUpdated);
+    return () => {
+      window.removeEventListener('careeros-time-tracker-updated', onUpdated);
+      window.removeEventListener('careeros-sync-updated', onUpdated);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -32,7 +43,7 @@ export function MobileUsageHomeStrip({ refreshKey }: { refreshKey: number }) {
     return () => {
       active = false;
     };
-  }, [refreshKey]);
+  }, [refreshKey, liveTick]);
 
   const total = summary?.totals.totalMinutes || 0;
   const learning = summary?.totals.learningMinutes || 0;
@@ -63,7 +74,7 @@ export function MobileUsageHomeStrip({ refreshKey }: { refreshKey: number }) {
         )}
       </div>
       <Link
-        to="/mobile-usage"
+        to="/my-day?tab=mobile-usage"
         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-sm font-medium hover:border-[#B9FF62] transition whitespace-nowrap"
       >
         <span>Open Mobile Usage</span>

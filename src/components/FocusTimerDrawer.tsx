@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Pause, Play, Plus, RotateCcw, Target, Volume2, VolumeX } from 'lucide-react';
+import { Clock, Pause, Play, Plus, RotateCcw, Target, Volume2, VolumeX } from 'lucide-react';
 import {
   formatClock,
   useFocusTimer,
   type QuickAddPrefill,
   type TimerTargetTab,
 } from '../context/FocusTimerContext.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
+import { normalizeToFixedCategory, syncBlockToTimeTracker } from '../lib/timeTrackerSync.ts';
+import { getIstNowParts } from '../lib/timeTrackerUtils.ts';
+import { ACTIVITY_CATEGORIES } from '../types/timeTracker.ts';
 import type { PersonalGoalsState } from '../types/personalGoals.ts';
 import { Field, Modal, PrimaryButton, SecondaryButton, inputClass } from './ui/Primitives.tsx';
 
@@ -27,9 +31,13 @@ const TARGET_OPTIONS: { key: TimerTargetTab; label: string }[] = [
 
 export function FocusTimerDrawer({
   onLogToQuickAdd,
+  onSyncedTimeline,
 }: {
   onLogToQuickAdd: (prefill: QuickAddPrefill) => void;
+  onSyncedTimeline?: () => void;
 }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const {
     mode,
     presetMinutes,
@@ -62,6 +70,7 @@ export function FocusTimerDrawer({
   const [goalId, setGoalId] = useState('');
   const [conceptId, setConceptId] = useState('');
   const [syncingGoal, setSyncingGoal] = useState(false);
+  const [syncingTimeline, setSyncingTimeline] = useState(false);
 
   useEffect(() => {
     if (!panelOpen) return;
@@ -77,10 +86,48 @@ export function FocusTimerDrawer({
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - (progressPct / 100) * circumference;
   const ringColor = isBreak ? '#FF7A3D' : '#B9FF62';
+  const normalizedCategory = normalizeToFixedCategory(
+    targetTab === 'communication' ? 'Communication' : category,
+    label,
+  );
 
   const handleLog = () => {
     const prefill = buildPrefillAndReset();
-    onLogToQuickAdd(prefill);
+    onLogToQuickAdd({
+      ...prefill,
+      category: normalizedCategory,
+    });
+  };
+
+  const handleLogToTimeline = async () => {
+    setSyncingTimeline(true);
+    try {
+      const mins = Math.max(1, suggestedMinutes);
+      const istNow = getIstNowParts();
+      const cat = isBreak ? 'Others' : normalizedCategory;
+      const sessionTitle = label.trim() || (isBreak ? 'Focus break' : `${cat} focus session`);
+      const result = await syncBlockToTimeTracker({
+        userId,
+        entryDate: istNow.date,
+        hourSlot: istNow.hour,
+        category: cat,
+        activityName: sessionTitle,
+        description: `Logged directly from Focus Timer (${mode === 'pomodoro' ? 'Pomodoro' : 'Stopwatch'}).`,
+        durationMinutes: mins,
+        linkedConceptId: conceptId || null,
+        source: 'manual',
+      });
+      if (result.syncedMinutes > 0) {
+        toast.success(`Synced ${result.syncedMinutes}m to ${String(istNow.hour).padStart(2, '0')}:00 on your 24h timeline.`);
+        onSyncedTimeline?.();
+        reset();
+        closePanel();
+      } else {
+        toast.error(result.skippedReason || 'Could not sync timer block to 24h timeline.');
+      }
+    } finally {
+      setSyncingTimeline(false);
+    }
   };
 
   const handleLogToGoal = async () => {
@@ -88,22 +135,50 @@ export function FocusTimerDrawer({
     setSyncingGoal(true);
     try {
       const mins = Math.max(1, suggestedMinutes);
-      const res = await authFetch('/api/v1/personal-goals/log-time', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          goalId,
-          conceptId: conceptId || null,
-          minutes: mins,
-          note: label.trim() || 'Focus timer session',
-          source: 'timer',
-        }),
+      const istNow = getIstNowParts();
+      const selectedGoal = pgState?.goals.find((g) => g.id === goalId);
+      const goalCat = normalizeToFixedCategory(
+        normalizedCategory === 'Others' ? selectedGoal?.category || 'Full-Stack Development' : normalizedCategory,
+        `${selectedGoal?.title || ''} ${label}`,
+      );
+      const effectiveCat = goalCat === 'Others' ? 'Full-Stack Development' : goalCat;
+
+      const timelineRes = await syncBlockToTimeTracker({
+        userId,
+        entryDate: istNow.date,
+        hourSlot: istNow.hour,
+        category: effectiveCat,
+        activityName: label.trim() || selectedGoal?.title || 'Goal focus session',
+        description: `Focus timer synced with goal${selectedGoal ? ` (${selectedGoal.title})` : ''}.`,
+        durationMinutes: mins,
+        linkedConceptId: conceptId || null,
+        source: 'manual',
       });
-      if (!res.ok) {
-        toast.error('Could not sync timer session to goal.');
-        return;
+
+      if (!timelineRes.appliedGoalUpdate) {
+        const res = await authFetch('/api/v1/personal-goals/log-time', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            goalId,
+            conceptId: conceptId || null,
+            minutes: mins,
+            note: label.trim() || 'Focus timer session',
+            source: 'timer',
+          }),
+        });
+        if (!res.ok) {
+          toast.error('Could not sync timer session to goal.');
+          return;
+        }
       }
-      toast.success(`Logged ${mins}m directly to your goal!`);
+
+      toast.success(
+        timelineRes.syncedMinutes > 0
+          ? `Logged ${mins}m to your goal & synced ${timelineRes.syncedMinutes}m to 24h timeline!`
+          : `Logged ${mins}m directly to your goal!`,
+      );
+      onSyncedTimeline?.();
       reset();
       closePanel();
     } finally {
@@ -116,7 +191,7 @@ export function FocusTimerDrawer({
       open={panelOpen}
       onClose={closePanel}
       title="Focus Timer"
-      subtitle="Session stays saved across pages and logs straight into Quick Add when you're ready."
+      subtitle="Logs straight into your 24h timeline, Personal Goals, or Quick Add."
     >
       <div className="space-y-5">
         {/* Mode Switch */}
@@ -264,14 +339,39 @@ export function FocusTimerDrawer({
             />
           </Field>
 
-          {!isBreak && (
+          {!isBreak ? (
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Field label="Log Destination">
+                <Field label="24h Timeline Category">
+                  <select
+                    className={inputClass}
+                    value={normalizedCategory}
+                    onChange={(e) => {
+                      const nextCat = e.target.value;
+                      setCategory(nextCat);
+                      if (nextCat === 'Communication' && targetTab !== 'communication') {
+                        setTargetTab('communication');
+                      }
+                    }}
+                  >
+                    {ACTIVITY_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Quick Add Tab">
                   <select
                     className={inputClass}
                     value={targetTab}
-                    onChange={(e) => setTargetTab(e.target.value as TimerTargetTab)}
+                    onChange={(e) => {
+                      const nextTab = e.target.value as TimerTargetTab;
+                      setTargetTab(nextTab);
+                      if (nextTab === 'communication') {
+                        setCategory('Communication');
+                      }
+                    }}
                   >
                     {TARGET_OPTIONS.map((opt) => (
                       <option key={opt.key} value={opt.key}>
@@ -280,38 +380,13 @@ export function FocusTimerDrawer({
                     ))}
                   </select>
                 </Field>
-                {targetTab === 'activity' && (
-                  <Field label="Category">
-                    <select
-                      className={inputClass}
-                      value={category}
-                      onChange={(e) => setCategory(e.target.value)}
-                    >
-                      {[
-                        'Coding',
-                        'Study',
-                        'Project',
-                        'Career',
-                        'Communication',
-                        'Networking',
-                        'Reading',
-                        'Review',
-                        'Other',
-                      ].map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
-                )}
               </div>
 
               {pgState && pgState.goals.length > 0 && (
                 <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-3 space-y-2.5">
                   <div className="text-[11px] font-semibold inline-flex items-center gap-1.5 text-[#3E6E00] dark:text-[#B9FF62]">
                     <Target className="w-3.5 h-3.5" />
-                    <span>Sync directly to a Personal Goal</span>
+                    <span>Sync directly to a Personal Goal &amp; 24h Timeline</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <select
@@ -356,11 +431,32 @@ export function FocusTimerDrawer({
                 </div>
               )}
 
-              <SecondaryButton type="button" onClick={handleLog} className="w-full">
-                <Plus className="w-4 h-4 text-[#3E6E00] dark:text-[#B9FF62]" />
-                <span>Log {suggestedMinutes}m to Quick Add</span>
-              </SecondaryButton>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <PrimaryButton
+                  type="button"
+                  onClick={handleLogToTimeline}
+                  disabled={syncingTimeline}
+                  className="w-full"
+                >
+                  <Clock className="w-4 h-4" />
+                  <span>{syncingTimeline ? 'Saving…' : `Save ${suggestedMinutes}m to 24h Timeline`}</span>
+                </PrimaryButton>
+                <SecondaryButton type="button" onClick={handleLog} className="w-full">
+                  <Plus className="w-4 h-4 text-[#3E6E00] dark:text-[#B9FF62]" />
+                  <span>Open in Quick Add</span>
+                </SecondaryButton>
+              </div>
             </>
+          ) : (
+            <SecondaryButton
+              type="button"
+              onClick={handleLogToTimeline}
+              disabled={syncingTimeline}
+              className="w-full"
+            >
+              <Clock className="w-4 h-4 text-[#FF7A3D]" />
+              <span>{syncingTimeline ? 'Saving…' : `Log ${suggestedMinutes}m break to 24h Timeline (Others)`}</span>
+            </SecondaryButton>
           )}
         </div>
       </div>

@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { useAuth } from '../context/AuthContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
 import type { QuickAddPrefill } from '../context/FocusTimerContext.tsx';
+import { ACTIVITY_CATEGORIES } from '../types/timeTracker.ts';
+import { normalizeToFixedCategory, syncBlockToTimeTracker } from '../lib/timeTrackerSync.ts';
+import { getIstNowParts } from '../lib/timeTrackerUtils.ts';
 import {
   ErrorBanner,
   Field,
@@ -38,17 +42,20 @@ export function QuickAddModal({
   prefill?: QuickAddPrefill | null;
   onPrefillConsumed?: () => void;
 }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const { toast } = useToast();
   const [tab, setTab] = useState<Tab>('activity');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [offlineNote, setOfflineNote] = useState('');
   const [fromTimerNote, setFromTimerNote] = useState('');
+  const [syncToTimeline, setSyncToTimeline] = useState(true);
 
   // Activity state
   const [activityDate, setActivityDate] = useState(todayIso());
   const [actTitle, setActTitle] = useState('');
-  const [actCategory, setActCategory] = useState('Coding');
+  const [actCategory, setActCategory] = useState<string>('Full-Stack Development');
   const [actMinutes, setActMinutes] = useState('45');
   const [actEstimatedMinutes, setActEstimatedMinutes] = useState('');
   const [actStatus, setActStatus] = useState<'Completed' | 'In Progress' | 'Incomplete'>('Completed');
@@ -84,13 +91,14 @@ export function QuickAddModal({
     setError('');
     setOfflineNote('');
     setTab(prefill.tab);
+    setSyncToTimeline(true);
     setFromTimerNote(`Prefilled ${mins} min from Focus Timer. Review and save when ready.`);
 
     if (prefill.tab === 'activity') {
       setActivityDate(today);
       setActMinutes(String(mins));
       if (prefill.title) setActTitle(prefill.title);
-      if (prefill.category) setActCategory(prefill.category);
+      if (prefill.category) setActCategory(normalizeToFixedCategory(prefill.category, prefill.title));
     } else if (prefill.tab === 'learning') {
       setLearnDate(today);
       setLearnMinutes(String(mins));
@@ -158,7 +166,30 @@ export function QuickAddModal({
         throw new Error(body.error || 'Could not save activity. Please check your inputs.');
       }
       const isLocal = res.headers.get('x-careeros-source') === 'local-db';
-      toast.success(isLocal ? 'Activity saved on this device' : 'Activity logged');
+      let timelineSynced = 0;
+      if (syncToTimeline) {
+        const istNow = getIstNowParts();
+        const syncRes = await syncBlockToTimeTracker({
+          userId,
+          entryDate: activityDate,
+          hourSlot: activityDate === istNow.date ? istNow.hour : 12,
+          category: normalizeToFixedCategory(actCategory, `${actTitle} ${actNotes}`),
+          activityName: actTitle.trim(),
+          description: actAccomplishments.trim() || actNotes.trim(),
+          durationMinutes: payload.durationMinutes,
+          source: 'manual',
+        });
+        timelineSynced = syncRes.syncedMinutes;
+      }
+      toast.success(
+        isLocal
+          ? timelineSynced > 0
+            ? `Activity saved offline & ${timelineSynced}m queued to 24h timeline`
+            : 'Activity saved on this device'
+          : timelineSynced > 0
+          ? `Activity logged & ${timelineSynced}m synced to 24h timeline`
+          : 'Activity logged',
+      );
       onSaved();
       resetAndClose();
     } catch (err) {
@@ -192,7 +223,28 @@ export function QuickAddModal({
         throw new Error(body.error || 'Could not save study session.');
       }
       const isLocal = res.headers.get('x-careeros-source') === 'local-db';
-      toast.success(isLocal ? 'Study session saved on this device' : 'Study session logged');
+      let timelineSynced = 0;
+      if (syncToTimeline) {
+        const istNow = getIstNowParts();
+        const syncRes = await syncBlockToTimeTracker({
+          userId,
+          entryDate: learnDate,
+          hourSlot: learnDate === istNow.date ? istNow.hour : 12,
+          category: normalizeToFixedCategory(undefined, `${learnTopic} ${learnTakeaways}`),
+          activityName: learnTopic.trim(),
+          description: learnTakeaways.trim(),
+          durationMinutes: payload.durationMinutes,
+          source: 'manual',
+        });
+        timelineSynced = syncRes.syncedMinutes;
+      }
+      toast.success(
+        isLocal
+          ? 'Study session saved on this device'
+          : timelineSynced > 0
+          ? `Study session logged & ${timelineSynced}m synced to 24h timeline`
+          : 'Study session logged',
+      );
       onSaved();
       resetAndClose();
     } catch (err) {
@@ -232,7 +284,28 @@ export function QuickAddModal({
         throw new Error(body.error || 'Could not save speaking session.');
       }
       const isLocal = res.headers.get('x-careeros-source') === 'local-db';
-      toast.success(isLocal ? 'Speaking session saved on this device' : 'Speaking session logged');
+      let timelineSynced = 0;
+      if (syncToTimeline) {
+        const istNow = getIstNowParts();
+        const syncRes = await syncBlockToTimeTracker({
+          userId,
+          entryDate: commDate,
+          hourSlot: commDate === istNow.date ? istNow.hour : 12,
+          category: 'Communication',
+          activityName: `${commType}: ${commTopic.trim()}`,
+          description: commNotes.trim(),
+          durationMinutes: mins,
+          source: 'manual',
+        });
+        timelineSynced = syncRes.syncedMinutes;
+      }
+      toast.success(
+        isLocal
+          ? 'Speaking session saved on this device'
+          : timelineSynced > 0
+          ? `Speaking session logged & ${timelineSynced}m synced to 24h timeline`
+          : 'Speaking session logged',
+      );
       onSaved();
       resetAndClose();
     } catch (err) {
@@ -325,7 +398,7 @@ export function QuickAddModal({
             </Field>
             <Field label="Category">
               <select className={inputClass} value={actCategory} onChange={(e) => setActCategory(e.target.value)}>
-                {['Coding', 'DSA', 'Learning', 'Study', 'Project', 'Research', 'Career', 'Communication', 'Networking', 'Reading', 'Review', 'Other'].map((c) => (
+                {ACTIVITY_CATEGORIES.map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>
@@ -346,10 +419,16 @@ export function QuickAddModal({
               </select>
             </Field>
           </div>
-          <label className="flex items-center gap-2 text-xs text-[#4D584F] dark:text-[#A4AEA6] cursor-pointer">
-            <input type="checkbox" checked={actSelfReported} onChange={(e) => setActSelfReported(e.target.checked)} className="accent-[#B9FF62]" />
-            <span>Self-reported private learning (no external proof required)</span>
-          </label>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-xs font-medium text-[#2F5700] dark:text-[#B9FF62] cursor-pointer">
+              <input type="checkbox" checked={syncToTimeline} onChange={(e) => setSyncToTimeline(e.target.checked)} className="accent-[#B9FF62]" />
+              <span>Also log block into current hour on 24h Time Tracker</span>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-[#4D584F] dark:text-[#A4AEA6] cursor-pointer">
+              <input type="checkbox" checked={actSelfReported} onChange={(e) => setActSelfReported(e.target.checked)} className="accent-[#B9FF62]" />
+              <span>Self-reported private learning (no external proof required)</span>
+            </label>
+          </div>
           <Field label="Accomplishments">
             <textarea className={textareaClass} value={actAccomplishments} onChange={(e) => setActAccomplishments(e.target.value)} placeholder="What concrete outcome did you finish?" />
           </Field>
@@ -379,6 +458,10 @@ export function QuickAddModal({
           <Field label="Key Takeaways">
             <textarea className={textareaClass} value={learnTakeaways} onChange={(e) => setLearnTakeaways(e.target.value)} placeholder="Summarize what you can now apply..." />
           </Field>
+          <label className="flex items-center gap-2 text-xs font-medium text-[#2F5700] dark:text-[#B9FF62] cursor-pointer">
+            <input type="checkbox" checked={syncToTimeline} onChange={(e) => setSyncToTimeline(e.target.checked)} className="accent-[#B9FF62]" />
+            <span>Also sync block to current hour on 24h Time Tracker</span>
+          </label>
           <div className="flex justify-end gap-2 pt-2">
             <SecondaryButton type="button" onClick={resetAndClose}>Cancel</SecondaryButton>
             <PrimaryButton type="submit" disabled={saving}>{saving ? 'Saving...' : 'Log Session'}</PrimaryButton>
@@ -418,6 +501,10 @@ export function QuickAddModal({
           <Field label="Clarity Notes">
             <textarea className={textareaClass} value={commNotes} onChange={(e) => setCommNotes(e.target.value)} placeholder="Pacing, filler words, structure, or key phrases to reuse..." />
           </Field>
+          <label className="flex items-center gap-2 text-xs font-medium text-[#2F5700] dark:text-[#B9FF62] cursor-pointer">
+            <input type="checkbox" checked={syncToTimeline} onChange={(e) => setSyncToTimeline(e.target.checked)} className="accent-[#B9FF62]" />
+            <span>Also sync block to current hour on 24h Time Tracker (Communication)</span>
+          </label>
           <div className="flex justify-end gap-2 pt-2">
             <SecondaryButton type="button" onClick={resetAndClose}>Cancel</SecondaryButton>
             <PrimaryButton type="submit" disabled={saving}>{saving ? 'Saving...' : 'Log Speaking'}</PrimaryButton>
