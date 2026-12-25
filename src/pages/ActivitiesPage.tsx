@@ -1,12 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { Activity as ActivityIcon, Pencil, Plus, Trash2, RefreshCw, CloudOff } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import {
+  cacheSnapshot,
+  fetchWithOfflineCache,
+  mutateWithOfflineQueue,
+} from '../lib/syncEngine.ts';
 import {
   flushOfflineQueue,
   getOfflineDrafts,
   removeOfflineDraft,
-  saveOfflineDraft,
   type OfflineActivityDraft,
 } from '../lib/offlineQueue.ts';
 import type { Activity } from '../types/career.ts';
@@ -17,6 +21,7 @@ import {
   formatShortDate,
   inputClass,
   Modal,
+  OfflineNotice,
   PageHeader,
   PrimaryButton,
   SecondaryButton,
@@ -27,13 +32,18 @@ import {
 } from '../components/ui/Primitives.tsx';
 
 export function ActivitiesPage({ onDataChanged }: { onDataChanged: () => void }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const { toast } = useToast();
   const [items, setItems] = useState<Activity[]>([]);
   const [drafts, setDrafts] = useState<OfflineActivityDraft[]>([]);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openAdd, setOpenAdd] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingUpdatedAt, setEditingUpdatedAt] = useState<string | null>(null);
 
   const [activityDate, setActivityDate] = useState(todayIso());
   const [title, setTitle] = useState('');
@@ -48,10 +58,15 @@ export function ActivitiesPage({ onDataChanged }: { onDataChanged: () => void })
     setDrafts(getOfflineDrafts());
     setLoading(true);
     try {
-      const res = await authFetch('/api/v1/activities');
-      if (!res.ok) throw new Error('Failed to load activities.');
-      const d = await res.json();
-      setItems(d.items ?? []);
+      const res = await fetchWithOfflineCache<{ items: Activity[] }>(
+        userId,
+        'activities',
+        '/api/v1/activities',
+      );
+      setItems(res.data.items ?? []);
+      setFromCache(res.fromCache);
+      setCachedAt(res.cachedAt);
+      setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to reach server. Offline drafts remain safe.');
     } finally {
@@ -64,10 +79,11 @@ export function ActivitiesPage({ onDataChanged }: { onDataChanged: () => void })
     const onQueue = () => setDrafts(getOfflineDrafts());
     window.addEventListener('careeros-queue-updated', onQueue);
     return () => window.removeEventListener('careeros-queue-updated', onQueue);
-  }, []);
+  }, [userId]);
 
   const resetForm = () => {
     setEditingId(null);
+    setEditingUpdatedAt(null);
     setActivityDate(todayIso());
     setTitle('');
     setCategory('Coding');
@@ -85,6 +101,7 @@ export function ActivitiesPage({ onDataChanged }: { onDataChanged: () => void })
 
   const openEdit = (a: Activity) => {
     setEditingId(a.id);
+    setEditingUpdatedAt(a.updatedAt || null);
     setActivityDate(a.activityDate || todayIso());
     setTitle(a.title);
     setCategory(a.category || 'Coding');
@@ -109,46 +126,49 @@ export function ActivitiesPage({ onDataChanged }: { onDataChanged: () => void })
       nextActions,
     };
 
-    if (editingId) {
-      try {
-        const res = await authFetch(`/api/v1/activities/${editingId}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        });
-        if (!res.ok) throw new Error('Failed to update activity.');
-        toast.success('Activity updated');
-        resetForm();
-        setOpenAdd(false);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'activity',
+        method: editingId ? 'PATCH' : 'POST',
+        url: editingId ? `/api/v1/activities/${editingId}` : '/api/v1/activities',
+        entityId: editingId,
+        baseUpdatedAt: editingUpdatedAt,
+        payload,
+        label: payload.title || 'Activity',
+      });
+
+      if (result.queued) {
+        const nowIso = new Date().toISOString();
+        const updated = editingId
+          ? items.map((it) => (it.id === editingId ? { ...it, ...payload, updatedAt: nowIso } : it))
+          : [
+              {
+                id: `local-${Date.now()}`,
+                ...payload,
+                estimatedMinutes: null,
+                status: 'Completed' as const,
+                evidenceStatus: 'Not Attached' as const,
+                isSelfReported: false,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              },
+              ...items,
+            ];
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'activities', { items: updated });
+        toast.info('Saved offline — will sync when online');
+      } else {
+        toast.success(editingId ? 'Activity updated' : 'Activity logged');
         await load();
         onDataChanged();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to update activity.');
-        toast.error('Could not update activity');
       }
-      return;
-    }
-
-    if (!navigator.onLine) {
-      saveOfflineDraft(payload);
-      toast.info('Saved offline — will sync when online');
       resetForm();
       setOpenAdd(false);
-      return;
-    }
-
-    try {
-      const res = await authFetch('/api/v1/activities', { method: 'POST', body: JSON.stringify(payload) });
-      if (!res.ok) throw new Error('Failed to save activity.');
-      toast.success('Activity logged');
-      resetForm();
-      setOpenAdd(false);
-      await load();
-      onDataChanged();
-    } catch {
-      saveOfflineDraft(payload);
-      setError('Saved offline. It will sync when your connection is restored.');
-      toast.info('Saved offline — will sync when online');
-      setOpenAdd(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save activity.';
+      setError(msg);
+      toast.error(msg);
     }
   };
 
@@ -165,14 +185,29 @@ export function ActivitiesPage({ onDataChanged }: { onDataChanged: () => void })
   };
 
   const removeItem = async (id: string) => {
-    const res = await authFetch(`/api/v1/activities/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
+    const existing = items.find((it) => it.id === id);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'activity',
+        method: 'DELETE',
+        url: `/api/v1/activities/${id}`,
+        entityId: id,
+        label: `Delete ${existing?.title || 'activity'}`,
+      });
+      if (result.queued) {
+        const updated = items.filter((it) => it.id !== id);
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'activities', { items: updated });
+        toast.info('Deletion queued offline — will sync when online');
+      } else {
+        toast.success('Activity removed');
+        await load();
+        onDataChanged();
+      }
+    } catch {
       toast.error('Could not delete activity');
-      return;
     }
-    toast.success('Activity removed');
-    await load();
-    onDataChanged();
   };
 
   return (
@@ -188,6 +223,7 @@ export function ActivitiesPage({ onDataChanged }: { onDataChanged: () => void })
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       {drafts.length > 0 && (
         <SurfaceCard className="p-4 mb-5 border-[#FF7A3D]/50 bg-[#FF7A3D]/5">

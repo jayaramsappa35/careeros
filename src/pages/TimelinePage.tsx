@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Clock } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { useAuth } from '../context/AuthContext.tsx';
+import { fetchWithOfflineCache } from '../lib/syncEngine.ts';
 import type { TimelineEntry } from '../types/career.ts';
 import {
   EmptyState,
   ErrorBanner,
   formatShortDate,
+  OfflineNotice,
   PageHeader,
   SkeletonRows,
   SurfaceCard,
@@ -15,19 +17,40 @@ import {
 const FILTERS = ['all', 'Activity', 'Learning', 'Project', 'Achievement', 'Communication', 'Application', 'Networking'];
 
 export function TimelinePage({ refreshKey }: { refreshKey: number }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const [items, setItems] = useState<TimelineEntry[]>([]);
   const [filter, setFilter] = useState('all');
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
-    authFetch(`/api/v1/timeline?type=${encodeURIComponent(filter)}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('Failed to load timeline.'))))
-      .then((d) => setItems(d.items ?? []))
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load timeline.'))
-      .finally(() => setLoading(false));
-  }, [filter, refreshKey]);
+    fetchWithOfflineCache<{ items: TimelineEntry[] }>(
+      userId,
+      `timeline:${filter}`,
+      `/api/v1/timeline?type=${encodeURIComponent(filter)}`,
+    )
+      .then((res) => {
+        if (!active) return;
+        setItems(res.data.items ?? []);
+        setFromCache(res.fromCache);
+        setCachedAt(res.cachedAt);
+        setError('');
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e.message : 'Failed to load timeline.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [filter, refreshKey, userId]);
 
   return (
     <div>
@@ -53,6 +76,7 @@ export function TimelinePage({ refreshKey }: { refreshKey: number }) {
       </div>
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       {loading ? (
         <SkeletonRows count={5} />

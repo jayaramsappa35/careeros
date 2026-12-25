@@ -13,60 +13,96 @@ import {
   Activity,
   ArrowUpRight,
   Award,
-  Briefcase,
+  ClipboardCheck,
+  Clock,
   Cpu,
   Flame,
   FolderKanban,
-  MessageSquare,
+  ShieldAlert,
   Sparkles,
   Target,
-  Users,
-  Vault,
-  FileText,
-  Clock,
+  BellRing,
 } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
-import type { DashboardData } from '../types/career.ts';
+import { useAuth } from '../context/AuthContext.tsx';
+import { useReminders } from '../context/ReminderContext.tsx';
+import { fetchWithOfflineCache } from '../lib/syncEngine.ts';
+import type { DashboardData, DailyReview } from '../types/career.ts';
 import {
   EmptyState,
   ErrorBanner,
   formatShortDate,
+  OfflineNotice,
   PageHeader,
   SkeletonRows,
   SurfaceCard,
+  todayIso,
 } from '../components/ui/Primitives.tsx';
 import { MonthlyConsistencyHeatmap } from '../components/dashboard/MonthlyConsistencyHeatmap.tsx';
 import { ProductivityTrendChart } from '../components/dashboard/ProductivityTrendChart.tsx';
 
+interface TodayReviewSummary {
+  review: DailyReview | null;
+  liveSnapshot?: {
+    actualMinutesTotal: number;
+    estimatedMinutesTotal: number;
+    checkInsCompleted: number;
+    checkInsMissed: number;
+    unfinishedTasks: { id: string; kind: string; title: string; dueDate: string; status: string }[];
+    missingEvidence: { id: string; kind: string; title: string; date: string; status: string }[];
+  };
+}
+
 export function DashboardPage({ refreshKey }: { refreshKey: number }) {
+  const { user } = useAuth();
+  const reminders = useReminders();
+  const userId = user?.uid || null;
+
   const [data, setData] = useState<DashboardData | null>(null);
+  const [reviewSummary, setReviewSummary] = useState<TodayReviewSummary | null>(null);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
     let active = true;
+    const today = todayIso();
     setLoading(true);
-    authFetch('/api/v1/dashboard')
-      .then(async (res) => {
-        if (!res.ok) throw new Error('Unable to load dashboard metrics.');
-        return res.json();
-      })
-      .then((json: DashboardData) => {
-        if (active) {
-          setData(json);
+
+    Promise.allSettled([
+      fetchWithOfflineCache<DashboardData>(userId, 'dashboard', '/api/v1/dashboard'),
+      fetchWithOfflineCache<TodayReviewSummary>(
+        userId,
+        `daily-review:${today}`,
+        `/api/v1/daily-reviews/${today}`,
+      ),
+    ])
+      .then(([dashResult, reviewResult]) => {
+        if (!active) return;
+        if (dashResult.status === 'fulfilled') {
+          setData(dashResult.value.data);
+          setFromCache(dashResult.value.fromCache);
+          setCachedAt(dashResult.value.cachedAt);
           setError('');
+        } else {
+          setError(
+            dashResult.reason instanceof Error
+              ? dashResult.reason.message
+              : 'Unable to load dashboard.',
+          );
         }
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load dashboard.');
+        if (reviewResult.status === 'fulfilled') {
+          setReviewSummary(reviewResult.value.data);
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
       });
+
     return () => {
       active = false;
     };
-  }, [refreshKey]);
+  }, [refreshKey, userId]);
 
   const weeklyGoalPct = data?.kpis.weeklyGoalHours
     ? Math.min(100, Math.round((data.kpis.weeklyHours / data.kpis.weeklyGoalHours) * 100))
@@ -93,6 +129,7 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       {loading && !data ? (
         <SkeletonRows count={5} />
@@ -183,31 +220,128 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
             </SurfaceCard>
           </div>
 
-          {/* Mobile Quick Module Hub */}
-          <div className="lg:hidden grid grid-cols-4 gap-2">
-            {[
-              { to: '/activities', label: 'Daily Log', icon: Activity },
-              { to: '/skills', label: 'Skills', icon: Cpu },
-              { to: '/achievements', label: 'Awards', icon: Award },
-              { to: '/opportunities', label: 'Jobs', icon: Briefcase },
-              { to: '/communication', label: 'Speaking', icon: MessageSquare },
-              { to: '/networking', label: 'Network', icon: Users },
-              { to: '/knowledge', label: 'Vault', icon: Vault },
-              { to: '/resumes', label: 'Resumes', icon: FileText },
-            ].map((m) => {
-              const Icon = m.icon;
-              return (
-                <Link
-                  key={m.to}
-                  to={m.to}
-                  className="flex flex-col items-center justify-center gap-1.5 p-3 rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#242A25] text-[11px] font-medium min-h-[68px]"
-                >
-                  <Icon className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
-                  <span className="truncate">{m.label}</span>
-                </Link>
-              );
-            })}
-          </div>
+          {/* Today's Monitoring Cards */}
+          {(() => {
+            const completedCheckInsLocal = reminders.todayCheckIns.filter(
+              (c) => c.status === 'completed',
+            ).length;
+            const live = reviewSummary?.liveSnapshot;
+            const completedCheckIns = Math.max(completedCheckInsLocal, live?.checkInsCompleted ?? 0);
+            const missedCheckIns = live?.checkInsMissed ?? 0;
+            const reviewStatus = reviewSummary?.review?.status === 'finalized'
+              ? 'Finalized'
+              : reviewSummary?.review
+              ? 'Draft saved'
+              : 'Not started';
+            const todayMins = live?.actualMinutesTotal ?? 0;
+            const todayHrs = (todayMins / 60).toFixed(1);
+            const missingEvidenceCount = live?.missingEvidence.length ?? 0;
+            const openTasksCount = live?.unfinishedTasks.length ?? 0;
+
+            return (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
+                <SurfaceCard className="p-5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-xs text-[#647066] dark:text-[#8E9890]">
+                    <span>Hourly check-ins today</span>
+                    <BellRing className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+                  </div>
+                  <div className="mt-3 flex items-baseline gap-2">
+                    <span className="font-mono text-2xl font-semibold tabular-nums">
+                      {completedCheckIns}
+                    </span>
+                    <span className="text-xs text-[#6E7A70] tabular-nums">
+                      reported{missedCheckIns > 0 ? ` · ${missedCheckIns} missed` : ''}
+                      {reminders.pendingCheckIns.length > 0 ? ` · ${reminders.pendingCheckIns.length} open` : ''}
+                    </span>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+                    <Link
+                      to="/accountability"
+                      className="text-[#58635A] dark:text-[#9AA39C] hover:underline truncate"
+                    >
+                      Progress Monitor
+                    </Link>
+                    <button
+                      onClick={reminders.openCheckIn}
+                      className="font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline whitespace-nowrap cursor-pointer min-h-[32px] px-1"
+                    >
+                      Check in
+                    </button>
+                  </div>
+                </SurfaceCard>
+
+                <SurfaceCard className="p-5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-xs text-[#647066] dark:text-[#8E9890]">
+                    <span>Daily review</span>
+                    <ClipboardCheck className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+                  </div>
+                  <div className="mt-3 flex items-baseline gap-2">
+                    <span className="text-xl font-semibold text-[#101411] dark:text-[#F4F6F4]">
+                      {reviewStatus}
+                    </span>
+                    <span className="font-mono text-xs text-[#6E7A70] tabular-nums">
+                      {todayHrs}h today
+                    </span>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#647066] dark:text-[#8A958C] truncate">
+                      {reviewSummary?.review?.status === 'finalized'
+                        ? 'Reflection locked for today'
+                        : `Scheduled ${reminders.preferences.dailyReviewTime}`}
+                    </span>
+                    <Link
+                      to="/daily-review"
+                      className="font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline whitespace-nowrap inline-flex items-center gap-0.5"
+                    >
+                      Open <ArrowUpRight className="w-3.5 h-3.5" />
+                    </Link>
+                  </div>
+                </SurfaceCard>
+
+                <SurfaceCard className="p-5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-xs text-[#647066] dark:text-[#8E9890]">
+                    <span>Missing proof & open tasks</span>
+                    <ShieldAlert
+                      className={`w-4 h-4 ${
+                        missingEvidenceCount > 0 || openTasksCount > 0
+                          ? 'text-[#FF7A3D]'
+                          : 'text-[#4B8200] dark:text-[#B9FF62]'
+                      }`}
+                    />
+                  </div>
+                  <div className="mt-3 flex items-baseline gap-3">
+                    <div>
+                      <span className="font-mono text-2xl font-semibold tabular-nums">
+                        {missingEvidenceCount}
+                      </span>
+                      <span className="ml-1 text-xs text-[#6E7A70]">unverified</span>
+                    </div>
+                    <div className="text-[#D4DBD3] dark:text-[#2E3630]">|</div>
+                    <div>
+                      <span className="font-mono text-2xl font-semibold tabular-nums">
+                        {openTasksCount}
+                      </span>
+                      <span className="ml-1 text-xs text-[#6E7A70]">open</span>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between gap-3 text-xs">
+                    <Link
+                      to="/evidence"
+                      className="font-semibold text-[#C24A10] dark:text-[#FF7A3D] hover:underline whitespace-nowrap"
+                    >
+                      Evidence Vault
+                    </Link>
+                    <Link
+                      to="/daily-review"
+                      className="font-medium text-[#58635A] dark:text-[#9AA39C] hover:underline whitespace-nowrap"
+                    >
+                      Review tasks
+                    </Link>
+                  </div>
+                </SurfaceCard>
+              </div>
+            );
+          })()}
 
           {/* Featured: Monthly Consistency Heatmap & Recharts Productivity Trend */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">

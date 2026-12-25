@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Cpu, Pencil, Plus, Trash2, ClipboardCheck } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
+import {
+  cacheSnapshot,
+  fetchWithOfflineCache,
+  mutateWithOfflineQueue,
+} from '../lib/syncEngine.ts';
 import { FileAttachments } from '../components/FileAttachments.tsx';
 import type { Skill } from '../types/career.ts';
 import {
@@ -11,6 +17,7 @@ import {
   formatShortDate,
   inputClass,
   Modal,
+  OfflineNotice,
   PageHeader,
   PrimaryButton,
   SecondaryButton,
@@ -23,8 +30,12 @@ import {
 const STAGES = ['Awareness', 'Foundations', 'Intermediate', 'Proficient', 'Advanced', 'Expert'] as const;
 
 export function SkillsPage({ onDataChanged }: { onDataChanged: () => void }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const { toast } = useToast();
   const [items, setItems] = useState<Skill[]>([]);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openAdd, setOpenAdd] = useState(false);
@@ -47,10 +58,11 @@ export function SkillsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const load = async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/v1/skills');
-      if (!res.ok) throw new Error('Failed to load skills.');
-      const d = await res.json();
-      setItems(d.items ?? []);
+      const res = await fetchWithOfflineCache<{ items: Skill[] }>(userId, 'skills', '/api/v1/skills');
+      setItems(res.data.items ?? []);
+      setFromCache(res.fromCache);
+      setCachedAt(res.cachedAt);
+      setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load skills.');
     } finally {
@@ -60,7 +72,7 @@ export function SkillsPage({ onDataChanged }: { onDataChanged: () => void }) {
 
   useEffect(() => {
     load();
-  }, []);
+  }, [userId]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -88,27 +100,61 @@ export function SkillsPage({ onDataChanged }: { onDataChanged: () => void }) {
 
   const saveSkill = async (e: React.FormEvent) => {
     e.preventDefault();
-    const url = editingId ? `/api/v1/skills/${editingId}` : '/api/v1/skills';
-    const method = editingId ? 'PATCH' : 'POST';
-    const res = await authFetch(url, {
-      method,
-      body: JSON.stringify({ name, category, stage, targetStage, summary }),
-    });
-    if (!res.ok) {
-      setError('Could not save skill.');
-      toast.error('Could not save skill');
-      return;
+    const payload = { name, category, stage, targetStage, summary };
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'skill',
+        method: editingId ? 'PATCH' : 'POST',
+        url: editingId ? `/api/v1/skills/${editingId}` : '/api/v1/skills',
+        entityId: editingId,
+        payload,
+        label: name || 'Skill',
+      });
+      if (result.queued) {
+        const typedStage = stage as Skill['stage'];
+        const updated: Skill[] = editingId
+          ? items.map((it) => (it.id === editingId ? { ...it, ...payload, stage: typedStage } : it))
+          : [
+              {
+                id: `local-${Date.now()}`,
+                name,
+                category,
+                stage: typedStage,
+                targetStage,
+                summary,
+                yearsPractice: 0,
+                lastPracticedAt: '',
+                assessments: [],
+                linkedProjects: [],
+                linkedLearningCount: 0,
+              },
+              ...items,
+            ];
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'skills', { items: updated });
+        toast.info('Saved offline — will sync when online');
+      } else {
+        toast.success(editingId ? 'Skill updated' : 'Skill added');
+        await load();
+        onDataChanged();
+      }
+      resetForm();
+      setOpenAdd(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save skill.';
+      setError(msg);
+      toast.error(msg);
     }
-    toast.success(editingId ? 'Skill updated' : 'Skill added');
-    resetForm();
-    setOpenAdd(false);
-    await load();
-    onDataChanged();
   };
 
   const submitAssessment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!assessSkill) return;
+    if (!navigator.onLine) {
+      toast.error('Connect to the internet to record skill assessments.');
+      return;
+    }
     const res = await authFetch(`/api/v1/skills/${assessSkill.id}/assessments`, {
       method: 'POST',
       body: JSON.stringify({
@@ -134,14 +180,29 @@ export function SkillsPage({ onDataChanged }: { onDataChanged: () => void }) {
   };
 
   const deleteSkill = async (id: string) => {
-    const res = await authFetch(`/api/v1/skills/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
+    const existing = items.find((it) => it.id === id);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'skill',
+        method: 'DELETE',
+        url: `/api/v1/skills/${id}`,
+        entityId: id,
+        label: `Delete ${existing?.name || 'skill'}`,
+      });
+      if (result.queued) {
+        const updated = items.filter((it) => it.id !== id);
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'skills', { items: updated });
+        toast.info('Deletion queued offline — will sync when online');
+      } else {
+        toast.success('Skill removed');
+        await load();
+        onDataChanged();
+      }
+    } catch {
       toast.error('Could not delete skill');
-      return;
     }
-    toast.success('Skill removed');
-    await load();
-    onDataChanged();
   };
 
   return (
@@ -157,6 +218,7 @@ export function SkillsPage({ onDataChanged }: { onDataChanged: () => void }) {
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       {loading ? (
         <SkeletonRows />

@@ -480,3 +480,95 @@ export async function fetchWithOfflineCache<T>(
 
   throw new Error('You are offline and this section has not been synced to this device yet.');
 }
+
+export interface OfflineMutateOptions {
+  userId: string | null;
+  entityType: SyncEntityType;
+  method: 'POST' | 'PATCH' | 'DELETE';
+  url: string;
+  entityId?: string | null;
+  baseUpdatedAt?: string | null;
+  payload?: Record<string, unknown>;
+  label: string;
+}
+
+export interface OfflineMutateResult<T = Record<string, unknown>> {
+  queued: boolean;
+  data?: T;
+}
+
+/**
+ * Executes a create/update/delete mutation online via authFetch, surfacing server validation
+ * errors (4xx/5xx). If the browser is offline or the network request fails, queues the mutation
+ * safely in IndexedDB via Dexie so no offline edit is ever silently discarded.
+ */
+export async function mutateWithOfflineQueue<T = Record<string, unknown>>(
+  opts: OfflineMutateOptions,
+): Promise<OfflineMutateResult<T>> {
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+  const payload = opts.payload ?? {};
+
+  if (isOnline) {
+    let response: Response | null = null;
+    try {
+      response = await authFetch(opts.url, {
+        method: opts.method,
+        body: opts.method === 'DELETE' ? undefined : JSON.stringify(payload),
+      });
+    } catch {
+      response = null;
+    }
+
+    if (response) {
+      if (response.ok) {
+        const json = (await response.json().catch(() => undefined)) as T | undefined;
+        return { queued: false, data: json };
+      }
+      const errBody = await response.json().catch(() => ({}));
+      if (response.status === 409) {
+        throw new Error(
+          errBody.error ||
+            'This record changed on the server while you were editing. Refresh and try again.',
+        );
+      }
+      throw new Error(errBody.error || `Request failed (${response.status})`);
+    }
+  }
+
+  if (!opts.userId) {
+    throw new Error('You are offline. Sign in while online to sync changes.');
+  }
+
+  await queueMutation({
+    userId: opts.userId,
+    entityType: opts.entityType,
+    method: opts.method,
+    entityId: opts.entityId ?? null,
+    baseUpdatedAt: opts.baseUpdatedAt ?? null,
+    payload,
+    label: opts.label,
+  });
+
+  return { queued: true };
+}
+
+/**
+ * Clears all locally cached snapshots, queued mutations, pending files, conflicts,
+ * and key-value preferences for a specific user from IndexedDB.
+ */
+export async function clearUserOfflineData(userId: string): Promise<void> {
+  if (!userId) return;
+  try {
+    await Promise.all([
+      offlineDb.cachedSnapshots.where('userId').equals(userId).delete(),
+      offlineDb.syncQueue.where('userId').equals(userId).delete(),
+      offlineDb.pendingFiles.where('userId').equals(userId).delete(),
+      offlineDb.conflicts.where('userId').equals(userId).delete(),
+      offlineDb.localKV.where('userId').equals(userId).delete(),
+    ]);
+  } catch {
+    // Ignore storage deletion errors in restricted contexts
+  }
+  emitSyncUpdated();
+}
+

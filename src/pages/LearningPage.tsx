@@ -1,7 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { BookOpen, Pencil, Plus, Trash2, ExternalLink, Clock } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import {
+  cacheSnapshot,
+  fetchWithOfflineCache,
+  mutateWithOfflineQueue,
+} from '../lib/syncEngine.ts';
 import type { LearningRecord, LearningSession } from '../types/career.ts';
 import {
   EmptyState,
@@ -10,6 +15,7 @@ import {
   formatShortDate,
   inputClass,
   Modal,
+  OfflineNotice,
   PageHeader,
   PrimaryButton,
   SecondaryButton,
@@ -20,13 +26,18 @@ import {
 } from '../components/ui/Primitives.tsx';
 
 export function LearningPage({ onDataChanged }: { onDataChanged: () => void }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const { toast } = useToast();
   const [items, setItems] = useState<LearningRecord[]>([]);
   const [sessions, setSessions] = useState<LearningSession[]>([]);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openAdd, setOpenAdd] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingUpdatedAt, setEditingUpdatedAt] = useState<string | null>(null);
   const [openSession, setOpenSession] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState('All');
 
@@ -48,11 +59,16 @@ export function LearningPage({ onDataChanged }: { onDataChanged: () => void }) {
   const load = async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/v1/learning');
-      if (!res.ok) throw new Error('Failed to load learning records.');
-      const data = await res.json();
-      setItems(data.items ?? []);
-      setSessions(data.sessions ?? []);
+      const res = await fetchWithOfflineCache<{ items: LearningRecord[]; sessions: LearningSession[] }>(
+        userId,
+        'learning',
+        '/api/v1/learning',
+      );
+      setItems(res.data.items ?? []);
+      setSessions(res.data.sessions ?? []);
+      setFromCache(res.fromCache);
+      setCachedAt(res.cachedAt);
+      setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load.');
     } finally {
@@ -62,10 +78,11 @@ export function LearningPage({ onDataChanged }: { onDataChanged: () => void }) {
 
   useEffect(() => {
     load();
-  }, []);
+  }, [userId]);
 
   const resetForm = () => {
     setEditingId(null);
+    setEditingUpdatedAt(null);
     setTitle('');
     setProvider('');
     setCategory('Course');
@@ -82,6 +99,7 @@ export function LearningPage({ onDataChanged }: { onDataChanged: () => void }) {
 
   const openEdit = (item: LearningRecord) => {
     setEditingId(item.id);
+    setEditingUpdatedAt((item as LearningRecord & { updatedAt?: string }).updatedAt || null);
     setTitle(item.title);
     setProvider(item.provider || '');
     setCategory(item.category || 'Course');
@@ -96,73 +114,160 @@ export function LearningPage({ onDataChanged }: { onDataChanged: () => void }) {
     e.preventDefault();
     setError('');
     if (!title.trim()) return;
-    const url = editingId ? `/api/v1/learning/${editingId}` : '/api/v1/learning';
-    const method = editingId ? 'PATCH' : 'POST';
-    const res = await authFetch(url, {
-      method,
-      body: JSON.stringify({ title, provider, category, resourceUrl, status, targetCompletionDate: targetDate, notes }),
-    });
-    if (!res.ok) {
-      setError('Could not save learning record. Check inputs.');
-      toast.error('Could not save learning resource');
-      return;
+    const payload = { title, provider, category, resourceUrl, status, targetCompletionDate: targetDate, notes };
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'learning',
+        method: editingId ? 'PATCH' : 'POST',
+        url: editingId ? `/api/v1/learning/${editingId}` : '/api/v1/learning',
+        entityId: editingId,
+        baseUpdatedAt: editingUpdatedAt,
+        payload,
+        label: title.trim() || 'Learning resource',
+      });
+      if (result.queued) {
+        const typedStatus = status as LearningRecord['status'];
+        const updated: LearningRecord[] = editingId
+          ? items.map((it) => (it.id === editingId ? { ...it, ...payload, status: typedStatus } : it))
+          : [
+              {
+                id: `local-${Date.now()}`,
+                ...payload,
+                status: typedStatus,
+                totalMinutes: 0,
+                sessions: [],
+                skillIds: [],
+              },
+              ...items,
+            ];
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'learning', { items: updated, sessions });
+        toast.info('Saved offline — will sync when online');
+      } else {
+        toast.success(editingId ? 'Learning resource updated' : 'Learning resource added');
+        await load();
+        onDataChanged();
+      }
+      resetForm();
+      setOpenAdd(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save learning record.';
+      setError(msg);
+      toast.error(msg);
     }
-    toast.success(editingId ? 'Learning resource updated' : 'Learning resource added');
-    resetForm();
-    setOpenAdd(false);
-    await load();
-    onDataChanged();
   };
 
   const updateStatus = async (id: string, nextStatus: string) => {
-    const res = await authFetch(`/api/v1/learning/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    if (res.ok) {
-      toast.success(`Status updated to ${nextStatus}`);
-    } else {
+    const existing = items.find((it) => it.id === id);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'learning',
+        method: 'PATCH',
+        url: `/api/v1/learning/${id}`,
+        entityId: id,
+        baseUpdatedAt: (existing as (LearningRecord & { updatedAt?: string }) | undefined)?.updatedAt || null,
+        payload: { status: nextStatus },
+        label: `Update ${existing?.title || 'resource'} status`,
+      });
+      if (result.queued) {
+        const typedStatus = nextStatus as LearningRecord['status'];
+        const updated: LearningRecord[] = items.map((it) =>
+          it.id === id ? { ...it, status: typedStatus } : it,
+        );
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'learning', { items: updated, sessions });
+        toast.info('Status saved offline — will sync when online');
+      } else {
+        toast.success(`Status updated to ${nextStatus}`);
+        await load();
+        onDataChanged();
+      }
+    } catch {
       toast.error('Could not update status');
     }
-    await load();
-    onDataChanged();
   };
 
   const deleteRecord = async (id: string) => {
-    const res = await authFetch(`/api/v1/learning/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
+    const existing = items.find((it) => it.id === id);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'learning',
+        method: 'DELETE',
+        url: `/api/v1/learning/${id}`,
+        entityId: id,
+        label: `Delete ${existing?.title || 'resource'}`,
+      });
+      if (result.queued) {
+        const updated = items.filter((it) => it.id !== id);
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'learning', { items: updated, sessions });
+        toast.info('Deletion queued offline — will sync when online');
+      } else {
+        toast.success('Learning resource removed');
+        await load();
+        onDataChanged();
+      }
+    } catch {
       toast.error('Could not delete learning resource');
-      return;
     }
-    toast.success('Learning resource removed');
-    await load();
-    onDataChanged();
   };
 
   const logSession = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sTopic.trim()) return;
-    const res = await authFetch('/api/v1/learning/sessions', {
-      method: 'POST',
-      body: JSON.stringify({
-        learningRecordId: openSession === 'general' ? null : openSession,
-        sessionDate: sDate,
-        durationMinutes: Number(sDuration) || 30,
-        topicCovered: sTopic.trim(),
-        keyTakeaways: sTakeaways.trim(),
-      }),
-    });
-    if (!res.ok) {
-      setError('Failed to log session.');
-      toast.error('Failed to log study session');
-      return;
+    const payload = {
+      learningRecordId: openSession === 'general' ? null : openSession,
+      sessionDate: sDate,
+      durationMinutes: Number(sDuration) || 30,
+      topicCovered: sTopic.trim(),
+      keyTakeaways: sTakeaways.trim(),
+    };
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'learning_session',
+        method: 'POST',
+        url: '/api/v1/learning/sessions',
+        payload,
+        label: payload.topicCovered,
+      });
+      if (result.queued) {
+        const newSession: LearningSession = {
+          id: `local-${Date.now()}`,
+          learningRecordId: payload.learningRecordId,
+          sessionDate: payload.sessionDate,
+          durationMinutes: payload.durationMinutes,
+          topicCovered: payload.topicCovered,
+          keyTakeaways: payload.keyTakeaways,
+        };
+        const updatedSessions = [newSession, ...sessions];
+        const updatedItems = payload.learningRecordId
+          ? items.map((it) =>
+              it.id === payload.learningRecordId
+                ? { ...it, totalMinutes: it.totalMinutes + payload.durationMinutes }
+                : it,
+            )
+          : items;
+        setSessions(updatedSessions);
+        setItems(updatedItems);
+        if (userId) await cacheSnapshot(userId, 'learning', { items: updatedItems, sessions: updatedSessions });
+        toast.info('Study session saved offline — will sync when online');
+      } else {
+        toast.success('Study session logged');
+        await load();
+        onDataChanged();
+      }
+      setSTopic('');
+      setSTakeaways('');
+      setOpenSession(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to log session.';
+      setError(msg);
+      toast.error(msg);
     }
-    toast.success('Study session logged');
-    setSTopic('');
-    setSTakeaways('');
-    setOpenSession(null);
-    await load();
-    onDataChanged();
   };
 
   const filtered = statusFilter === 'All' ? items : items.filter((i) => i.status === statusFilter);
@@ -186,6 +291,7 @@ export function LearningPage({ onDataChanged }: { onDataChanged: () => void }) {
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div className="flex items-center gap-1.5 overflow-x-auto">

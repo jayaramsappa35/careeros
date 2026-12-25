@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Briefcase, LayoutGrid, List, Pencil, Plus, Trash2, ExternalLink, Send } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
+import {
+  cacheSnapshot,
+  fetchWithOfflineCache,
+  mutateWithOfflineQueue,
+} from '../lib/syncEngine.ts';
 import type { Opportunity } from '../types/career.ts';
 import {
   EmptyState,
@@ -10,6 +16,7 @@ import {
   formatShortDate,
   inputClass,
   Modal,
+  OfflineNotice,
   PageHeader,
   PrimaryButton,
   SecondaryButton,
@@ -23,8 +30,12 @@ const STATUSES = ['Saved', 'Preparing', 'Applied', 'Interviewing', 'Offer', 'Rej
 const KANBAN_COLUMNS = ['Saved', 'Preparing', 'Applied', 'Interviewing', 'Offer'] as const;
 
 export function OpportunitiesPage({ onDataChanged }: { onDataChanged: () => void }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const { toast } = useToast();
   const [items, setItems] = useState<Opportunity[]>([]);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
@@ -54,10 +65,15 @@ export function OpportunitiesPage({ onDataChanged }: { onDataChanged: () => void
   const load = async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/v1/opportunities');
-      if (!res.ok) throw new Error('Failed to load opportunities.');
-      const d = await res.json();
-      setItems(d.items ?? []);
+      const res = await fetchWithOfflineCache<{ items: Opportunity[] }>(
+        userId,
+        'opportunities',
+        '/api/v1/opportunities',
+      );
+      setItems(res.data.items ?? []);
+      setFromCache(res.fromCache);
+      setCachedAt(res.cachedAt);
+      setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load.');
     } finally {
@@ -67,7 +83,7 @@ export function OpportunitiesPage({ onDataChanged }: { onDataChanged: () => void
 
   useEffect(() => {
     load();
-  }, []);
+  }, [userId]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -105,43 +121,73 @@ export function OpportunitiesPage({ onDataChanged }: { onDataChanged: () => void
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    const url = editingId ? `/api/v1/opportunities/${editingId}` : '/api/v1/opportunities';
-    const method = editingId ? 'PATCH' : 'POST';
-    const res = await authFetch(url, {
-      method,
-      body: JSON.stringify({ company, roleTitle, type, location, workMode, eligibility, deadline, status, sourceUrl, notes }),
-    });
-    if (!res.ok) {
-      setError('Could not save opportunity.');
-      toast.error('Could not save opportunity');
-      return;
+    const payload = { company, roleTitle, type, location, workMode, eligibility, deadline, status, sourceUrl, notes };
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'opportunity',
+        method: editingId ? 'PATCH' : 'POST',
+        url: editingId ? `/api/v1/opportunities/${editingId}` : '/api/v1/opportunities',
+        entityId: editingId,
+        payload,
+        label: `${company} — ${roleTitle}`,
+      });
+      if (result.queued) {
+        const updated: Opportunity[] = editingId
+          ? items.map((it) => (it.id === editingId ? { ...it, ...payload } : it))
+          : [{ id: `local-${Date.now()}`, ...payload, compensation: '', applications: [] }, ...items];
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'opportunities', { items: updated });
+        toast.info('Saved offline — will sync when online');
+      } else {
+        toast.success(editingId ? 'Opportunity updated' : 'Opportunity added');
+        await load();
+        onDataChanged();
+      }
+      resetForm();
+      setOpenAdd(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save opportunity.';
+      setError(msg);
+      toast.error(msg);
     }
-    toast.success(editingId ? 'Opportunity updated' : 'Opportunity added');
-    resetForm();
-    setOpenAdd(false);
-    await load();
-    onDataChanged();
   };
 
   const changeStatus = async (id: string, nextStatus: string) => {
     const prev = items;
-    setItems((curr) => curr.map((item) => (item.id === id ? { ...item, status: nextStatus } : item)));
-    const res = await authFetch(`/api/v1/opportunities/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    if (!res.ok) {
+    const target = items.find((item) => item.id === id);
+    const updated = items.map((item) => (item.id === id ? { ...item, status: nextStatus } : item));
+    setItems(updated);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'opportunity',
+        method: 'PATCH',
+        url: `/api/v1/opportunities/${id}`,
+        entityId: id,
+        payload: { status: nextStatus },
+        label: `Move ${target?.company || 'opportunity'} to ${nextStatus}`,
+      });
+      if (result.queued) {
+        if (userId) await cacheSnapshot(userId, 'opportunities', { items: updated });
+        toast.info(`Moved to ${nextStatus} offline — will sync when online`);
+      } else {
+        toast.success(`Moved to ${nextStatus}`);
+        onDataChanged();
+      }
+    } catch {
       setItems(prev);
       toast.error('Could not update stage');
-      return;
     }
-    toast.success(`Moved to ${nextStatus}`);
-    onDataChanged();
   };
 
   const submitApplication = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!applyTarget) return;
+    if (!navigator.onLine) {
+      toast.error('Connect to the internet to log job applications.');
+      return;
+    }
     const res = await authFetch('/api/v1/applications', {
       method: 'POST',
       body: JSON.stringify({ opportunityId: applyTarget.id, appliedDate, currentStage: stage, interviewDate, outcomeNotes }),
@@ -160,14 +206,29 @@ export function OpportunitiesPage({ onDataChanged }: { onDataChanged: () => void
   };
 
   const remove = async (id: string) => {
-    const res = await authFetch(`/api/v1/opportunities/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
+    const existing = items.find((it) => it.id === id);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'opportunity',
+        method: 'DELETE',
+        url: `/api/v1/opportunities/${id}`,
+        entityId: id,
+        label: `Delete ${existing?.company || 'opportunity'}`,
+      });
+      if (result.queued) {
+        const updated = items.filter((it) => it.id !== id);
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'opportunities', { items: updated });
+        toast.info('Deletion queued offline — will sync when online');
+      } else {
+        toast.success('Opportunity removed');
+        await load();
+        onDataChanged();
+      }
+    } catch {
       toast.error('Could not delete opportunity');
-      return;
     }
-    toast.success('Opportunity removed');
-    await load();
-    onDataChanged();
   };
 
   const closedItems = items.filter((i) => i.status === 'Rejected' || i.status === 'Withdrawn');
@@ -215,6 +276,7 @@ export function OpportunitiesPage({ onDataChanged }: { onDataChanged: () => void
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       {loading ? (
         <SkeletonRows />

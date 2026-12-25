@@ -1,7 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import {
+  cacheSnapshot,
+  fetchWithOfflineCache,
+  mutateWithOfflineQueue,
+} from '../lib/syncEngine.ts';
 import type { CommunicationSession } from '../types/career.ts';
 import {
   EmptyState,
@@ -10,6 +15,7 @@ import {
   formatShortDate,
   inputClass,
   Modal,
+  OfflineNotice,
   PageHeader,
   PrimaryButton,
   SecondaryButton,
@@ -20,8 +26,12 @@ import {
 } from '../components/ui/Primitives.tsx';
 
 export function CommunicationPage({ onDataChanged }: { onDataChanged: () => void }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const { toast } = useToast();
   const [items, setItems] = useState<CommunicationSession[]>([]);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openAdd, setOpenAdd] = useState(false);
@@ -39,10 +49,15 @@ export function CommunicationPage({ onDataChanged }: { onDataChanged: () => void
   const load = async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/v1/communication');
-      if (!res.ok) throw new Error('Failed to load communication sessions.');
-      const d = await res.json();
-      setItems(d.items ?? []);
+      const res = await fetchWithOfflineCache<{ items: CommunicationSession[] }>(
+        userId,
+        'communication',
+        '/api/v1/communication',
+      );
+      setItems(res.data.items ?? []);
+      setFromCache(res.fromCache);
+      setCachedAt(res.cachedAt);
+      setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load.');
     } finally {
@@ -50,7 +65,7 @@ export function CommunicationPage({ onDataChanged }: { onDataChanged: () => void
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [userId]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -84,42 +99,71 @@ export function CommunicationPage({ onDataChanged }: { onDataChanged: () => void
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    const url = editingId ? `/api/v1/communication/${editingId}` : '/api/v1/communication';
-    const method = editingId ? 'PATCH' : 'POST';
-    const res = await authFetch(url, {
-      method,
-      body: JSON.stringify({
-        sessionDate,
-        type,
-        topic,
-        durationMinutes: Number(durationMinutes) || 20,
-        confidenceRating: Number(confidenceRating) || 3,
-        clarityNotes,
-        feedback,
-        nextFocus,
-      }),
-    });
-    if (!res.ok) {
-      setError('Could not save practice session.');
-      toast.error('Could not save practice session');
-      return;
+    const payload = {
+      sessionDate,
+      type,
+      topic,
+      durationMinutes: Number(durationMinutes) || 20,
+      confidenceRating: Number(confidenceRating) || 3,
+      clarityNotes,
+      feedback,
+      nextFocus,
+    };
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'communication',
+        method: editingId ? 'PATCH' : 'POST',
+        url: editingId ? `/api/v1/communication/${editingId}` : '/api/v1/communication',
+        entityId: editingId,
+        payload,
+        label: topic || 'Communication session',
+      });
+      if (result.queued) {
+        const updated = editingId
+          ? items.map((it) => (it.id === editingId ? { ...it, ...payload } : it))
+          : [{ id: `local-${Date.now()}`, ...payload }, ...items];
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'communication', { items: updated });
+        toast.info('Saved offline — will sync when online');
+      } else {
+        toast.success(editingId ? 'Practice session updated' : 'Practice session logged');
+        await load();
+        onDataChanged();
+      }
+      resetForm();
+      setOpenAdd(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save practice session.';
+      setError(msg);
+      toast.error(msg);
     }
-    toast.success(editingId ? 'Practice session updated' : 'Practice session logged');
-    resetForm();
-    setOpenAdd(false);
-    await load();
-    onDataChanged();
   };
 
   const remove = async (id: string) => {
-    const res = await authFetch(`/api/v1/communication/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
+    const existing = items.find((it) => it.id === id);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'communication',
+        method: 'DELETE',
+        url: `/api/v1/communication/${id}`,
+        entityId: id,
+        label: `Delete ${existing?.topic || 'session'}`,
+      });
+      if (result.queued) {
+        const updated = items.filter((it) => it.id !== id);
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'communication', { items: updated });
+        toast.info('Deletion queued offline — will sync when online');
+      } else {
+        toast.success('Practice session removed');
+        await load();
+        onDataChanged();
+      }
+    } catch {
       toast.error('Could not delete practice session');
-      return;
     }
-    toast.success('Practice session removed');
-    await load();
-    onDataChanged();
   };
 
   return (
@@ -135,6 +179,7 @@ export function CommunicationPage({ onDataChanged }: { onDataChanged: () => void
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       {loading ? (
         <SkeletonRows />

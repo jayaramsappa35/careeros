@@ -9,10 +9,12 @@ import {
   CartesianGrid,
 } from 'recharts';
 import { BarChart3 } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { useAuth } from '../context/AuthContext.tsx';
+import { fetchWithOfflineCache } from '../lib/syncEngine.ts';
 import {
   EmptyState,
   ErrorBanner,
+  OfflineNotice,
   PageHeader,
   SkeletonRows,
   SurfaceCard,
@@ -42,19 +44,40 @@ interface AnalyticsPayload {
 }
 
 export function AnalyticsPage({ refreshKey }: { refreshKey: number }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const [period, setPeriod] = useState<'weekly' | 'monthly' | 'quarterly' | 'annual'>('weekly');
   const [data, setData] = useState<AnalyticsPayload | null>(null);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
-    authFetch(`/api/v1/analytics?period=${period}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('Failed to load analytics.'))))
-      .then((d: AnalyticsPayload) => setData(d))
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load analytics.'))
-      .finally(() => setLoading(false));
-  }, [period, refreshKey]);
+    fetchWithOfflineCache<AnalyticsPayload>(
+      userId,
+      `analytics:${period}`,
+      `/api/v1/analytics?period=${period}`,
+    )
+      .then((res) => {
+        if (!active) return;
+        setData(res.data);
+        setFromCache(res.fromCache);
+        setCachedAt(res.cachedAt);
+        setError('');
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e.message : 'Failed to load analytics.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [period, refreshKey, userId]);
 
   return (
     <div>
@@ -81,6 +104,7 @@ export function AnalyticsPage({ refreshKey }: { refreshKey: number }) {
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       {loading && !data ? (
         <SkeletonRows count={4} />

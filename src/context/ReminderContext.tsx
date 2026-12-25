@@ -2,16 +2,25 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { authFetch } from '../lib/firebase.ts';
 import {
   computeCurrentWindow,
+  DEFAULT_TIMEZONE,
   getNotificationPermission,
+  getZonedDateParts,
   isWithinActiveHours,
   isWithinQuietHours,
   requestNotificationPermission,
+  scheduleSnoozedNotification,
   showReminderNotification,
   syncNativeSchedule,
   type PermissionStateLabel,
 } from '../lib/notifications.ts';
 import { getLocalKV, queueMutation, setLocalKV } from '../lib/syncEngine.ts';
-import type { HourlyCheckIn, ReminderPreferences } from '../types/career.ts';
+import { offlineDb } from '../lib/offlineDb.ts';
+import type {
+  AccountabilityStatus,
+  CheckInCompletionStatus,
+  HourlyCheckIn,
+  ReminderPreferences,
+} from '../types/career.ts';
 import { useAuth } from './AuthContext.tsx';
 import { useToast } from './ToastContext.tsx';
 
@@ -23,35 +32,67 @@ const DEFAULT_PREFS: ReminderPreferences = {
   activeEndHour: 22,
   quietStartHour: 22,
   quietEndHour: 8,
+  timezone: DEFAULT_TIMEZONE,
   dailyReviewEnabled: true,
-  dailyReviewTime: '21:00',
+  dailyReviewTime: '21:30',
 };
 
-interface CheckInSubmitPayload {
+const PENDING_STATUSES = new Set<AccountabilityStatus>([
+  'Awaiting response',
+  'Evidence required',
+  'Needs correction',
+  'Snoozed',
+  'On hold',
+]);
+
+export interface PendingCheckInFile {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataBase64: string;
+}
+
+export interface CheckInSubmitPayload {
   category: 'Learning' | 'Coding' | 'DSA' | 'Projects' | 'Research' | 'Communication' | 'Other';
-  summary: string;
+  activityPerformed: string;
+  workCompleted: string;
   actualMinutes: number;
   estimatedMinutes: number | null;
-  isSelfReported: boolean;
+  linkedSkillId: string | null;
+  linkedProjectId: string | null;
+  linkedGoalId: string | null;
+  evidenceType: string;
+  evidenceUrl: string;
+  noEvidenceReason: string;
+  completionStatus: CheckInCompletionStatus;
   alsoLogActivity: boolean;
+  attachment?: PendingCheckInFile | null;
 }
 
 interface ReminderContextValue {
   preferences: ReminderPreferences;
   permission: PermissionStateLabel;
   todayCheckIns: HourlyCheckIn[];
+  pendingCheckIns: HourlyCheckIn[];
   currentWindow: { checkInDate: string; windowStart: string; windowEnd: string; label: string };
+  targetCheckIn: HourlyCheckIn | null;
   modalOpen: boolean;
   dueBanner: boolean;
   openCheckIn: () => void;
+  openCheckInFor: (record: HourlyCheckIn) => void;
   closeCheckIn: () => void;
   savePreferences: (patch: Partial<ReminderPreferences>) => Promise<void>;
   enableNotifications: () => Promise<PermissionStateLabel>;
   pauseReminders: () => Promise<void>;
   resumeReminders: () => Promise<void>;
   submitCheckIn: (payload: CheckInSubmitPayload) => Promise<void>;
-  snoozeCheckIn: (minutes: number) => Promise<void>;
-  skipCheckIn: () => Promise<void>;
+  snoozeCheckIn: (minutes: 15 | 30 | 60, record?: HourlyCheckIn | null, reason?: string) => Promise<void>;
+  holdCheckIn: (reason: string, record?: HourlyCheckIn | null) => Promise<void>;
+  updateCheckInStatus: (
+    id: string,
+    action: 'verify' | 'needs_correction' | 'mark_under_review' | 'snooze' | 'hold' | 'submit_evidence',
+    extra?: { note?: string; snoozeMinutes?: number; holdReason?: string; evidenceUrl?: string; evidenceType?: string },
+  ) => Promise<boolean>;
   refreshCheckIns: () => Promise<void>;
 }
 
@@ -65,13 +106,17 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
   const [preferences, setPreferences] = useState<ReminderPreferences>(DEFAULT_PREFS);
   const [permission, setPermission] = useState<PermissionStateLabel>('default');
   const [todayCheckIns, setTodayCheckIns] = useState<HourlyCheckIn[]>([]);
+  const [pendingCheckIns, setPendingCheckIns] = useState<HourlyCheckIn[]>([]);
+  const [targetCheckIn, setTargetCheckIn] = useState<HourlyCheckIn | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [dueBanner, setDueBanner] = useState(false);
   const [nowTick, setNowTick] = useState(() => new Date());
   const notifiedWindowRef = useRef<string>('');
   const notifiedReviewRef = useRef<string>('');
+  const notifiedSnoozeRef = useRef<string>('');
 
-  const currentWindow = computeCurrentWindow(nowTick, preferences.intervalMinutes);
+  const tz = preferences.timezone || DEFAULT_TIMEZONE;
+  const currentWindow = computeCurrentWindow(nowTick, preferences.intervalMinutes, tz);
 
   const loadLocalAndRemote = useCallback(async () => {
     const perm = await getNotificationPermission();
@@ -79,30 +124,41 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
     if (!userId) return;
 
     const cachedPrefs = await getLocalKV<ReminderPreferences>(userId, 'reminderPrefs');
+    const activeTz = cachedPrefs?.timezone || DEFAULT_TIMEZONE;
     if (cachedPrefs) setPreferences({ ...DEFAULT_PREFS, ...cachedPrefs });
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getZonedDateParts(new Date(), activeTz).date;
     const cachedCheckIns = await getLocalKV<HourlyCheckIn[]>(userId, `checkIns:${todayStr}`);
     if (cachedCheckIns) setTodayCheckIns(cachedCheckIns);
 
+    const cachedPending = await getLocalKV<HourlyCheckIn[]>(userId, 'pendingCheckIns');
+    if (cachedPending) setPendingCheckIns(cachedPending);
+
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       try {
-        const [pRes, cRes] = await Promise.all([
+        const [pRes, cRes, pendRes] = await Promise.all([
           authFetch('/api/v1/reminders/preferences'),
           authFetch(`/api/v1/reminders/check-ins?date=${todayStr}`),
+          authFetch('/api/v1/reminders/check-ins?status=pending'),
         ]);
         if (pRes.ok) {
           const pData = await pRes.json();
           if (pData.preferences) {
-            setPreferences({ ...DEFAULT_PREFS, ...pData.preferences });
-            await setLocalKV(userId, 'reminderPrefs', pData.preferences);
-            await syncNativeSchedule({ ...DEFAULT_PREFS, ...pData.preferences });
+            const mergedPrefs = { ...DEFAULT_PREFS, ...pData.preferences };
+            setPreferences(mergedPrefs);
+            await setLocalKV(userId, 'reminderPrefs', mergedPrefs);
+            await syncNativeSchedule(mergedPrefs);
           }
         }
         if (cRes.ok) {
           const cData = await cRes.json();
           setTodayCheckIns(cData.items ?? []);
           await setLocalKV(userId, `checkIns:${todayStr}`, cData.items ?? []);
+        }
+        if (pendRes.ok) {
+          const pendData = await pendRes.json();
+          setPendingCheckIns(pendData.items ?? []);
+          await setLocalKV(userId, 'pendingCheckIns', pendData.items ?? []);
         }
       } catch {
         // Offline — stay on cached prefs and check-ins
@@ -114,7 +170,7 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
     loadLocalAndRemote();
   }, [loadLocalAndRemote]);
 
-  // Periodic reminder evaluation (deduplicated per window, respects active & quiet hours)
+  // Periodic reminder evaluation (deduplicated per window & persisted across restarts)
   useEffect(() => {
     if (!userId) return;
     const check = async () => {
@@ -126,60 +182,99 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const inQuiet = isWithinQuietHours(now, preferences.quietStartHour, preferences.quietEndHour);
-      const inActive = isWithinActiveHours(now, preferences.activeStartHour, preferences.activeEndHour);
-      if (inQuiet || !inActive) {
-        setDueBanner(false);
-        return;
-      }
+      const activeTz = preferences.timezone || DEFAULT_TIMEZONE;
+      const zonedNow = getZonedDateParts(now, activeTz);
 
-      const snoozeUntilIso = await getLocalKV<string>(userId, 'snoozeUntil');
-      if (snoozeUntilIso && Date.parse(snoozeUntilIso) > now.getTime()) {
-        setDueBanner(false);
-        return;
-      }
-
-      const win = computeCurrentWindow(now, preferences.intervalMinutes);
-      const alreadyHandled = todayCheckIns.some(
+      // 1. Re-notify any snoozed check-in whose rescheduled time has arrived (never silently drop!)
+      const dueSnoozed = pendingCheckIns.find(
         (c) =>
-          c.checkInDate === win.checkInDate &&
-          c.windowStart === win.windowStart &&
-          (c.status === 'completed' || c.status === 'skipped'),
+          c.accountabilityStatus === 'Snoozed' &&
+          c.rescheduledFor &&
+          Date.parse(c.rescheduledFor) <= now.getTime(),
       );
-      const lastHandledKey = await getLocalKV<string>(userId, 'lastHandledWindow');
-      if (alreadyHandled || lastHandledKey === `${win.checkInDate}:${win.windowStart}`) {
-        setDueBanner(false);
+      if (dueSnoozed) {
+        const snKey = `${dueSnoozed.id}:${dueSnoozed.rescheduledFor}`;
+        const lastSnKey = await getLocalKV<string>(userId, 'lastNotifiedSnoozeKey');
+        setDueBanner(true);
+        if (notifiedSnoozeRef.current !== snKey && lastSnKey !== snKey) {
+          notifiedSnoozeRef.current = snKey;
+          await setLocalKV(userId, 'lastNotifiedSnoozeKey', snKey);
+          if (permission === 'granted') {
+            await showReminderNotification(
+              'CareerOS Snoozed Check-In Due',
+              `Your snoozed check-in (${dueSnoozed.windowStart}–${dueSnoozed.windowEnd}) is waiting for your report.`,
+              `careeros-snooze-${snKey}`,
+            );
+          }
+        }
+      }
+
+      // 2. Daily Accountability Report notification at configured time (default 21:30 Asia/Kolkata)
+      if (preferences.dailyReviewEnabled) {
+        const [rh, rm] = (preferences.dailyReviewTime || '21:30').split(':').map((x) => Number(x) || 0);
+        const nowMins = zonedNow.hour * 60 + zonedNow.minute;
+        const targetMins = rh * 60 + rm;
+        const lastReviewNotif = await getLocalKV<string>(userId, 'lastNotifiedReviewDate');
+        if (
+          nowMins >= targetMins &&
+          nowMins < targetMins + 90 &&
+          notifiedReviewRef.current !== zonedNow.date &&
+          lastReviewNotif !== zonedNow.date
+        ) {
+          notifiedReviewRef.current = zonedNow.date;
+          await setLocalKV(userId, 'lastNotifiedReviewDate', zonedNow.date);
+          if (permission === 'granted') {
+            await showReminderNotification(
+              'CareerOS Daily Accountability Report (9:30 PM)',
+              'Review completed check-ins, pending evidence, and finalize today’s accountability report.',
+              `careeros-review-${zonedNow.date}`,
+              'daily-review',
+            );
+          }
+        }
+      }
+
+      // 3. Regular hourly accountability check-in
+      const inQuiet = isWithinQuietHours(now, preferences.quietStartHour, preferences.quietEndHour, activeTz);
+      const inActive = isWithinActiveHours(now, preferences.activeStartHour, preferences.activeEndHour, activeTz);
+      if (inQuiet || !inActive) {
+        if (!dueSnoozed) setDueBanner(false);
+        return;
+      }
+
+      const win = computeCurrentWindow(now, preferences.intervalMinutes, activeTz);
+      const existingWin = todayCheckIns.find(
+        (c) => c.checkInDate === win.checkInDate && c.windowStart === win.windowStart,
+      );
+      const alreadyReportedOrHeld =
+        existingWin &&
+        (existingWin.accountabilityStatus === 'Evidence submitted' ||
+          existingWin.accountabilityStatus === 'Under review' ||
+          existingWin.accountabilityStatus === 'Verified' ||
+          existingWin.accountabilityStatus === 'Evidence required' ||
+          existingWin.accountabilityStatus === 'Needs correction' ||
+          existingWin.accountabilityStatus === 'On hold' ||
+          (existingWin.accountabilityStatus === 'Snoozed' &&
+            existingWin.rescheduledFor &&
+            Date.parse(existingWin.rescheduledFor) > now.getTime()));
+
+      if (alreadyReportedOrHeld) {
+        if (!dueSnoozed) setDueBanner(false);
         return;
       }
 
       const winKey = `${win.checkInDate}:${win.windowStart}`;
-      if (notifiedWindowRef.current !== winKey) {
+      const lastNotifWin = await getLocalKV<string>(userId, 'lastNotifiedWindowKey');
+      setDueBanner(true);
+      if (notifiedWindowRef.current !== winKey && lastNotifWin !== winKey) {
         notifiedWindowRef.current = winKey;
-        setDueBanner(true);
+        await setLocalKV(userId, 'lastNotifiedWindowKey', winKey);
         if (permission === 'granted') {
           await showReminderNotification(
-            'CareerOS Check-In',
-            `What did you accomplish from ${win.label}?`,
+            'CareerOS Hourly Accountability',
+            `What happened during ${win.label}? Report work completed and attach supporting evidence.`,
             `careeros-checkin-${winKey}`,
           );
-        }
-      }
-
-      // Daily review notification trigger (once per day after configured HH:MM)
-      if (preferences.dailyReviewEnabled) {
-        const [rh, rm] = preferences.dailyReviewTime.split(':').map((x) => Number(x) || 0);
-        const nowMins = now.getHours() * 60 + now.getMinutes();
-        const targetMins = rh * 60 + rm;
-        const todayStr = now.toISOString().slice(0, 10);
-        if (nowMins >= targetMins && nowMins < targetMins + 60 && notifiedReviewRef.current !== todayStr) {
-          notifiedReviewRef.current = todayStr;
-          if (permission === 'granted') {
-            await showReminderNotification(
-              'CareerOS Daily Review',
-              'Time to review what you learned, built, and plan next.',
-              `careeros-review-${todayStr}`,
-            );
-          }
         }
       }
     };
@@ -187,7 +282,7 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
     check();
     const id = window.setInterval(check, 30_000);
     return () => window.clearInterval(id);
-  }, [userId, preferences, todayCheckIns, permission]);
+  }, [userId, preferences, todayCheckIns, pendingCheckIns, permission]);
 
   const savePreferences = useCallback(
     async (patch: Partial<ReminderPreferences>) => {
@@ -203,7 +298,7 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
             body: JSON.stringify(patch),
           });
           if (!r.ok) throw new Error('Failed to save reminder preferences');
-          toast.success('Reminder schedule updated');
+          toast.success('Accountability schedule updated');
         } catch {
           toast.info('Saved reminder settings locally');
         }
@@ -221,9 +316,9 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
       toast.success('Notifications enabled');
       await syncNativeSchedule(preferences);
     } else if (result === 'denied') {
-      toast.error('Notifications are blocked in your browser/OS settings. In-app check-ins remain active.');
+      toast.error('Notifications are blocked in your browser/OS. Background delivery is unavailable; in-app prompts remain active.');
     } else {
-      toast.info('Browser notifications are unavailable here. In-app check-ins remain active.');
+      toast.info('Notifications are unavailable in this browser. In-app check-ins remain active.');
     }
     return result;
   }, [preferences, toast]);
@@ -237,56 +332,304 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
     await savePreferences({ paused: false });
   }, [savePreferences]);
 
-  const persistCheckIn = useCallback(
-    async (body: {
-      checkInDate: string;
-      windowStart: string;
-      windowEnd: string;
-      status: 'completed' | 'snoozed' | 'skipped';
-      category: 'Learning' | 'Coding' | 'DSA' | 'Projects' | 'Research' | 'Communication' | 'Other';
-      summary: string;
-      actualMinutes: number;
-      estimatedMinutes: number | null;
-      isSelfReported: boolean;
-      snoozedUntil?: string | null;
-      alsoLogActivity?: boolean;
-    }) => {
-      const localItem: HourlyCheckIn = {
-        id: `local-${Date.now()}`,
-        checkInDate: body.checkInDate,
-        windowStart: body.windowStart,
-        windowEnd: body.windowEnd,
-        status: body.status,
-        category: body.category,
-        summary: body.summary,
-        actualMinutes: body.actualMinutes,
-        estimatedMinutes: body.estimatedMinutes,
-        isSelfReported: body.isSelfReported,
-        snoozedUntil: body.snoozedUntil ?? null,
-        createdAt: new Date().toISOString(),
+  const mergeLocalCheckIn = useCallback(
+    async (record: HourlyCheckIn) => {
+      setTodayCheckIns((prev) => {
+        const filtered = prev.filter(
+          (c) => !(c.checkInDate === record.checkInDate && c.windowStart === record.windowStart),
+        );
+        const next = record.checkInDate === currentWindow.checkInDate ? [record, ...filtered] : prev;
+        if (userId) setLocalKV(userId, `checkIns:${currentWindow.checkInDate}`, next).catch(() => {});
+        return next;
+      });
+      setPendingCheckIns((prev) => {
+        const filtered = prev.filter(
+          (c) => !(c.checkInDate === record.checkInDate && c.windowStart === record.windowStart),
+        );
+        const next = PENDING_STATUSES.has(record.accountabilityStatus) ? [record, ...filtered] : filtered;
+        if (userId) setLocalKV(userId, 'pendingCheckIns', next).catch(() => {});
+        return next;
+      });
+    },
+    [currentWindow.checkInDate, userId],
+  );
+
+  const uploadAttachment = useCallback(
+    async (checkInId: string | null, attachment: PendingCheckInFile) => {
+      const online = typeof navigator !== 'undefined' && navigator.onLine;
+      const isServerUuid = checkInId && !checkInId.startsWith('local-');
+      if (online && isServerUuid) {
+        try {
+          const r = await authFetch('/api/v1/files', {
+            method: 'POST',
+            body: JSON.stringify({
+              entityType: 'check_in',
+              entityId: checkInId,
+              fileName: attachment.fileName,
+              mimeType: attachment.mimeType,
+              dataBase64: attachment.dataBase64,
+            }),
+          });
+          if (r.ok) return true;
+        } catch {
+          // Fall back to Dexie offline queue
+        }
+      }
+      if (userId) {
+        await offlineDb.pendingFiles.add({
+          clientMutationId: `file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          userId,
+          entityType: 'check_in',
+          entityId: isServerUuid ? checkInId : null,
+          fileName: attachment.fileName,
+          mimeType: attachment.mimeType,
+          sizeBytes: attachment.sizeBytes,
+          dataBase64: attachment.dataBase64,
+          status: 'pending',
+          errorMessage: '',
+          createdAt: new Date().toISOString(),
+        });
+      }
+      return false;
+    },
+    [userId],
+  );
+
+  const submitCheckIn = useCallback(
+    async (payload: CheckInSubmitPayload) => {
+      const win = targetCheckIn
+        ? {
+            checkInDate: targetCheckIn.checkInDate,
+            windowStart: targetCheckIn.windowStart,
+            windowEnd: targetCheckIn.windowEnd,
+          }
+        : currentWindow;
+
+      const hasProof = Boolean(payload.evidenceUrl.trim() || payload.attachment || targetCheckIn?.hasUploadedFile);
+      const nextStatus: AccountabilityStatus = hasProof ? 'Evidence submitted' : 'Evidence required';
+
+      const body = {
+        checkInDate: win.checkInDate,
+        windowStart: win.windowStart,
+        windowEnd: win.windowEnd,
+        status: 'completed' as const,
+        category: payload.category,
+        summary: payload.activityPerformed.trim(),
+        activityPerformed: payload.activityPerformed.trim(),
+        workCompleted: payload.workCompleted.trim(),
+        actualMinutes: payload.actualMinutes,
+        estimatedMinutes: payload.estimatedMinutes,
+        linkedSkillId: payload.linkedSkillId,
+        linkedProjectId: payload.linkedProjectId,
+        linkedGoalId: payload.linkedGoalId,
+        evidenceType: payload.evidenceType,
+        evidenceUrl: payload.evidenceUrl.trim(),
+        noEvidenceReason: payload.noEvidenceReason.trim(),
+        completionStatus: payload.completionStatus,
+        isSelfReported: !hasProof,
+        alsoLogActivity: payload.alsoLogActivity,
       };
 
-      const nextList = [localItem, ...todayCheckIns];
-      setTodayCheckIns(nextList);
-      if (userId) {
-        await setLocalKV(userId, `checkIns:${body.checkInDate}`, nextList);
-        if (body.status === 'completed' || body.status === 'skipped') {
-          await setLocalKV(userId, 'lastHandledWindow', `${body.checkInDate}:${body.windowStart}`);
+      const optimistic: HourlyCheckIn = {
+        id: targetCheckIn?.id || `local-${Date.now()}`,
+        checkInDate: win.checkInDate,
+        windowStart: win.windowStart,
+        windowEnd: win.windowEnd,
+        status: 'completed',
+        accountabilityStatus: nextStatus,
+        category: payload.category,
+        summary: body.summary,
+        activityPerformed: body.activityPerformed,
+        workCompleted: body.workCompleted,
+        actualMinutes: body.actualMinutes,
+        estimatedMinutes: body.estimatedMinutes,
+        linkedSkillId: body.linkedSkillId,
+        linkedProjectId: body.linkedProjectId,
+        linkedGoalId: body.linkedGoalId,
+        evidenceType: body.evidenceType,
+        evidenceUrl: body.evidenceUrl,
+        evidenceId: targetCheckIn?.evidenceId ?? null,
+        noEvidenceReason: body.noEvidenceReason,
+        completionStatus: body.completionStatus,
+        snoozeCount: targetCheckIn?.snoozeCount ?? 0,
+        holdReason: targetCheckIn?.holdReason ?? '',
+        rescheduledFor: null,
+        historyJson: [
+          ...(targetCheckIn?.historyJson ?? []),
+          {
+            at: new Date().toISOString(),
+            action: hasProof ? 'Report & evidence submitted' : 'Report submitted (evidence required)',
+            fromStatus: targetCheckIn?.accountabilityStatus,
+            toStatus: nextStatus,
+          },
+        ],
+        hasUploadedFile: Boolean(payload.attachment || targetCheckIn?.hasUploadedFile),
+        isSelfReported: !hasProof,
+        snoozedUntil: null,
+        createdAt: targetCheckIn?.createdAt || new Date().toISOString(),
+      };
+
+      await mergeLocalCheckIn(optimistic);
+
+      let syncedId: string | null = targetCheckIn?.id && !targetCheckIn.id.startsWith('local-') ? targetCheckIn.id : null;
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        try {
+          const r = syncedId
+            ? await authFetch(`/api/v1/reminders/check-ins/${syncedId}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ action: 'submit_report', ...body }),
+              })
+            : await authFetch('/api/v1/reminders/check-ins', {
+                method: 'POST',
+                body: JSON.stringify(body),
+              });
+          if (r.ok) {
+            const d = await r.json();
+            if (d.item?.id) syncedId = d.item.id;
+            if (payload.attachment) {
+              await uploadAttachment(syncedId, payload.attachment);
+            }
+            await loadLocalAndRemote();
+            setTargetCheckIn(null);
+            setDueBanner(false);
+            setModalOpen(false);
+            toast.success(
+              hasProof
+                ? 'Check-in saved — status: Evidence submitted (pending verification)'
+                : 'Check-in saved — status: Evidence required',
+            );
+            return;
+          }
+          const errBody = await r.json().catch(() => ({}));
+          if (r.status >= 400 && r.status < 500) {
+            toast.error(errBody.error || 'Could not save check-in');
+            await loadLocalAndRemote();
+            throw new Error(errBody.error || 'Could not save check-in');
+          }
+        } catch (err) {
+          if (err instanceof Error && !err.message.includes('fetch')) {
+            throw err;
+          }
+          // Network failure — queue offline
         }
       }
 
+      if (payload.attachment) {
+        await uploadAttachment(syncedId, payload.attachment);
+      }
+      if (userId) {
+        await queueMutation({
+          userId,
+          entityType: 'check_in',
+          method: syncedId ? 'PATCH' : 'POST',
+          entityId: syncedId,
+          label: `Check-in ${win.checkInDate} ${win.windowStart}–${win.windowEnd}`,
+          payload: syncedId ? { action: 'submit_report', ...body } : body,
+        });
+      }
+      setTargetCheckIn(null);
+      setDueBanner(false);
+      setModalOpen(false);
+      toast.info(
+        hasProof
+          ? 'Saved offline (Evidence submitted) — will sync when online'
+          : 'Saved offline (Evidence required) — will sync when online',
+      );
+    },
+    [targetCheckIn, currentWindow, mergeLocalCheckIn, uploadAttachment, loadLocalAndRemote, userId, toast],
+  );
+
+  const snoozeCheckIn = useCallback(
+    async (minutes: 15 | 30 | 60, record?: HourlyCheckIn | null, reason?: string) => {
+      const target = record ?? targetCheckIn;
+      const win = target
+        ? { checkInDate: target.checkInDate, windowStart: target.windowStart, windowEnd: target.windowEnd }
+        : currentWindow;
+      const untilIso = new Date(Date.now() + minutes * 60 * 1000).toISOString();
+
+      await scheduleSnoozedNotification(
+        minutes,
+        `${win.windowStart}–${win.windowEnd}`,
+        `snooze-${win.checkInDate}-${win.windowStart}`,
+      );
+
+      const optimistic: HourlyCheckIn = {
+        id: target?.id || `local-${Date.now()}`,
+        checkInDate: win.checkInDate,
+        windowStart: win.windowStart,
+        windowEnd: win.windowEnd,
+        status: 'snoozed',
+        accountabilityStatus: 'Snoozed',
+        category: target?.category || 'Other',
+        summary: target?.summary || `Awaiting response (snoozed ${minutes}m)`,
+        activityPerformed: target?.activityPerformed || '',
+        workCompleted: target?.workCompleted || '',
+        actualMinutes: target?.actualMinutes ?? 0,
+        estimatedMinutes: target?.estimatedMinutes ?? null,
+        linkedSkillId: target?.linkedSkillId ?? null,
+        linkedProjectId: target?.linkedProjectId ?? null,
+        linkedGoalId: target?.linkedGoalId ?? null,
+        evidenceType: target?.evidenceType || '',
+        evidenceUrl: target?.evidenceUrl || '',
+        evidenceId: target?.evidenceId ?? null,
+        noEvidenceReason: target?.noEvidenceReason || '',
+        completionStatus: target?.completionStatus || 'Planned',
+        snoozeCount: (target?.snoozeCount ?? 0) + 1,
+        holdReason: target?.holdReason || '',
+        rescheduledFor: untilIso,
+        historyJson: [
+          ...(target?.historyJson ?? []),
+          {
+            at: new Date().toISOString(),
+            action: `Snoozed ${minutes} min`,
+            fromStatus: target?.accountabilityStatus,
+            toStatus: 'Snoozed',
+            snoozeMinutes: minutes,
+            note: reason,
+          },
+        ],
+        hasUploadedFile: target?.hasUploadedFile,
+        isSelfReported: true,
+        snoozedUntil: untilIso,
+        createdAt: target?.createdAt || new Date().toISOString(),
+      };
+
+      await mergeLocalCheckIn(optimistic);
+
+      const serverId = target?.id && !target.id.startsWith('local-') ? target.id : null;
+      const body = {
+        checkInDate: win.checkInDate,
+        windowStart: win.windowStart,
+        windowEnd: win.windowEnd,
+        status: 'snoozed' as const,
+        action: 'snooze' as const,
+        snoozeMinutes: minutes,
+        snoozedUntil: untilIso,
+        rescheduledFor: untilIso,
+        note: reason,
+      };
+
       if (typeof navigator !== 'undefined' && navigator.onLine) {
         try {
-          const r = await authFetch('/api/v1/reminders/check-ins', {
-            method: 'POST',
-            body: JSON.stringify(body),
-          });
+          const r = serverId
+            ? await authFetch(`/api/v1/reminders/check-ins/${serverId}`, {
+                method: 'PATCH',
+                body: JSON.stringify(body),
+              })
+            : await authFetch('/api/v1/reminders/check-ins', {
+                method: 'POST',
+                body: JSON.stringify(body),
+              });
           if (r.ok) {
             await loadLocalAndRemote();
+            setTargetCheckIn(null);
+            setDueBanner(false);
+            setModalOpen(false);
+            toast.info(`Snoozed for ${minutes} min — original check-in preserved in Progress Monitor`);
             return;
           }
         } catch {
-          // Fall through to Dexie queue
+          // Fall through to offline queue
         }
       }
 
@@ -294,64 +637,151 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         await queueMutation({
           userId,
           entityType: 'check_in',
-          method: 'POST',
-          label: `Check-in ${body.windowStart}–${body.windowEnd}`,
+          method: serverId ? 'PATCH' : 'POST',
+          entityId: serverId,
+          label: `Snooze ${win.windowStart}–${win.windowEnd} (${minutes}m)`,
           payload: body,
         });
       }
-    },
-    [todayCheckIns, userId, loadLocalAndRemote],
-  );
-
-  const submitCheckIn = useCallback(
-    async (payload: CheckInSubmitPayload) => {
-      await persistCheckIn({
-        ...currentWindow,
-        status: 'completed',
-        ...payload,
-      });
+      setTargetCheckIn(null);
       setDueBanner(false);
       setModalOpen(false);
-      toast.success('Check-in recorded');
+      toast.info(`Snoozed ${minutes} min offline — original record kept pending`);
     },
-    [currentWindow, persistCheckIn, toast],
+    [targetCheckIn, currentWindow, mergeLocalCheckIn, loadLocalAndRemote, userId, toast],
   );
 
-  const snoozeCheckIn = useCallback(
-    async (minutes: number) => {
-      const until = new Date(Date.now() + minutes * 60 * 1000).toISOString();
-      if (userId) await setLocalKV(userId, 'snoozeUntil', until);
-      await persistCheckIn({
-        ...currentWindow,
-        status: 'snoozed',
-        category: 'Other',
-        summary: `Snoozed ${minutes} min`,
-        actualMinutes: 0,
-        estimatedMinutes: null,
+  const holdCheckIn = useCallback(
+    async (reason: string, record?: HourlyCheckIn | null) => {
+      const target = record ?? targetCheckIn;
+      const win = target
+        ? { checkInDate: target.checkInDate, windowStart: target.windowStart, windowEnd: target.windowEnd }
+        : currentWindow;
+
+      const optimistic: HourlyCheckIn = {
+        id: target?.id || `local-${Date.now()}`,
+        checkInDate: win.checkInDate,
+        windowStart: win.windowStart,
+        windowEnd: win.windowEnd,
+        status: 'hold',
+        accountabilityStatus: 'On hold',
+        category: target?.category || 'Other',
+        summary: target?.summary || 'On hold — awaiting follow-up',
+        activityPerformed: target?.activityPerformed || '',
+        workCompleted: target?.workCompleted || '',
+        actualMinutes: target?.actualMinutes ?? 0,
+        estimatedMinutes: target?.estimatedMinutes ?? null,
+        linkedSkillId: target?.linkedSkillId ?? null,
+        linkedProjectId: target?.linkedProjectId ?? null,
+        linkedGoalId: target?.linkedGoalId ?? null,
+        evidenceType: target?.evidenceType || '',
+        evidenceUrl: target?.evidenceUrl || '',
+        evidenceId: target?.evidenceId ?? null,
+        noEvidenceReason: target?.noEvidenceReason || '',
+        completionStatus: target?.completionStatus || 'Planned',
+        snoozeCount: target?.snoozeCount ?? 0,
+        holdReason: reason.trim(),
+        rescheduledFor: null,
+        historyJson: [
+          ...(target?.historyJson ?? []),
+          {
+            at: new Date().toISOString(),
+            action: 'Placed on hold',
+            fromStatus: target?.accountabilityStatus,
+            toStatus: 'On hold',
+            note: reason.trim() || undefined,
+          },
+        ],
+        hasUploadedFile: target?.hasUploadedFile,
         isSelfReported: true,
-        snoozedUntil: until,
-      });
+        snoozedUntil: null,
+        createdAt: target?.createdAt || new Date().toISOString(),
+      };
+
+      await mergeLocalCheckIn(optimistic);
+
+      const serverId = target?.id && !target.id.startsWith('local-') ? target.id : null;
+      const body = {
+        checkInDate: win.checkInDate,
+        windowStart: win.windowStart,
+        windowEnd: win.windowEnd,
+        status: 'hold' as const,
+        action: 'hold' as const,
+        holdReason: reason.trim(),
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        try {
+          const r = serverId
+            ? await authFetch(`/api/v1/reminders/check-ins/${serverId}`, {
+                method: 'PATCH',
+                body: JSON.stringify(body),
+              })
+            : await authFetch('/api/v1/reminders/check-ins', {
+                method: 'POST',
+                body: JSON.stringify(body),
+              });
+          if (r.ok) {
+            await loadLocalAndRemote();
+            setTargetCheckIn(null);
+            setDueBanner(false);
+            setModalOpen(false);
+            toast.info('Kept on Hold — still open in Progress Monitor');
+            return;
+          }
+        } catch {
+          // Queue offline
+        }
+      }
+
+      if (userId) {
+        await queueMutation({
+          userId,
+          entityType: 'check_in',
+          method: serverId ? 'PATCH' : 'POST',
+          entityId: serverId,
+          label: `Hold ${win.windowStart}–${win.windowEnd}`,
+          payload: body,
+        });
+      }
+      setTargetCheckIn(null);
       setDueBanner(false);
       setModalOpen(false);
-      toast.info(`Reminder snoozed for ${minutes} minutes`);
+      toast.info('Kept on Hold offline — will remain open until submitted');
     },
-    [userId, currentWindow, persistCheckIn, toast],
+    [targetCheckIn, currentWindow, mergeLocalCheckIn, loadLocalAndRemote, userId, toast],
   );
 
-  const skipCheckIn = useCallback(async () => {
-    await persistCheckIn({
-      ...currentWindow,
-      status: 'skipped',
-      category: 'Other',
-      summary: 'Skipped interval',
-      actualMinutes: 0,
-      estimatedMinutes: null,
-      isSelfReported: true,
-    });
-    setDueBanner(false);
-    setModalOpen(false);
-    toast.info('Check-in skipped for this interval');
-  }, [currentWindow, persistCheckIn, toast]);
+  const updateCheckInStatus = useCallback(
+    async (
+      id: string,
+      action: 'verify' | 'needs_correction' | 'mark_under_review' | 'snooze' | 'hold' | 'submit_evidence',
+      extra?: { note?: string; snoozeMinutes?: number; holdReason?: string; evidenceUrl?: string; evidenceType?: string },
+    ): Promise<boolean> => {
+      if (id.startsWith('local-')) {
+        toast.info('Sync this offline check-in first before changing verification status.');
+        return false;
+      }
+      try {
+        const r = await authFetch(`/api/v1/reminders/check-ins/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ action, ...extra }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          toast.error(d.error || 'Status update rejected');
+          return false;
+        }
+        await loadLocalAndRemote();
+        toast.success(`Check-in status updated to ${d.item?.accountabilityStatus || 'saved'}`);
+        return true;
+      } catch {
+        toast.error('Requires an internet connection to verify or update status');
+        return false;
+      }
+    },
+    [loadLocalAndRemote, toast],
+  );
 
   return (
     <ReminderContext.Provider
@@ -359,18 +789,31 @@ export function ReminderProvider({ children }: { children: React.ReactNode }) {
         preferences,
         permission,
         todayCheckIns,
+        pendingCheckIns,
         currentWindow,
+        targetCheckIn,
         modalOpen,
         dueBanner,
-        openCheckIn: () => setModalOpen(true),
-        closeCheckIn: () => setModalOpen(false),
+        openCheckIn: () => {
+          setTargetCheckIn(null);
+          setModalOpen(true);
+        },
+        openCheckInFor: (record: HourlyCheckIn) => {
+          setTargetCheckIn(record);
+          setModalOpen(true);
+        },
+        closeCheckIn: () => {
+          setTargetCheckIn(null);
+          setModalOpen(false);
+        },
         savePreferences,
         enableNotifications,
         pauseReminders,
         resumeReminders,
         submitCheckIn,
         snoozeCheckIn,
-        skipCheckIn,
+        holdCheckIn,
+        updateCheckInStatus,
         refreshCheckIns: loadLocalAndRemote,
       }}
     >

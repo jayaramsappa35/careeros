@@ -5,6 +5,11 @@ import { saveAs } from 'file-saver';
 import { authFetch } from '../lib/firebase.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import {
+  cacheSnapshot,
+  fetchWithOfflineCache,
+  mutateWithOfflineQueue,
+} from '../lib/syncEngine.ts';
 import type { ResumeVersion } from '../types/career.ts';
 import {
   EmptyState,
@@ -13,6 +18,7 @@ import {
   formatShortDate,
   inputClass,
   Modal,
+  OfflineNotice,
   PageHeader,
   PrimaryButton,
   SecondaryButton,
@@ -23,8 +29,11 @@ import {
 
 export function ResumesPage() {
   const { profile, user } = useAuth();
+  const userId = user?.uid || null;
   const { toast } = useToast();
   const [items, setItems] = useState<ResumeVersion[]>([]);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openAdd, setOpenAdd] = useState(false);
@@ -44,10 +53,15 @@ export function ResumesPage() {
   const load = async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/v1/resumes');
-      if (!res.ok) throw new Error('Failed to load resumes.');
-      const d = await res.json();
-      setItems(d.items ?? []);
+      const res = await fetchWithOfflineCache<{ items: ResumeVersion[] }>(
+        userId,
+        'resumes',
+        '/api/v1/resumes',
+      );
+      setItems(res.data.items ?? []);
+      setFromCache(res.fromCache);
+      setCachedAt(res.cachedAt);
+      setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load.');
     } finally {
@@ -55,7 +69,7 @@ export function ResumesPage() {
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [userId]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -88,6 +102,10 @@ export function ResumesPage() {
   };
 
   const handleAutofill = async () => {
+    if (!navigator.onLine) {
+      toast.error('Connect to the internet to auto-fill from CareerOS records.');
+      return;
+    }
     setAutofilling(true);
     try {
       const res = await authFetch('/api/v1/resumes/autofill');
@@ -109,38 +127,69 @@ export function ResumesPage() {
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    const url = editingId ? `/api/v1/resumes/${editingId}` : '/api/v1/resumes';
-    const method = editingId ? 'PATCH' : 'POST';
-    const res = await authFetch(url, {
-      method,
-      body: JSON.stringify({
-        versionLabel,
-        targetRole,
-        summary,
-        isPrimary,
-        sectionsJson: { skillsText, projectsText, educationText, achievementsText },
-      }),
-    });
-    if (!res.ok) {
-      setError('Could not save resume version.');
-      toast.error('Could not save resume version');
-      return;
+    const payload = {
+      versionLabel,
+      targetRole,
+      summary,
+      isPrimary,
+      sectionsJson: { skillsText, projectsText, educationText, achievementsText },
+    };
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'resume',
+        method: editingId ? 'PATCH' : 'POST',
+        url: editingId ? `/api/v1/resumes/${editingId}` : '/api/v1/resumes',
+        entityId: editingId,
+        payload,
+        label: versionLabel || 'Resume version',
+      });
+      if (result.queued) {
+        const nowIso = new Date().toISOString();
+        const updated = editingId
+          ? items.map((it) => (it.id === editingId ? { ...it, ...payload, updatedAt: nowIso } : it))
+          : [{ id: `local-${Date.now()}`, ...payload, updatedAt: nowIso }, ...items];
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'resumes', { items: updated });
+        toast.info('Saved offline — will sync when online');
+      } else {
+        toast.success(editingId ? 'Resume version updated' : 'Resume version created');
+        await load();
+      }
+      resetForm();
+      setOpenAdd(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save resume version.';
+      setError(msg);
+      toast.error(msg);
     }
-    toast.success(editingId ? 'Resume version updated' : 'Resume version created');
-    resetForm();
-    setOpenAdd(false);
-    await load();
   };
 
   const remove = async (id: string) => {
-    const res = await authFetch(`/api/v1/resumes/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
+    const existing = items.find((it) => it.id === id);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'resume',
+        method: 'DELETE',
+        url: `/api/v1/resumes/${id}`,
+        entityId: id,
+        label: `Delete ${existing?.versionLabel || 'resume'}`,
+      });
+      if (result.queued) {
+        const updated = items.filter((it) => it.id !== id);
+        setItems(updated);
+        if (preview?.id === id) setPreview(null);
+        if (userId) await cacheSnapshot(userId, 'resumes', { items: updated });
+        toast.info('Deletion queued offline — will sync when online');
+      } else {
+        toast.success('Resume version removed');
+        if (preview?.id === id) setPreview(null);
+        await load();
+      }
+    } catch {
       toast.error('Could not delete resume version');
-      return;
     }
-    toast.success('Resume version removed');
-    if (preview?.id === id) setPreview(null);
-    await load();
   };
 
   const exportDocx = async (r: ResumeVersion) => {
@@ -190,6 +239,7 @@ export function ResumesPage() {
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       {loading ? (
         <SkeletonRows />

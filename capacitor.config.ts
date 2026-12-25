@@ -1,29 +1,6 @@
-export interface CapacitorAndroidConfig {
-  appId: string;
-  appName: string;
-  webDir: string;
-  bundledWebRuntime?: boolean;
-  server: {
-    androidScheme: string;
-    cleartext: boolean;
-  };
-  plugins: {
-    SplashScreen: {
-      launchShowDuration: number;
-      backgroundColor: string;
-      showSpinner: boolean;
-    };
-    StatusBar: {
-      style: string;
-      backgroundColor: string;
-    };
-    PushNotifications: {
-      presentationOptions: string[];
-    };
-  };
-}
+import type { CapacitorConfig } from '@capacitor/cli';
 
-const config: CapacitorAndroidConfig = {
+const config: CapacitorConfig = {
   appId: 'app.careeros.mobile',
   appName: 'CareerOS',
   webDir: 'dist',
@@ -33,16 +10,19 @@ const config: CapacitorAndroidConfig = {
   },
   plugins: {
     SplashScreen: {
-      launchShowDuration: 1200,
+      launchShowDuration: 1500,
+      launchAutoHide: false,
+      launchFadeOutDuration: 250,
       backgroundColor: '#0B0D0C',
       showSpinner: false,
     },
     StatusBar: {
       style: 'DARK',
       backgroundColor: '#0B0D0C',
+      overlaysWebView: false,
     },
-    PushNotifications: {
-      presentationOptions: ['badge', 'sound', 'alert'],
+    LocalNotifications: {
+      iconColor: '#B9FF62',
     },
   },
 };

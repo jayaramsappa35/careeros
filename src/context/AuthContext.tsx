@@ -1,14 +1,31 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth, authFetch, logOut, signInWithGoogle } from '../lib/firebase.ts';
+import {
+  auth,
+  completeRedirectSignIn,
+  createAccountWithEmail,
+  formatFirebaseAuthError,
+  logOut,
+  sendPasswordReset,
+  signInWithEmail as firebaseSignInWithEmail,
+  signInWithGoogle,
+} from '../lib/firebase.ts';
+import { clearUserOfflineData, fetchWithOfflineCache, runFullSync } from '../lib/syncEngine.ts';
 import type { Profile } from '../types/career.ts';
 
 interface AuthContextValue {
   user: User | null;
   profile: Profile | null;
   loading: boolean;
+  authBusy: boolean;
+  isRedirecting: boolean;
   authError: string | null;
+  authNotice: string | null;
+  clearAuthFeedback: () => void;
   signIn: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<boolean>;
+  signUpWithEmail: (email: string, password: string) => Promise<boolean>;
+  resetPassword: (email: string) => Promise<boolean>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -19,50 +36,204 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [isRedirecting, setIsRedirecting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const redirectCheckedRef = useRef(false);
 
-  const fetchProfile = async () => {
+  const fetchProfile = async (uidOverride?: string) => {
+    const uid = uidOverride || user?.uid || auth.currentUser?.uid || null;
     try {
-      const res = await authFetch('/api/v1/me');
-      if (res.ok) {
-        const data = await res.json();
-        setProfile(data.profile ?? null);
-      }
+      const result = await fetchWithOfflineCache<{ profile: Profile | null }>(uid, 'profile', '/api/v1/me');
+      setProfile(result.data.profile ?? null);
     } catch {
-      // Offline or transient network issue; keep session active
+      // Offline with no cached profile yet; keep session active
     }
   };
 
   useEffect(() => {
+    let active = true;
+    let authSettled = false;
+    let redirectSettled = redirectCheckedRef.current;
+
+    const finishLoading = () => {
+      if (active && authSettled && redirectSettled) {
+        setLoading(false);
+      }
+    };
+
+    if (!redirectCheckedRef.current) {
+      redirectCheckedRef.current = true;
+      completeRedirectSignIn()
+        .then((res) => {
+          if (!active) return;
+          if (res?.user) {
+            setAuthError(null);
+            setAuthNotice(null);
+          }
+        })
+        .catch((err) => {
+          if (!active) return;
+          setAuthError(formatFirebaseAuthError(err));
+        })
+        .finally(() => {
+          redirectSettled = true;
+          finishLoading();
+        });
+    }
+
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
+      if (!active) return;
       setUser(nextUser);
       if (nextUser) {
-        await fetchProfile();
+        setIsRedirecting(false);
+        setAuthNotice(null);
+        await fetchProfile(nextUser.uid);
       } else {
         setProfile(null);
       }
-      setLoading(false);
+      authSettled = true;
+      finishLoading();
     });
-    return () => unsub();
+
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
+
+  const clearAuthFeedback = () => {
+    setAuthError(null);
+    setAuthNotice(null);
+  };
 
   const signIn = async () => {
     setAuthError(null);
+    setAuthNotice(null);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setAuthError('You appear to be offline. Connect to the internet to sign in with Google.');
+      return;
+    }
+    setAuthBusy(true);
     try {
-      await signInWithGoogle();
+      const result = await signInWithGoogle();
+      if (result.redirected) {
+        setIsRedirecting(true);
+        setAuthNotice('Continuing with Google sign-in…');
+      }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in failed. Please try again.';
-      setAuthError(msg);
+      setIsRedirecting(false);
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const signInWithEmail = async (email: string, password: string): Promise<boolean> => {
+    setAuthError(null);
+    setAuthNotice(null);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setAuthError('You appear to be offline. Connect to the internet to sign in.');
+      return false;
+    }
+    setAuthBusy(true);
+    try {
+      await firebaseSignInWithEmail(email, password);
+      return true;
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+      return false;
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const signUpWithEmail = async (email: string, password: string): Promise<boolean> => {
+    setAuthError(null);
+    setAuthNotice(null);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setAuthError('You appear to be offline. Connect to the internet to create an account.');
+      return false;
+    }
+    setAuthBusy(true);
+    try {
+      await createAccountWithEmail(email, password);
+      return true;
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+      return false;
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const resetPassword = async (email: string): Promise<boolean> => {
+    setAuthError(null);
+    setAuthNotice(null);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setAuthError('You appear to be offline. Connect to the internet to request a password reset.');
+      return false;
+    }
+    setAuthBusy(true);
+    try {
+      await sendPasswordReset(email);
+      setAuthNotice('Password reset link sent. Check your inbox and spam folder.');
+      return true;
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
+      return false;
+    } finally {
+      setAuthBusy(false);
     }
   };
 
   const signOut = async () => {
+    const uid = user?.uid || auth.currentUser?.uid || '';
+    if (uid && typeof navigator !== 'undefined' && navigator.onLine) {
+      try {
+        await runFullSync(uid);
+      } catch {
+        // Best-effort flush before clearing local device cache
+      }
+    }
+    if (uid) {
+      await clearUserOfflineData(uid);
+    }
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.removeItem('careeros_offline_activity_queue_v1');
+        window.localStorage.removeItem('careeros_focus_timer_v1');
+      }
+    } catch {
+      // Ignore storage errors
+    }
     await logOut();
     setProfile(null);
+    setAuthError(null);
+    setAuthNotice(null);
+    setIsRedirecting(false);
   };
 
   return (
-    <AuthContext.Provider value={{ user, profile, loading, authError, signIn, signOut, refreshProfile: fetchProfile }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        profile,
+        loading,
+        authBusy,
+        isRedirecting,
+        authError,
+        authNotice,
+        clearAuthFeedback,
+        signIn,
+        signInWithEmail,
+        signUpWithEmail,
+        resetPassword,
+        signOut,
+        refreshProfile: () => fetchProfile(),
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

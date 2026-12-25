@@ -1,7 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Vault, Pencil, Plus, Trash2, Pin, ExternalLink, Search } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import {
+  cacheSnapshot,
+  fetchWithOfflineCache,
+  mutateWithOfflineQueue,
+} from '../lib/syncEngine.ts';
 import { FileAttachments } from '../components/FileAttachments.tsx';
 import type { KnowledgeItem } from '../types/career.ts';
 import {
@@ -11,6 +16,7 @@ import {
   formatShortDate,
   inputClass,
   Modal,
+  OfflineNotice,
   PageHeader,
   PrimaryButton,
   SecondaryButton,
@@ -20,8 +26,12 @@ import {
 } from '../components/ui/Primitives.tsx';
 
 export function KnowledgePage() {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const { toast } = useToast();
   const [items, setItems] = useState<KnowledgeItem[]>([]);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -38,10 +48,15 @@ export function KnowledgePage() {
   const load = async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/v1/knowledge');
-      if (!res.ok) throw new Error('Failed to load knowledge vault.');
-      const d = await res.json();
-      setItems(d.items ?? []);
+      const res = await fetchWithOfflineCache<{ items: KnowledgeItem[] }>(
+        userId,
+        'knowledge',
+        '/api/v1/knowledge',
+      );
+      setItems(res.data.items ?? []);
+      setFromCache(res.fromCache);
+      setCachedAt(res.cachedAt);
+      setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load.');
     } finally {
@@ -49,7 +64,7 @@ export function KnowledgePage() {
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [userId]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -80,42 +95,97 @@ export function KnowledgePage() {
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     const tags = tagsInput.split(',').map((t) => t.trim()).filter(Boolean);
-    const url = editingId ? `/api/v1/knowledge/${editingId}` : '/api/v1/knowledge';
-    const method = editingId ? 'PATCH' : 'POST';
-    const res = await authFetch(url, {
-      method,
-      body: JSON.stringify({ title, itemType, content, sourceUrl, fileName, tags }),
-    });
-    if (!res.ok) {
-      setError('Could not save item.');
-      toast.error('Could not save knowledge item');
-      return;
+    const payload = { title, itemType, content, sourceUrl, fileName, tags };
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'knowledge',
+        method: editingId ? 'PATCH' : 'POST',
+        url: editingId ? `/api/v1/knowledge/${editingId}` : '/api/v1/knowledge',
+        entityId: editingId,
+        payload,
+        label: title || 'Knowledge item',
+      });
+      if (result.queued) {
+        const nowIso = new Date().toISOString();
+        const updated: KnowledgeItem[] = editingId
+          ? items.map((it) => (it.id === editingId ? { ...it, ...payload, updatedAt: nowIso } : it))
+          : [
+              {
+                id: `local-${Date.now()}`,
+                ...payload,
+                fileMimeType: '',
+                fileSizeBytes: 0,
+                isPinned: false,
+                updatedAt: nowIso,
+              },
+              ...items,
+            ];
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'knowledge', { items: updated });
+        toast.info('Saved offline — will sync when online');
+      } else {
+        toast.success(editingId ? 'Knowledge item updated' : 'Saved to Knowledge Vault');
+        await load();
+      }
+      resetForm();
+      setOpenAdd(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save knowledge item.';
+      setError(msg);
+      toast.error(msg);
     }
-    toast.success(editingId ? 'Knowledge item updated' : 'Saved to Knowledge Vault');
-    resetForm();
-    setOpenAdd(false);
-    await load();
   };
 
   const togglePin = async (item: KnowledgeItem) => {
-    const res = await authFetch(`/api/v1/knowledge/${item.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isPinned: !item.isPinned }),
-    });
-    if (res.ok) {
-      toast.success(item.isPinned ? 'Unpinned note' : 'Pinned note');
+    const nextPinned = !item.isPinned;
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'knowledge',
+        method: 'PATCH',
+        url: `/api/v1/knowledge/${item.id}`,
+        entityId: item.id,
+        payload: { isPinned: nextPinned },
+        label: `${nextPinned ? 'Pin' : 'Unpin'} ${item.title}`,
+      });
+      if (result.queued) {
+        const updated = items.map((it) => (it.id === item.id ? { ...it, isPinned: nextPinned } : it));
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'knowledge', { items: updated });
+        toast.info('Pin updated offline — will sync when online');
+      } else {
+        toast.success(nextPinned ? 'Pinned note' : 'Unpinned note');
+        await load();
+      }
+    } catch {
+      toast.error('Could not update pin');
     }
-    await load();
   };
 
   const remove = async (id: string) => {
-    const res = await authFetch(`/api/v1/knowledge/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
+    const existing = items.find((it) => it.id === id);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'knowledge',
+        method: 'DELETE',
+        url: `/api/v1/knowledge/${id}`,
+        entityId: id,
+        label: `Delete ${existing?.title || 'item'}`,
+      });
+      if (result.queued) {
+        const updated = items.filter((it) => it.id !== id);
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'knowledge', { items: updated });
+        toast.info('Deletion queued offline — will sync when online');
+      } else {
+        toast.success('Removed from Knowledge Vault');
+        await load();
+      }
+    } catch {
       toast.error('Could not delete item');
-      return;
     }
-    toast.success('Removed from Knowledge Vault');
-    await load();
   };
 
   const filtered = query.trim()
@@ -147,6 +217,7 @@ export function KnowledgePage() {
       </div>
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       {loading ? (
         <SkeletonRows />

@@ -17,9 +17,10 @@ import { authFetch } from '../lib/firebase.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useTheme } from '../context/ThemeContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import { fetchWithOfflineCache } from '../lib/syncEngine.ts';
 import { FileAttachments } from '../components/FileAttachments.tsx';
 import { ReminderSettingsCard } from '../components/ReminderSettingsCard.tsx';
-import type { AuditLog, EducationItem } from '../types/career.ts';
+import type { AuditLog, EducationItem, Profile } from '../types/career.ts';
 import {
   ConfirmModal,
   DangerButton,
@@ -28,6 +29,7 @@ import {
   formatShortDate,
   inputClass,
   Modal,
+  OfflineNotice,
   PageHeader,
   PrimaryButton,
   SecondaryButton,
@@ -37,10 +39,13 @@ import {
 
 export function ProfilePage() {
   const { user, profile, refreshProfile, signOut } = useAuth();
+  const userId = user?.uid || null;
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
   const [education, setEducation] = useState<EducationItem[]>([]);
   const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
   const [error, setError] = useState('');
@@ -67,12 +72,18 @@ export function ProfilePage() {
 
   const load = async () => {
     try {
-      const [meRes, logRes] = await Promise.all([
-        authFetch('/api/v1/me'),
-        authFetch('/api/v1/audit-logs'),
+      const [meRes, logRes] = await Promise.allSettled([
+        fetchWithOfflineCache<{ profile: Profile | null; education?: EducationItem[] }>(
+          userId,
+          'profile',
+          '/api/v1/me',
+        ),
+        fetchWithOfflineCache<{ items: AuditLog[] }>(userId, 'audit-logs', '/api/v1/audit-logs'),
       ]);
-      if (meRes.ok) {
-        const d = await meRes.json();
+      if (meRes.status === 'fulfilled') {
+        const d = meRes.value.data;
+        setFromCache(meRes.value.fromCache);
+        setCachedAt(meRes.value.cachedAt);
         const p = d.profile;
         if (p) {
           setFullName(p.fullName || '');
@@ -86,17 +97,18 @@ export function ProfilePage() {
           setWeeklyStudyGoalHours(String(p.weeklyStudyGoalHours || 10));
         }
         setEducation(d.education ?? []);
+      } else {
+        setError('Failed to load profile settings.');
       }
-      if (logRes.ok) {
-        const l = await logRes.json();
-        setLogs(l.items ?? []);
+      if (logRes.status === 'fulfilled') {
+        setLogs(logRes.value.data.items ?? []);
       }
     } catch {
       setError('Failed to load profile settings.');
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [userId]);
 
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -219,6 +231,7 @@ export function ProfilePage() {
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
       {savedMsg && (
         <div className="rounded-xl bg-[#B9FF62]/15 border border-[#B9FF62]/40 px-4 py-2.5 text-xs font-semibold text-[#2E5400] dark:text-[#B9FF62]">
           {savedMsg}
@@ -228,6 +241,8 @@ export function ProfilePage() {
       {/* Mobile Navigation Hub for all modules */}
       <SurfaceCard className="lg:hidden divide-y divide-[#EAEEE9] dark:divide-[#202621]">
         {[
+          { to: '/daily-review', label: 'Daily Review' },
+          { to: '/evidence', label: 'Evidence Vault' },
           { to: '/timeline', label: 'Career Timeline' },
           { to: '/activities', label: 'Daily Activity Journal' },
           { to: '/skills', label: 'Skills Intelligence' },

@@ -289,6 +289,46 @@ export interface EvidenceItem {
   updatedAt?: string;
 }
 
+export type AccountabilityStatus =
+  | 'Awaiting response'
+  | 'Evidence required'
+  | 'Evidence submitted'
+  | 'Under review'
+  | 'Verified'
+  | 'Needs correction'
+  | 'Snoozed'
+  | 'On hold';
+
+export type CheckInCompletionStatus =
+  | 'Planned'
+  | 'In Progress'
+  | 'Completed'
+  | 'Blocked'
+  | 'Not Started';
+
+export type CheckInEvidenceType =
+  | 'GitHub Link'
+  | 'Commit'
+  | 'PR'
+  | 'Screenshot'
+  | 'Screen Recording'
+  | 'Project URL'
+  | 'Document'
+  | 'PDF'
+  | 'Certificate'
+  | 'Assessment'
+  | 'Learning Notes'
+  | 'Reflection';
+
+export interface CheckInHistoryEntry {
+  at: string;
+  action: string;
+  fromStatus?: string;
+  toStatus?: string;
+  note?: string;
+  snoozeMinutes?: number;
+}
+
 export interface ReminderPreferences {
   enabled: boolean;
   paused: boolean;
@@ -297,6 +337,7 @@ export interface ReminderPreferences {
   activeEndHour: number;
   quietStartHour: number;
   quietEndHour: number;
+  timezone: string;
   dailyReviewEnabled: boolean;
   dailyReviewTime: string;
   updatedAt?: string;
@@ -307,14 +348,31 @@ export interface HourlyCheckIn {
   checkInDate: string;
   windowStart: string;
   windowEnd: string;
-  status: 'completed' | 'snoozed' | 'skipped';
+  status: 'completed' | 'snoozed' | 'skipped' | 'hold' | 'awaiting';
+  accountabilityStatus: AccountabilityStatus;
   category: string;
   summary: string;
+  activityPerformed: string;
+  workCompleted: string;
   actualMinutes: number;
   estimatedMinutes: number | null;
+  linkedSkillId: string | null;
+  linkedProjectId: string | null;
+  linkedGoalId: string | null;
+  evidenceType: string;
+  evidenceUrl: string;
+  evidenceId: string | null;
+  noEvidenceReason: string;
+  completionStatus: CheckInCompletionStatus;
+  snoozeCount: number;
+  holdReason: string;
+  rescheduledFor: string | null;
+  historyJson: CheckInHistoryEntry[];
+  hasUploadedFile?: boolean;
   isSelfReported: boolean;
   snoozedUntil: string | null;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface DailyReviewSnapshot {
@@ -325,8 +383,127 @@ export interface DailyReviewSnapshot {
   commSessionsCount: number;
   checkInsCompleted: number;
   checkInsMissed: number;
+  checkInsPending?: number;
+  checkInsSnoozedOrHold?: number;
+  checkInsEvidenceSubmitted?: number;
+  checkInsEvidenceRequired?: number;
+  checkInsVerified?: number;
+  checkInsUnverified?: number;
+  completedCheckInsList?: {
+    id: string;
+    windowStart: string;
+    windowEnd: string;
+    category: string;
+    activityPerformed: string;
+    workCompleted: string;
+    actualMinutes: number;
+    accountabilityStatus: AccountabilityStatus;
+    evidenceType: string;
+    evidenceUrl: string;
+    noEvidenceReason: string;
+  }[];
+  unansweredOrSnoozedList?: {
+    id: string;
+    checkInDate: string;
+    windowStart: string;
+    windowEnd: string;
+    accountabilityStatus: AccountabilityStatus;
+    snoozeCount: number;
+    holdReason: string;
+    rescheduledFor: string | null;
+  }[];
+  verifiedAccomplishments?: {
+    id: string;
+    kind: string;
+    title: string;
+    date: string;
+    evidenceUrl: string;
+    evidenceType: string;
+  }[];
+  unverifiedAccomplishments?: {
+    id: string;
+    kind: string;
+    title: string;
+    date: string;
+    status: string;
+    reason: string;
+  }[];
+  learningWork?: {
+    id: string;
+    topic: string;
+    durationMinutes: number;
+    takeaways: string;
+  }[];
+  projectWork?: {
+    id: string;
+    title: string;
+    category: string;
+    durationMinutes: number;
+    status: string;
+    evidenceStatus: string;
+  }[];
   unfinishedTasks: { id: string; kind: string; title: string; dueDate: string; status: string }[];
   missingEvidence: { id: string; kind: string; title: string; date: string; status: string }[];
+}
+
+export interface AccountabilityTimelineSlot {
+  windowStart: string;
+  windowEnd: string;
+  label: string;
+  state: 'future' | 'current' | 'recorded' | 'missed';
+  checkIn: HourlyCheckIn | null;
+}
+
+export interface AccountabilitySummary {
+  period: 'daily' | 'weekly';
+  date: string;
+  timezone: string;
+  rangeStart: string;
+  rangeEnd: string;
+  metrics: {
+    expectedSlotsToday: number;
+    respondedSlotsToday: number;
+    responseRatePct: number;
+    pendingCheckInsCount: number;
+    evidenceSubmittedCount: number;
+    evidenceRequiredCount: number;
+    evidenceSubmissionRatePct: number;
+    verifiedCount: number;
+    unverifiedReportedCount: number;
+    overdueReportsCount: number;
+    postponedCount: number;
+    plannedMinutesPeriod: number;
+    reportedMinutesPeriod: number;
+    evidenceBackedMinutesPeriod: number;
+    verifiedMinutesPeriod: number;
+  };
+  timeline: AccountabilityTimelineSlot[];
+  pendingCheckIns: HourlyCheckIn[];
+  recentCheckIns: HourlyCheckIn[];
+  overdueReportDates: string[];
+  repeatedlyPostponed: {
+    id: string;
+    checkInDate: string;
+    windowStart: string;
+    windowEnd: string;
+    activityPerformed: string;
+    accountabilityStatus: AccountabilityStatus;
+    snoozeCount: number;
+    holdReason: string;
+    rescheduledFor: string | null;
+  }[];
+  progressSeries: {
+    date: string;
+    label: string;
+    plannedMinutes: number;
+    reportedMinutes: number;
+    evidenceBackedMinutes: number;
+    verifiedMinutes: number;
+    checkInsResponded: number;
+    checkInsVerified: number;
+    checkInsPending: number;
+  }[];
+  statusBreakdown: Record<AccountabilityStatus, number>;
 }
 
 export interface DailyReview {

@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { X, AlertCircle } from 'lucide-react';
+import { X, AlertCircle, CloudOff } from 'lucide-react';
 
 export function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -138,6 +138,20 @@ export function ErrorBanner({ message, onDismiss }: { message: string; onDismiss
           <X className="w-4 h-4" />
         </button>
       )}
+    </div>
+  );
+}
+
+export function OfflineNotice({ cachedAt }: { cachedAt?: string | null }) {
+  const timeLabel = cachedAt
+    ? new Date(cachedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    : null;
+  return (
+    <div className="mb-4 rounded-xl border border-[#FF7A3D]/35 bg-[#FF7A3D]/10 px-4 py-2.5 flex items-center gap-2.5 text-xs font-medium text-[#B34310] dark:text-[#FF9A66]">
+      <CloudOff className="w-4 h-4 shrink-0" />
+      <span>
+        Viewing cached offline data{timeLabel ? ` from ${timeLabel}` : ''}. Any changes you save will sync automatically when you reconnect.
+      </span>
     </div>
   );
 }

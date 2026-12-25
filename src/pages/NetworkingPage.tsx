@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Users, Pencil, Plus, Trash2, MessageCircle } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
+import {
+  cacheSnapshot,
+  fetchWithOfflineCache,
+  mutateWithOfflineQueue,
+} from '../lib/syncEngine.ts';
 import type { Contact } from '../types/career.ts';
 import {
   EmptyState,
@@ -10,6 +16,7 @@ import {
   formatShortDate,
   inputClass,
   Modal,
+  OfflineNotice,
   PageHeader,
   PrimaryButton,
   SecondaryButton,
@@ -20,8 +27,12 @@ import {
 } from '../components/ui/Primitives.tsx';
 
 export function NetworkingPage({ onDataChanged }: { onDataChanged: () => void }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const { toast } = useToast();
   const [items, setItems] = useState<Contact[]>([]);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openAdd, setOpenAdd] = useState(false);
@@ -47,10 +58,15 @@ export function NetworkingPage({ onDataChanged }: { onDataChanged: () => void })
   const load = async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/v1/contacts');
-      if (!res.ok) throw new Error('Failed to load contacts.');
-      const d = await res.json();
-      setItems(d.items ?? []);
+      const res = await fetchWithOfflineCache<{ items: Contact[] }>(
+        userId,
+        'contacts',
+        '/api/v1/contacts',
+      );
+      setItems(res.data.items ?? []);
+      setFromCache(res.fromCache);
+      setCachedAt(res.cachedAt);
+      setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load.');
     } finally {
@@ -58,7 +74,7 @@ export function NetworkingPage({ onDataChanged }: { onDataChanged: () => void })
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [userId]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -92,27 +108,45 @@ export function NetworkingPage({ onDataChanged }: { onDataChanged: () => void })
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    const url = editingId ? `/api/v1/contacts/${editingId}` : '/api/v1/contacts';
-    const method = editingId ? 'PATCH' : 'POST';
-    const res = await authFetch(url, {
-      method,
-      body: JSON.stringify({ fullName, roleTitle, organization, relationship, email, linkedinUrl, followUpDate, notes }),
-    });
-    if (!res.ok) {
-      setError('Could not save contact.');
-      toast.error('Could not save contact');
-      return;
+    const payload = { fullName, roleTitle, organization, relationship, email, linkedinUrl, followUpDate, notes };
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'contact',
+        method: editingId ? 'PATCH' : 'POST',
+        url: editingId ? `/api/v1/contacts/${editingId}` : '/api/v1/contacts',
+        entityId: editingId,
+        payload,
+        label: fullName || 'Contact',
+      });
+      if (result.queued) {
+        const updated: Contact[] = editingId
+          ? items.map((it) => (it.id === editingId ? { ...it, ...payload } : it))
+          : [{ id: `local-${Date.now()}`, ...payload, metContext: '', outreach: [] }, ...items];
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'contacts', { items: updated });
+        toast.info('Saved offline — will sync when online');
+      } else {
+        toast.success(editingId ? 'Contact updated' : 'Contact added');
+        await load();
+        onDataChanged();
+      }
+      resetForm();
+      setOpenAdd(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save contact.';
+      setError(msg);
+      toast.error(msg);
     }
-    toast.success(editingId ? 'Contact updated' : 'Contact added');
-    resetForm();
-    setOpenAdd(false);
-    await load();
-    onDataChanged();
   };
 
   const logOutreach = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!outreachContact) return;
+    if (!navigator.onLine) {
+      toast.error('Connect to the internet to log outreach messages.');
+      return;
+    }
     const res = await authFetch(`/api/v1/contacts/${outreachContact.id}/outreach`, {
       method: 'POST',
       body: JSON.stringify({
@@ -139,14 +173,29 @@ export function NetworkingPage({ onDataChanged }: { onDataChanged: () => void })
   };
 
   const remove = async (id: string) => {
-    const res = await authFetch(`/api/v1/contacts/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
+    const existing = items.find((it) => it.id === id);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'contact',
+        method: 'DELETE',
+        url: `/api/v1/contacts/${id}`,
+        entityId: id,
+        label: `Delete ${existing?.fullName || 'contact'}`,
+      });
+      if (result.queued) {
+        const updated = items.filter((it) => it.id !== id);
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'contacts', { items: updated });
+        toast.info('Deletion queued offline — will sync when online');
+      } else {
+        toast.success('Contact removed');
+        await load();
+        onDataChanged();
+      }
+    } catch {
       toast.error('Could not delete contact');
-      return;
     }
-    toast.success('Contact removed');
-    await load();
-    onDataChanged();
   };
 
   return (
@@ -162,6 +211,7 @@ export function NetworkingPage({ onDataChanged }: { onDataChanged: () => void })
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       {loading ? (
         <SkeletonRows />

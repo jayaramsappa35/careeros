@@ -1,7 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Award, Pencil, Plus, Trash2, ExternalLink } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
+import {
+  cacheSnapshot,
+  fetchWithOfflineCache,
+  mutateWithOfflineQueue,
+} from '../lib/syncEngine.ts';
 import { FileAttachments } from '../components/FileAttachments.tsx';
 import type { Achievement } from '../types/career.ts';
 import {
@@ -11,6 +16,7 @@ import {
   formatShortDate,
   inputClass,
   Modal,
+  OfflineNotice,
   PageHeader,
   PrimaryButton,
   SecondaryButton,
@@ -21,12 +27,17 @@ import {
 } from '../components/ui/Primitives.tsx';
 
 export function AchievementsPage({ onDataChanged }: { onDataChanged: () => void }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const { toast } = useToast();
   const [items, setItems] = useState<Achievement[]>([]);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openAdd, setOpenAdd] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingUpdatedAt, setEditingUpdatedAt] = useState<string | null>(null);
 
   const [title, setTitle] = useState('');
   const [type, setType] = useState('Certificate');
@@ -39,10 +50,15 @@ export function AchievementsPage({ onDataChanged }: { onDataChanged: () => void 
   const load = async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/v1/achievements');
-      if (!res.ok) throw new Error('Failed to load achievements.');
-      const d = await res.json();
-      setItems(d.items ?? []);
+      const res = await fetchWithOfflineCache<{ items: Achievement[] }>(
+        userId,
+        'achievements',
+        '/api/v1/achievements',
+      );
+      setItems(res.data.items ?? []);
+      setFromCache(res.fromCache);
+      setCachedAt(res.cachedAt);
+      setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load.');
     } finally {
@@ -50,10 +66,11 @@ export function AchievementsPage({ onDataChanged }: { onDataChanged: () => void 
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [userId]);
 
   const resetForm = () => {
     setEditingId(null);
+    setEditingUpdatedAt(null);
     setTitle('');
     setType('Certificate');
     setIssuer('');
@@ -70,6 +87,7 @@ export function AchievementsPage({ onDataChanged }: { onDataChanged: () => void 
 
   const openEdit = (a: Achievement) => {
     setEditingId(a.id);
+    setEditingUpdatedAt((a as Achievement & { updatedAt?: string }).updatedAt || null);
     setTitle(a.title);
     setType(a.type || 'Certificate');
     setIssuer(a.issuer || '');
@@ -82,33 +100,72 @@ export function AchievementsPage({ onDataChanged }: { onDataChanged: () => void 
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    const url = editingId ? `/api/v1/achievements/${editingId}` : '/api/v1/achievements';
-    const method = editingId ? 'PATCH' : 'POST';
-    const res = await authFetch(url, {
-      method,
-      body: JSON.stringify({ title, type, issuer, achievedDate, credentialId, evidenceUrl, description }),
-    });
-    if (!res.ok) {
-      setError('Could not save achievement.');
-      toast.error('Could not save achievement');
-      return;
+    const payload = { title, type, issuer, achievedDate, credentialId, evidenceUrl, description };
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'achievement',
+        method: editingId ? 'PATCH' : 'POST',
+        url: editingId ? `/api/v1/achievements/${editingId}` : '/api/v1/achievements',
+        entityId: editingId,
+        baseUpdatedAt: editingUpdatedAt,
+        payload,
+        label: title || 'Achievement',
+      });
+      if (result.queued) {
+        const nowIso = new Date().toISOString();
+        const updated = editingId
+          ? items.map((it) => (it.id === editingId ? { ...it, ...payload } : it))
+          : [
+              {
+                id: `local-${Date.now()}`,
+                ...payload,
+                evidenceStatus: evidenceUrl ? ('Pending Verification' as const) : ('Not Attached' as const),
+                createdAt: nowIso,
+              },
+              ...items,
+            ];
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'achievements', { items: updated });
+        toast.info('Saved offline — will sync when online');
+      } else {
+        toast.success(editingId ? 'Achievement updated' : 'Achievement recorded');
+        await load();
+        onDataChanged();
+      }
+      resetForm();
+      setOpenAdd(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save achievement.';
+      setError(msg);
+      toast.error(msg);
     }
-    toast.success(editingId ? 'Achievement updated' : 'Achievement recorded');
-    resetForm();
-    setOpenAdd(false);
-    await load();
-    onDataChanged();
   };
 
   const remove = async (id: string) => {
-    const res = await authFetch(`/api/v1/achievements/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
+    const existing = items.find((it) => it.id === id);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'achievement',
+        method: 'DELETE',
+        url: `/api/v1/achievements/${id}`,
+        entityId: id,
+        label: `Delete ${existing?.title || 'achievement'}`,
+      });
+      if (result.queued) {
+        const updated = items.filter((it) => it.id !== id);
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'achievements', { items: updated });
+        toast.info('Deletion queued offline — will sync when online');
+      } else {
+        toast.success('Achievement removed');
+        await load();
+        onDataChanged();
+      }
+    } catch {
       toast.error('Could not delete achievement');
-      return;
     }
-    toast.success('Achievement removed');
-    await load();
-    onDataChanged();
   };
 
   return (
@@ -124,6 +181,7 @@ export function AchievementsPage({ onDataChanged }: { onDataChanged: () => void 
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       {loading ? (
         <SkeletonRows />

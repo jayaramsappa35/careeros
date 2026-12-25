@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Calendar, CheckCircle2, FileText, History, RefreshCw, Save, ShieldAlert } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Calendar, CheckCircle2, FileText, History, RefreshCw, Save, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
@@ -21,9 +22,13 @@ import {
 export function DailyReviewPage({ onDataChanged }: { onDataChanged?: () => void }) {
   const { user } = useAuth();
   const { toast } = useToast();
+  const [searchParams] = useSearchParams();
   const userId = user?.uid || '';
 
-  const [selectedDate, setSelectedDate] = useState(todayIso());
+  const initialDate = searchParams.get('date');
+  const [selectedDate, setSelectedDate] = useState(
+    initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? initialDate : todayIso(),
+  );
   const [review, setReview] = useState<DailyReview | null>(null);
   const [snapshot, setSnapshot] = useState<DailyReviewSnapshot | null>(null);
   const [history, setHistory] = useState<DailyReview[]>([]);
@@ -169,8 +174,8 @@ export function DailyReviewPage({ onDataChanged }: { onDataChanged?: () => void 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Daily Review"
-        subtitle="Close the loop using real database records. Incomplete tasks are never auto-marked complete."
+        title="Daily Accountability Report"
+        subtitle="Scheduled at 9:30 PM (Asia/Kolkata). Review completed, snoozed, verified, and unverified work before finalizing."
         action={
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -208,22 +213,139 @@ export function DailyReviewPage({ onDataChanged }: { onDataChanged?: () => void 
             </div>
           </SurfaceCard>
           <SurfaceCard className="p-4">
-            <div className="text-xs text-[#6E7A70]">Hourly Check-Ins</div>
+            <div className="text-xs text-[#6E7A70]">Check-Ins & Hold</div>
             <div className="mt-1 font-display text-2xl font-bold tabular-nums">
               {snapshot.checkInsCompleted}
             </div>
             <div className="text-[11px] text-[#6E7A70] tabular-nums">
-              {snapshot.checkInsMissed} missed windows
+              {snapshot.checkInsMissed} unanswered · {snapshot.checkInsSnoozedOrHold ?? 0} snoozed/hold
             </div>
           </SurfaceCard>
           <SurfaceCard className="p-4">
-            <div className="text-xs text-[#6E7A70]">Open Items</div>
-            <div className="mt-1 font-display text-2xl font-bold tabular-nums text-[#D15115] dark:text-[#FF7A3D]">
-              {snapshot.unfinishedTasks.length}
+            <div className="text-xs text-[#6E7A70]">Evidence & Verification</div>
+            <div className="mt-1 font-display text-2xl font-bold tabular-nums">
+              <span className="text-[#3E6E00] dark:text-[#B9FF62]">{snapshot.checkInsVerified ?? 0}</span>
+              <span className="mx-1 text-sm font-normal text-[#6E7A70]">/</span>
+              <span className="text-[#D15115] dark:text-[#FF7A3D]">{snapshot.checkInsUnverified ?? 0}</span>
             </div>
             <div className="text-[11px] text-[#6E7A70] tabular-nums">
-              {snapshot.missingEvidence.length} missing evidence
+              verified / unverified · {snapshot.checkInsEvidenceSubmitted ?? 0} submitted
             </div>
+          </SurfaceCard>
+        </div>
+      )}
+
+      {snapshot && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <SurfaceCard className="p-5 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <ShieldCheck className="w-4 h-4 text-[#3E6E00] dark:text-[#B9FF62]" />
+              <span>Verified Accomplishments ({snapshot.verifiedAccomplishments?.length ?? 0})</span>
+            </div>
+            {!snapshot.verifiedAccomplishments || snapshot.verifiedAccomplishments.length === 0 ? (
+              <div className="text-xs text-[#6E7A70]">
+                No independently verified accomplishments yet for this date.
+              </div>
+            ) : (
+              <ul className="space-y-2 text-xs">
+                {snapshot.verifiedAccomplishments.map((v) => (
+                  <li
+                    key={`${v.kind}-${v.id}`}
+                    className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#B9FF62]/30 px-3 py-2"
+                  >
+                    <div className="font-medium">{v.title}</div>
+                    <div className="text-[11px] text-[#3E6E00] dark:text-[#B9FF62]">
+                      {v.kind} · {v.evidenceType || 'Verified proof'}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </SurfaceCard>
+
+          <SurfaceCard className="p-5 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <ShieldAlert className="w-4 h-4 text-[#D15115] dark:text-[#FF7A3D]" />
+              <span>Unverified / Self-Reported ({snapshot.unverifiedAccomplishments?.length ?? 0})</span>
+            </div>
+            {!snapshot.unverifiedAccomplishments || snapshot.unverifiedAccomplishments.length === 0 ? (
+              <div className="text-xs text-[#6E7A70]">
+                No unverified accomplishments reported on this date.
+              </div>
+            ) : (
+              <ul className="space-y-2 text-xs max-h-52 overflow-y-auto">
+                {snapshot.unverifiedAccomplishments.map((u) => (
+                  <li
+                    key={`${u.kind}-${u.id}`}
+                    className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] px-3 py-2"
+                  >
+                    <div className="font-medium">{u.title}</div>
+                    <div className="text-[11px] text-[#D15115] dark:text-[#FF7A3D]">
+                      {u.kind} · {u.status}
+                      {u.reason ? ` · ${u.reason}` : ''}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </SurfaceCard>
+
+          <SurfaceCard className="p-5 space-y-3">
+            <div className="text-sm font-semibold">
+              Completed Check-Ins ({snapshot.completedCheckInsList?.length ?? 0})
+            </div>
+            {!snapshot.completedCheckInsList || snapshot.completedCheckInsList.length === 0 ? (
+              <div className="text-xs text-[#6E7A70]">No hourly check-ins reported on this date.</div>
+            ) : (
+              <ul className="space-y-2 text-xs max-h-52 overflow-y-auto">
+                {snapshot.completedCheckInsList.map((ci) => (
+                  <li
+                    key={ci.id}
+                    className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] px-3 py-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium truncate">{ci.activityPerformed}</span>
+                      <span className="font-mono text-[11px] text-[#6E7A70] shrink-0 tabular-nums">
+                        {ci.windowStart}–{ci.windowEnd}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[#6E7A70]">
+                      {ci.category} · {ci.actualMinutes}m · {ci.accountabilityStatus}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </SurfaceCard>
+
+          <SurfaceCard className="p-5 space-y-3">
+            <div className="text-sm font-semibold">
+              Unanswered, Snoozed & On Hold ({snapshot.unansweredOrSnoozedList?.length ?? 0})
+            </div>
+            {!snapshot.unansweredOrSnoozedList || snapshot.unansweredOrSnoozedList.length === 0 ? (
+              <div className="text-xs text-[#6E7A70]">No snoozed or on-hold check-ins left open for this date.</div>
+            ) : (
+              <ul className="space-y-2 text-xs max-h-52 overflow-y-auto">
+                {snapshot.unansweredOrSnoozedList.map((ci) => (
+                  <li
+                    key={ci.id}
+                    className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#FF7A3D]/30 px-3 py-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-medium tabular-nums">
+                        {ci.windowStart}–{ci.windowEnd}
+                      </span>
+                      <span className="text-[#D15115] dark:text-[#FF7A3D] font-semibold">
+                        {ci.accountabilityStatus}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[#6E7A70] tabular-nums">
+                      Snoozed {ci.snoozeCount}×{ci.holdReason ? ` · ${ci.holdReason}` : ''}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </SurfaceCard>
         </div>
       )}

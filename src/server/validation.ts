@@ -265,18 +265,22 @@ export const resumeVersionSchema = z.object({
 export const evidenceItemSchema = z.object({
   title: z.string().trim().min(1).max(200),
   entityType: z
-    .enum(['activity', 'skill', 'project', 'goal', 'achievement', 'learning', 'general'])
+    .enum(['activity', 'skill', 'project', 'goal', 'achievement', 'learning', 'check_in', 'general'])
     .default('general'),
   entityId: z.string().uuid().nullable().optional(),
   evidenceType: z
     .enum([
       'GitHub Link',
       'Commit',
+      'PR',
       'Screenshot',
+      'Screen Recording',
       'Certificate',
+      'Document',
       'PDF',
       'Project URL',
       'Assessment',
+      'Learning Notes',
       'Reflection',
     ])
     .default('Project URL'),
@@ -310,7 +314,7 @@ export const ALLOWED_UPLOAD_MIMES = [
 
 export const fileUploadSchema = z.object({
   entityType: z
-    .enum(['achievement', 'knowledge', 'skill', 'project', 'resume', 'profile', 'evidence', 'activity', 'goal', 'general'])
+    .enum(['achievement', 'knowledge', 'skill', 'project', 'resume', 'profile', 'evidence', 'activity', 'goal', 'check_in', 'general'])
     .default('general'),
   entityId: z.string().uuid().nullable().optional(),
   fileName: z.string().trim().min(1).max(200),
@@ -327,6 +331,7 @@ export const reminderPreferencesSchema = z.object({
   activeEndHour: z.coerce.number().int().min(1).max(24).optional(),
   quietStartHour: z.coerce.number().int().min(0).max(23).optional(),
   quietEndHour: z.coerce.number().int().min(0).max(23).optional(),
+  timezone: z.string().trim().min(2).max(80).optional(),
   dailyReviewEnabled: z.boolean().optional(),
   dailyReviewTime: z
     .string()
@@ -335,21 +340,98 @@ export const reminderPreferencesSchema = z.object({
     .optional(),
 });
 
+export const ACCOUNTABILITY_STATUS_VALUES = [
+  'Awaiting response',
+  'Evidence required',
+  'Evidence submitted',
+  'Under review',
+  'Verified',
+  'Needs correction',
+  'Snoozed',
+  'On hold',
+] as const;
+
+export const CHECK_IN_EVIDENCE_TYPE_VALUES = [
+  '',
+  'GitHub Link',
+  'Commit',
+  'PR',
+  'Screenshot',
+  'Screen Recording',
+  'Project URL',
+  'Document',
+  'PDF',
+  'Certificate',
+  'Assessment',
+  'Learning Notes',
+  'Reflection',
+] as const;
+
 export const hourlyCheckInSchema = z.object({
   checkInDate: z.string().trim().min(4).max(20),
   windowStart: z.string().trim().min(1).max(40),
   windowEnd: z.string().trim().min(1).max(40),
-  status: z.enum(['completed', 'snoozed', 'skipped']).default('completed'),
+  status: z.enum(['completed', 'snoozed', 'skipped', 'hold', 'awaiting']).default('completed'),
+  accountabilityStatus: z.enum(ACCOUNTABILITY_STATUS_VALUES).optional(),
   category: z
     .enum(['Learning', 'Coding', 'DSA', 'Projects', 'Research', 'Communication', 'Other'])
     .default('Learning'),
   summary: z.string().trim().max(2000).default(''),
+  activityPerformed: z.string().trim().max(500).default(''),
+  workCompleted: z.string().trim().max(2500).default(''),
   actualMinutes: z.coerce.number().int().min(0).max(240).default(0),
   estimatedMinutes: z.coerce.number().int().min(0).max(240).nullable().optional(),
+  linkedSkillId: z.string().uuid().nullable().optional(),
+  linkedProjectId: z.string().uuid().nullable().optional(),
+  linkedGoalId: z.string().uuid().nullable().optional(),
+  evidenceType: z.enum(CHECK_IN_EVIDENCE_TYPE_VALUES).default(''),
+  evidenceUrl: safeUrlSchema.default(''),
+  evidenceId: z.string().uuid().nullable().optional(),
+  noEvidenceReason: z.string().trim().max(1000).default(''),
+  completionStatus: z
+    .enum(['Planned', 'In Progress', 'Completed', 'Blocked', 'Not Started'])
+    .default('Completed'),
+  snoozeMinutes: z.coerce.number().int().min(1).max(240).optional(),
+  holdReason: z.string().trim().max(1000).default(''),
+  rescheduledFor: z.string().trim().max(60).nullable().optional(),
   isSelfReported: z.boolean().default(true),
-  snoozedUntil: z.string().trim().max(40).nullable().optional(),
+  snoozedUntil: z.string().trim().max(60).nullable().optional(),
   clientMutationId: z.string().trim().max(120).nullable().optional(),
   alsoLogActivity: z.boolean().optional(),
+  baseUpdatedAt: z.string().trim().max(60).nullable().optional(),
+});
+
+export const hourlyCheckInUpdateSchema = z.object({
+  action: z
+    .enum(['submit_report', 'submit_evidence', 'snooze', 'hold', 'mark_under_review', 'verify', 'needs_correction', 'resume'])
+    .optional(),
+  accountabilityStatus: z.enum(ACCOUNTABILITY_STATUS_VALUES).optional(),
+  category: z
+    .enum(['Learning', 'Coding', 'DSA', 'Projects', 'Research', 'Communication', 'Other'])
+    .optional(),
+  summary: z.string().trim().max(2000).optional(),
+  activityPerformed: z.string().trim().max(500).optional(),
+  workCompleted: z.string().trim().max(2500).optional(),
+  actualMinutes: z.coerce.number().int().min(0).max(240).optional(),
+  estimatedMinutes: z.coerce.number().int().min(0).max(240).nullable().optional(),
+  linkedSkillId: z.string().uuid().nullable().optional(),
+  linkedProjectId: z.string().uuid().nullable().optional(),
+  linkedGoalId: z.string().uuid().nullable().optional(),
+  evidenceType: z.enum(CHECK_IN_EVIDENCE_TYPE_VALUES).optional(),
+  evidenceUrl: safeUrlSchema.optional(),
+  evidenceId: z.string().uuid().nullable().optional(),
+  noEvidenceReason: z.string().trim().max(1000).optional(),
+  completionStatus: z
+    .enum(['Planned', 'In Progress', 'Completed', 'Blocked', 'Not Started'])
+    .optional(),
+  snoozeMinutes: z.coerce.number().int().min(1).max(240).optional(),
+  holdReason: z.string().trim().max(1000).optional(),
+  rescheduledFor: z.string().trim().max(60).nullable().optional(),
+  snoozedUntil: z.string().trim().max(60).nullable().optional(),
+  note: z.string().trim().max(1000).optional(),
+  isSelfReported: z.boolean().optional(),
+  alsoLogActivity: z.boolean().optional(),
+  baseUpdatedAt: z.string().trim().max(60).nullable().optional(),
 });
 
 export const dailyReviewSchema = z.object({

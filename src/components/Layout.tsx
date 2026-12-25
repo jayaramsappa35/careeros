@@ -25,6 +25,7 @@ import {
   Users,
   Vault,
   Bell,
+  BellRing,
   Cloud,
   CloudOff,
   AlertTriangle,
@@ -33,6 +34,8 @@ import {
   ShieldCheck,
   RefreshCw,
   LogOut,
+  LayoutGrid,
+  ChevronRight,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -83,6 +86,7 @@ const SIDEBAR_GROUPS = [
       { to: '/projects', label: 'Projects', icon: FolderKanban },
       { to: '/activities', label: 'Daily Log', icon: Activity },
       { to: '/daily-review', label: 'Daily Review', icon: ClipboardCheck },
+      { to: '/accountability', label: 'Progress Monitor', icon: BellRing },
       { to: '/achievements', label: 'Achievements', icon: Award },
       { to: '/evidence', label: 'Evidence Vault', icon: ShieldCheck },
       { to: '/communication', label: 'Communication', icon: MessageSquare },
@@ -107,12 +111,28 @@ const SIDEBAR_GROUPS = [
   },
 ];
 
-const MOBILE_TABS = [
+const MOBILE_PRIMARY_TABS = [
   { to: '/', label: 'Home', icon: Home },
   { to: '/learning', label: 'Learn', icon: BookOpen },
   { to: '/projects', label: 'Projects', icon: FolderKanban },
   { to: '/analytics', label: 'Insights', icon: BarChart3 },
-  { to: '/profile', label: 'Profile', icon: User },
+];
+
+const MOBILE_MORE_LINKS = [
+  { to: '/accountability', label: 'Progress Monitor', icon: BellRing },
+  { to: '/daily-review', label: 'Daily Review', icon: ClipboardCheck },
+  { to: '/evidence', label: 'Evidence Vault', icon: ShieldCheck },
+  { to: '/activities', label: 'Daily Log', icon: Activity },
+  { to: '/skills', label: 'Skills', icon: Cpu },
+  { to: '/achievements', label: 'Achievements', icon: Award },
+  { to: '/opportunities', label: 'Opportunities', icon: Briefcase },
+  { to: '/communication', label: 'Communication', icon: MessageSquare },
+  { to: '/networking', label: 'Networking', icon: Users },
+  { to: '/goals', label: 'Goals', icon: Target },
+  { to: '/knowledge', label: 'Knowledge Vault', icon: Vault },
+  { to: '/resumes', label: 'Resumes', icon: FileText },
+  { to: '/timeline', label: 'Timeline', icon: Clock },
+  { to: '/ai-assistant', label: 'AI Assistant', icon: Sparkles },
 ];
 
 export function Layout({
@@ -141,6 +161,7 @@ export function Layout({
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
     if (!user) return;
@@ -446,31 +467,44 @@ export function Layout({
           </div>
         </header>
 
-        {/* Hourly Check-In Prompt Strip */}
+        {/* Hourly Accountability Prompt Strip */}
         {reminders.dueBanner && (
           <div className="px-4 lg:px-8 pt-3">
             <div className="max-w-[1360px] mx-auto rounded-xl bg-[#B9FF62]/12 border border-[#B9FF62]/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-medium text-[#2F5700] dark:text-[#B9FF62]">
-                Check-in open for {reminders.currentWindow.label} — what did you accomplish?
+                Accountability check-in open for {reminders.currentWindow.label}
+                {reminders.pendingCheckIns.length > 0 ? ` · ${reminders.pendingCheckIns.length} pending` : ''}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   onClick={() => reminders.snoozeCheckIn(15)}
-                  className="px-2.5 py-1 rounded-lg border border-[#B9FF62]/40 text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg border border-[#B9FF62]/40 text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
                 >
-                  Snooze 15m
+                  15m
                 </button>
                 <button
-                  onClick={reminders.skipCheckIn}
-                  className="px-2.5 py-1 rounded-lg text-[#4D584F] dark:text-[#A4AEA6] cursor-pointer"
+                  onClick={() => reminders.snoozeCheckIn(30)}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#B9FF62]/40 text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
                 >
-                  Skip
+                  30m
+                </button>
+                <button
+                  onClick={() => reminders.snoozeCheckIn(60)}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#B9FF62]/40 text-[#2F5700] dark:text-[#D9FFAA] cursor-pointer"
+                >
+                  60m
+                </button>
+                <button
+                  onClick={() => reminders.holdCheckIn('Deferred from banner')}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#FF7A3D]/40 text-[#C24A10] dark:text-[#FF7A3D] cursor-pointer"
+                >
+                  Hold
                 </button>
                 <button
                   onClick={reminders.openCheckIn}
-                  className="px-3 py-1 rounded-lg bg-[#B9FF62] text-[#0B0D0C] font-semibold cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-[#B9FF62] text-[#0B0D0C] font-semibold cursor-pointer"
                 >
-                  Log Check-In
+                  Submit Report
                 </button>
               </div>
             </div>
@@ -495,7 +529,7 @@ export function Layout({
       {/* Mobile 5-Item Bottom Navigation */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#101311]/95 backdrop-blur-md border-t border-[#E2E7E1] dark:border-[#202621] pb-safe">
         <div className="grid grid-cols-5 h-16 items-center">
-          {MOBILE_TABS.map((tab) => {
+          {MOBILE_PRIMARY_TABS.map((tab) => {
             const Icon = tab.icon;
             return (
               <NavLink
@@ -515,8 +549,133 @@ export function Layout({
               </NavLink>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setMoreOpen(true)}
+            aria-label="Open all CareerOS pages"
+            className={`flex flex-col items-center justify-center min-h-[44px] gap-1 text-[11px] font-medium transition cursor-pointer ${
+              moreOpen || MOBILE_MORE_LINKS.some((m) => m.to === location.pathname) || location.pathname === '/profile'
+                ? 'text-[#3B6B00] dark:text-[#B9FF62]'
+                : 'text-[#6A766C] dark:text-[#8A958C]'
+            }`}
+          >
+            <LayoutGrid className="w-5 h-5" />
+            <span>More</span>
+          </button>
         </div>
       </nav>
+
+      {/* Mobile More Navigation Sheet */}
+      <Modal
+        open={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        title="All Modules"
+        subtitle="Jump anywhere in CareerOS or open daily tools"
+      >
+        <div className="space-y-4">
+          {/* Profile Card */}
+          <div className="rounded-2xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-3.5 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                navigate('/profile');
+              }}
+              className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer min-h-[44px]"
+            >
+              <div className="w-10 h-10 rounded-xl bg-[#B9FF62]/20 text-[#2F5700] dark:text-[#B9FF62] flex items-center justify-center shrink-0">
+                <User className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold truncate text-[#101411] dark:text-[#F4F6F4]">
+                  {displayName}
+                </div>
+                <div className="text-xs truncate text-[#6F7B71] dark:text-[#8A958C]">
+                  {user?.email || 'View Profile & Reminder Settings'}
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#7D887F] shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                signOut();
+              }}
+              aria-label="Sign out"
+              title="Sign out and clear local device cache"
+              className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#5E6A60] dark:text-[#9AA39C] hover:bg-[#E7ECE6] dark:hover:bg-[#1E241F] cursor-pointer shrink-0"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Quick Tools */}
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                focusTimer.openPanel();
+              }}
+              className="flex flex-col items-center justify-center gap-1.5 min-h-[64px] rounded-xl border border-[#E2E7E1] dark:border-[#242A25] bg-white dark:bg-[#181C19] text-xs font-medium cursor-pointer"
+            >
+              <Timer className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+              <span>Timer</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                reminders.openCheckIn();
+              }}
+              className="flex flex-col items-center justify-center gap-1.5 min-h-[64px] rounded-xl border border-[#E2E7E1] dark:border-[#242A25] bg-white dark:bg-[#181C19] text-xs font-medium cursor-pointer"
+            >
+              <BellRing className="w-4 h-4 text-[#FF7A3D]" />
+              <span>Check-In</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                sync.openPanel();
+              }}
+              className="flex flex-col items-center justify-center gap-1.5 min-h-[64px] rounded-xl border border-[#E2E7E1] dark:border-[#242A25] bg-white dark:bg-[#181C19] text-xs font-medium cursor-pointer"
+            >
+              <Cloud className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+              <span className="tabular-nums">
+                {totalQueueIssues > 0 ? `Sync (${totalQueueIssues})` : 'Sync'}
+              </span>
+            </button>
+          </div>
+
+          {/* All Module Routes */}
+          <div className="grid grid-cols-2 gap-2">
+            {MOBILE_MORE_LINKS.map((item) => {
+              const Icon = item.icon;
+              const active = location.pathname === item.to;
+              return (
+                <button
+                  key={item.to}
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    navigate(item.to);
+                  }}
+                  className={`flex items-center gap-2.5 px-3.5 min-h-[48px] rounded-xl text-sm font-medium text-left transition cursor-pointer ${
+                    active
+                      ? 'bg-[#B9FF62] text-[#0B0D0C] font-semibold'
+                      : 'bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#222823] text-[#101411] dark:text-[#E7ECE8]'
+                  }`}
+                >
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#0B0D0C]' : 'text-[#4B8200] dark:text-[#B9FF62]'}`} />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </Modal>
 
       <FocusTimerDrawer
         onLogToQuickAdd={(prefill) => {

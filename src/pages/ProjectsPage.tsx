@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { FolderKanban, Pencil, Plus, Trash2, ExternalLink, CheckCircle2, Circle } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
+import {
+  cacheSnapshot,
+  fetchWithOfflineCache,
+  mutateWithOfflineQueue,
+} from '../lib/syncEngine.ts';
 import { FileAttachments } from '../components/FileAttachments.tsx';
 import type { Project, Skill } from '../types/career.ts';
 import {
@@ -11,6 +17,7 @@ import {
   formatShortDate,
   inputClass,
   Modal,
+  OfflineNotice,
   PageHeader,
   PrimaryButton,
   SecondaryButton,
@@ -21,13 +28,18 @@ import {
 } from '../components/ui/Primitives.tsx';
 
 export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
+  const { user } = useAuth();
+  const userId = user?.uid || null;
   const { toast } = useToast();
   const [items, setItems] = useState<Project[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openAdd, setOpenAdd] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingUpdatedAt, setEditingUpdatedAt] = useState<string | null>(null);
   const [selected, setSelected] = useState<Project | null>(null);
 
   const [title, setTitle] = useState('');
@@ -49,20 +61,25 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const load = async () => {
     setLoading(true);
     try {
-      const [pRes, sRes] = await Promise.all([
-        authFetch('/api/v1/projects'),
-        authFetch('/api/v1/skills'),
+      const [pRes, sRes] = await Promise.allSettled([
+        fetchWithOfflineCache<{ items: Project[] }>(userId, 'projects', '/api/v1/projects'),
+        fetchWithOfflineCache<{ items: Skill[] }>(userId, 'skills', '/api/v1/skills'),
       ]);
-      if (!pRes.ok) throw new Error('Failed to load projects.');
-      const pData = await pRes.json();
-      setItems(pData.items ?? []);
-      if (sRes.ok) {
-        const sData = await sRes.json();
-        setSkills(sData.items ?? []);
+      if (pRes.status === 'fulfilled') {
+        const list = pRes.value.data.items ?? [];
+        setItems(list);
+        setFromCache(pRes.value.fromCache);
+        setCachedAt(pRes.value.cachedAt);
+        setError('');
+        if (selected) {
+          const refreshed = list.find((p: Project) => p.id === selected.id) ?? null;
+          setSelected(refreshed);
+        }
+      } else {
+        throw pRes.reason;
       }
-      if (selected) {
-        const refreshed = (pData.items ?? []).find((p: Project) => p.id === selected.id) ?? null;
-        setSelected(refreshed);
+      if (sRes.status === 'fulfilled') {
+        setSkills(sRes.value.data.items ?? []);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load projects.');
@@ -73,10 +90,11 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
 
   useEffect(() => {
     load();
-  }, []);
+  }, [userId]);
 
   const resetForm = () => {
     setEditingId(null);
+    setEditingUpdatedAt(null);
     setTitle('');
     setSummary('');
     setDescription('');
@@ -97,6 +115,7 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
 
   const openEdit = (p: Project) => {
     setEditingId(p.id);
+    setEditingUpdatedAt((p as Project & { updatedAt?: string }).updatedAt || null);
     setTitle(p.title);
     setSummary(p.summary || '');
     setDescription(p.description || '');
@@ -114,75 +133,142 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const saveProject = async (e: React.FormEvent) => {
     e.preventDefault();
     const technologies = techInput.split(',').map((t) => t.trim()).filter(Boolean);
-    const url = editingId ? `/api/v1/projects/${editingId}` : '/api/v1/projects';
-    const method = editingId ? 'PATCH' : 'POST';
-    const res = await authFetch(url, {
-      method,
-      body: JSON.stringify({
-        title,
-        summary,
-        description,
-        status,
-        technologies,
-        githubUrl,
-        liveUrl,
-        testingNotes,
-        challenges,
-        outcomes,
-        skillIds: selectedSkillIds,
-      }),
-    });
-    if (!res.ok) {
-      setError('Could not save project. Verify URLs start with https://.');
-      toast.error('Could not save project');
-      return;
+    const payload = {
+      title,
+      summary,
+      description,
+      status,
+      technologies,
+      githubUrl,
+      liveUrl,
+      testingNotes,
+      challenges,
+      outcomes,
+      skillIds: selectedSkillIds,
+    };
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'project',
+        method: editingId ? 'PATCH' : 'POST',
+        url: editingId ? `/api/v1/projects/${editingId}` : '/api/v1/projects',
+        entityId: editingId,
+        baseUpdatedAt: editingUpdatedAt,
+        payload,
+        label: title || 'Project',
+      });
+      if (result.queued) {
+        const typedStatus = status as Project['status'];
+        const updated: Project[] = editingId
+          ? items.map((it) => (it.id === editingId ? { ...it, ...payload, status: typedStatus } : it))
+          : [
+              {
+                id: `local-${Date.now()}`,
+                ...payload,
+                status: typedStatus,
+                startDate: todayIso(),
+                endDate: '',
+                milestones: [],
+                updates: [],
+              },
+              ...items,
+            ];
+        setItems(updated);
+        if (userId) await cacheSnapshot(userId, 'projects', { items: updated });
+        toast.info('Saved offline — will sync when online');
+      } else {
+        toast.success(editingId ? 'Project updated' : 'Project created');
+        await load();
+        onDataChanged();
+      }
+      resetForm();
+      setOpenAdd(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not save project. Verify URLs start with https://.';
+      setError(msg);
+      toast.error(msg);
     }
-    toast.success(editingId ? 'Project updated' : 'Project created');
-    resetForm();
-    setOpenAdd(false);
-    await load();
-    onDataChanged();
   };
 
   const deleteProject = async (id: string) => {
-    const res = await authFetch(`/api/v1/projects/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
+    const existing = items.find((it) => it.id === id);
+    try {
+      const result = await mutateWithOfflineQueue({
+        userId,
+        entityType: 'project',
+        method: 'DELETE',
+        url: `/api/v1/projects/${id}`,
+        entityId: id,
+        label: `Delete ${existing?.title || 'project'}`,
+      });
+      if (result.queued) {
+        const updated = items.filter((it) => it.id !== id);
+        setItems(updated);
+        setSelected(null);
+        if (userId) await cacheSnapshot(userId, 'projects', { items: updated });
+        toast.info('Deletion queued offline — will sync when online');
+      } else {
+        toast.success('Project removed');
+        setSelected(null);
+        await load();
+        onDataChanged();
+      }
+    } catch {
       toast.error('Could not delete project');
-      return;
     }
-    toast.success('Project removed');
-    setSelected(null);
-    await load();
-    onDataChanged();
   };
 
   const addMilestone = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected || !milestoneTitle.trim()) return;
-    await authFetch(`/api/v1/projects/${selected.id}/milestones`, {
+    if (!navigator.onLine) {
+      toast.error('Connect to the internet to add project milestones.');
+      return;
+    }
+    const res = await authFetch(`/api/v1/projects/${selected.id}/milestones`, {
       method: 'POST',
       body: JSON.stringify({ title: milestoneTitle.trim() }),
     });
+    if (!res.ok) {
+      toast.error('Could not add milestone');
+      return;
+    }
     toast.success('Milestone added');
     setMilestoneTitle('');
     await load();
   };
 
   const toggleMilestone = async (projectId: string, milestoneId: string, isCompleted: boolean) => {
-    await authFetch(`/api/v1/projects/${projectId}/milestones/${milestoneId}`, {
+    if (!navigator.onLine) {
+      toast.error('Connect to the internet to update project milestones.');
+      return;
+    }
+    const res = await authFetch(`/api/v1/projects/${projectId}/milestones/${milestoneId}`, {
       method: 'PATCH',
       body: JSON.stringify({ isCompleted }),
     });
+    if (!res.ok) {
+      toast.error('Could not update milestone');
+      return;
+    }
     await load();
   };
 
   const addUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected || !updateTitle.trim()) return;
-    await authFetch(`/api/v1/projects/${selected.id}/updates`, {
+    if (!navigator.onLine) {
+      toast.error('Connect to the internet to post project updates.');
+      return;
+    }
+    const res = await authFetch(`/api/v1/projects/${selected.id}/updates`, {
       method: 'POST',
       body: JSON.stringify({ updateDate: todayIso(), title: updateTitle.trim(), body: updateBody.trim(), updateType: 'Progress' }),
     });
+    if (!res.ok) {
+      toast.error('Could not post update');
+      return;
+    }
     toast.success('Project update posted');
     setUpdateTitle('');
     setUpdateBody('');
@@ -203,6 +289,7 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
       />
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
       {loading ? (
         <SkeletonRows />
