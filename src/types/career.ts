@@ -629,3 +629,112 @@ export interface TimelineEntry {
   detail: string;
   route: string;
 }
+
+export type PeriodReportType = 'weekly' | 'monthly';
+
+export interface AccountabilityRollupDay {
+  date: string;
+  label: string;
+  verifiedMinutes: number;
+  unverifiedMinutes: number;
+  verifiedCount: number;
+  unverifiedCount: number;
+  pendingCount: number;
+  plannedMinutes: number;
+}
+
+export interface AccountabilityRollupCategory {
+  category: string;
+  verifiedMinutes: number;
+  unverifiedMinutes: number;
+  verifiedCount: number;
+  unverifiedCount: number;
+}
+
+export interface AccountabilityRollupMetrics {
+  verifiedCheckInsCount: number;
+  verifiedMinutes: number;
+  verifiedEvidenceCount: number;
+  verifiedRateOfReportedPct: number;
+  unverifiedCheckInsCount: number;
+  unverifiedMinutes: number;
+  evidenceSubmittedAwaitingVerificationCount: number;
+  evidenceRequiredOrNeedsCorrectionCount: number;
+  snoozedOrHoldCount: number;
+  awaitingResponseCount: number;
+  totalReportedCheckInsCount: number;
+  totalPlannedMinutes: number;
+  totalSelfLoggedActivityMinutes: number;
+  totalSelfLoggedLearningMinutes: number;
+  dailyReviewsCompleted: number;
+}
+
+export interface AccountabilityRollupItem {
+  id: string;
+  date: string;
+  windowStart: string;
+  windowEnd: string;
+  category: string;
+  activityPerformed: string;
+  workCompleted: string;
+  actualMinutes: number;
+  accountabilityStatus: AccountabilityStatus;
+  evidenceType: string;
+  evidenceUrl: string;
+  noEvidenceReason: string;
+  snoozeCount: number;
+  holdReason: string;
+}
+
+export interface SavedAccountabilityReport {
+  id: string;
+  periodType: PeriodReportType;
+  periodKey: string;
+  rangeStart: string;
+  rangeEnd: string;
+  reflectionWins: string;
+  reflectionGaps: string;
+  nextFocus: string;
+  reportMarkdown: string;
+  snapshotJson: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+  pendingOfflineSync?: boolean;
+}
+
+export interface AccountabilityRollup {
+  periodType: PeriodReportType;
+  periodKey: string;
+  label: string;
+  rangeStart: string;
+  rangeEnd: string;
+  timezone: string;
+  source: 'online' | 'offline-cache';
+  metrics: AccountabilityRollupMetrics;
+  dailySeries: AccountabilityRollupDay[];
+  categoryBreakdown: AccountabilityRollupCategory[];
+  verifiedItems: AccountabilityRollupItem[];
+  unverifiedItems: AccountabilityRollupItem[];
+  pendingItems: AccountabilityRollupItem[];
+  savedReport: SavedAccountabilityReport | null;
+}
+
+export interface BackupImportCounts {
+  activities: number;
+  learningRecords: number;
+  skills: number;
+  careerGoals: number;
+  achievements: number;
+  knowledgeItems: number;
+  evidenceItems: number;
+  accountabilityReports: number;
+}
+
+export interface BackupImportResult {
+  applied: boolean;
+  imported: BackupImportCounts;
+  skipped: BackupImportCounts;
+  totalDetected: BackupImportCounts;
+  exportedAt: string | null;
+  source: string;
+}

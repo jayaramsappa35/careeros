@@ -15,7 +15,8 @@ export type SyncEntityType =
   | 'resume'
   | 'evidence'
   | 'check_in'
-  | 'daily_review';
+  | 'daily_review'
+  | 'accountability_report';
 
 export type SyncMutationStatus = 'pending' | 'syncing' | 'failed' | 'conflict';
 

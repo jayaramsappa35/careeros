@@ -650,3 +650,29 @@ export const syncMutations = pgTable(
   },
   (t) => [index('sync_mutations_user_idx').on(t.userId)],
 );
+
+export const accountabilityReports = pgTable(
+  'accountability_reports',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    periodType: text('period_type').notNull(), // 'weekly' | 'monthly'
+    periodKey: text('period_key').notNull(), // e.g. '2026-W52' or '2026-12'
+    rangeStart: text('range_start').notNull(),
+    rangeEnd: text('range_end').notNull(),
+    reflectionWins: text('reflection_wins').default('').notNull(),
+    reflectionGaps: text('reflection_gaps').default('').notNull(),
+    nextFocus: text('next_focus').default('').notNull(),
+    reportMarkdown: text('report_markdown').default('').notNull(),
+    snapshotJson: jsonb('snapshot_json').default({}).notNull(),
+    clientMutationId: text('client_mutation_id').unique(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('accountability_reports_user_period_uq').on(t.userId, t.periodType, t.periodKey),
+    index('accountability_reports_user_idx').on(t.userId),
+  ],
+);

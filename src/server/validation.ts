@@ -445,6 +445,19 @@ export const dailyReviewSchema = z.object({
   status: z.enum(['draft', 'finalized']).optional(),
 });
 
+export const accountabilityReportSchema = z.object({
+  periodType: z.enum(['weekly', 'monthly']),
+  periodKey: z.string().trim().min(6).max(20),
+  rangeStart: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
+  rangeEnd: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
+  reflectionWins: z.string().trim().max(5000).default(''),
+  reflectionGaps: z.string().trim().max(5000).default(''),
+  nextFocus: z.string().trim().max(5000).default(''),
+  reportMarkdown: z.string().trim().max(40000).default(''),
+  snapshotJson: z.record(z.string(), z.unknown()).default({}),
+  clientMutationId: z.string().trim().min(4).max(120).optional(),
+});
+
 export const syncBatchMutationSchema = z.object({
   mutations: z
     .array(
@@ -466,6 +479,7 @@ export const syncBatchMutationSchema = z.object({
           'evidence',
           'check_in',
           'daily_review',
+          'accountability_report',
         ]),
         method: z.enum(['POST', 'PATCH', 'DELETE']),
         entityId: z.string().uuid().nullable().optional(),

@@ -2,6 +2,7 @@ import { Router, type Response } from 'express';
 import { and, desc, eq, ilike, or } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
+  accountabilityReports,
   achievements,
   activities,
   aiGenerations,
@@ -10,9 +11,11 @@ import {
   careerGoals,
   communicationSessions,
   contacts,
+  dailyReviews,
   education,
   evidenceItems,
   goalMilestones,
+  hourlyCheckIns,
   knowledgeItems,
   learningRecords,
   learningSessions,
@@ -24,6 +27,7 @@ import {
   projects,
   projectSkills,
   projectUpdates,
+  reminderPreferences,
   resumeVersions,
   skillAssessments,
   skills,
@@ -35,6 +39,7 @@ import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import { recordAudit } from './audit.ts';
 import { runCareerAI } from './gemini.ts';
 import { monitoringRouter } from './monitoringRoutes.ts';
+import { reportsRouter } from './reportsRoutes.ts';
 import {
   achievementSchema,
   activitySchema,
@@ -103,6 +108,7 @@ apiRouter.get('/openapi.json', (_req, res) => {
 
 apiRouter.use(requireAuth);
 apiRouter.use(monitoringRouter);
+apiRouter.use(reportsRouter);
 
 function handleError(res: Response, error: unknown, fallback = 'An unexpected error occurred.'): void {
   console.error(fallback, error);
@@ -2058,6 +2064,11 @@ apiRouter.get('/export', async (req: AuthRequest, res) => {
       know,
       resumes,
       evid,
+      remPrefs,
+      checkIns,
+      dReviews,
+      accReports,
+      filesMeta,
     ] = await Promise.all([
       db.select().from(profiles).where(eq(profiles.userId, userId)),
       db.select().from(education).where(eq(education.userId, userId)),
@@ -2080,12 +2091,30 @@ apiRouter.get('/export', async (req: AuthRequest, res) => {
       db.select().from(knowledgeItems).where(eq(knowledgeItems.userId, userId)),
       db.select().from(resumeVersions).where(eq(resumeVersions.userId, userId)),
       db.select().from(evidenceItems).where(eq(evidenceItems.userId, userId)),
+      db.select().from(reminderPreferences).where(eq(reminderPreferences.userId, userId)),
+      db.select().from(hourlyCheckIns).where(eq(hourlyCheckIns.userId, userId)),
+      db.select().from(dailyReviews).where(eq(dailyReviews.userId, userId)),
+      db.select().from(accountabilityReports).where(eq(accountabilityReports.userId, userId)),
+      db
+        .select({
+          id: uploadedFiles.id,
+          entityType: uploadedFiles.entityType,
+          entityId: uploadedFiles.entityId,
+          fileName: uploadedFiles.fileName,
+          mimeType: uploadedFiles.mimeType,
+          sizeBytes: uploadedFiles.sizeBytes,
+          createdAt: uploadedFiles.createdAt,
+        })
+        .from(uploadedFiles)
+        .where(eq(uploadedFiles.userId, userId)),
     ]);
 
     await recordAudit(userId, 'EXPORT', 'account', userId);
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Content-Disposition', `attachment; filename="careeros-export-${toIsoDate(new Date())}.json"`);
     res.json({
+      schemaVersion: '2.0',
+      source: 'online-postgresql',
       exportedAt: new Date().toISOString(),
       profile: prof[0] ?? null,
       education: edu,
@@ -2108,6 +2137,11 @@ apiRouter.get('/export', async (req: AuthRequest, res) => {
       knowledgeItems: know,
       resumeVersions: resumes,
       evidenceItems: evid,
+      reminderPreferences: remPrefs[0] ?? null,
+      hourlyCheckIns: checkIns,
+      dailyReviews: dReviews,
+      accountabilityReports: accReports,
+      uploadedFilesMetadata: filesMeta,
     });
   } catch (error) {
     handleError(res, error, 'Failed to export data.');

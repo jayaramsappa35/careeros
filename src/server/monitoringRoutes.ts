@@ -2,6 +2,7 @@ import { Router, type Response } from 'express';
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
+  accountabilityReports,
   achievements,
   activities,
   careerGoals,
@@ -26,6 +27,7 @@ import {
 import { type AuthRequest } from '../middleware/auth.ts';
 import { recordAudit } from './audit.ts';
 import {
+  accountabilityReportSchema,
   achievementSchema,
   activitySchema,
   communicationSessionSchema,
@@ -1292,6 +1294,40 @@ monitoringRouter.post('/sync/batch', async (req: AuthRequest, res) => {
                 updatedAt: new Date(),
               },
             });
+        } else if (m.entityType === 'accountability_report' && (m.method === 'POST' || m.method === 'PATCH')) {
+          const v = accountabilityReportSchema.safeParse(m.payload);
+          if (!v.success) throw new Error('Invalid accountability report payload');
+          const [saved] = await db
+            .insert(accountabilityReports)
+            .values({
+              userId,
+              periodType: v.data.periodType,
+              periodKey: v.data.periodKey,
+              rangeStart: v.data.rangeStart,
+              rangeEnd: v.data.rangeEnd,
+              reflectionWins: v.data.reflectionWins,
+              reflectionGaps: v.data.reflectionGaps,
+              nextFocus: v.data.nextFocus,
+              reportMarkdown: v.data.reportMarkdown,
+              snapshotJson: v.data.snapshotJson,
+              clientMutationId: scopedMutId,
+              updatedAt: new Date(),
+            })
+            .onConflictDoUpdate({
+              target: [accountabilityReports.userId, accountabilityReports.periodType, accountabilityReports.periodKey],
+              set: {
+                rangeStart: v.data.rangeStart,
+                rangeEnd: v.data.rangeEnd,
+                reflectionWins: v.data.reflectionWins,
+                reflectionGaps: v.data.reflectionGaps,
+                nextFocus: v.data.nextFocus,
+                reportMarkdown: v.data.reportMarkdown,
+                snapshotJson: v.data.snapshotJson,
+                updatedAt: new Date(),
+              },
+            })
+            .returning({ id: accountabilityReports.id });
+          appliedEntityId = saved?.id || '';
         }
 
         await db

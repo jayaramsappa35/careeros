@@ -18,6 +18,7 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { useTheme } from '../context/ThemeContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { fetchWithOfflineCache } from '../lib/syncEngine.ts';
+import { exportBackupOffline, exportBackupOnline } from '../lib/backupAndReports.ts';
 import { FileAttachments } from '../components/FileAttachments.tsx';
 import { ReminderSettingsCard } from '../components/ReminderSettingsCard.tsx';
 import type { AuditLog, EducationItem, Profile } from '../types/career.ts';
@@ -197,20 +198,29 @@ export function ProfilePage() {
   };
 
   const exportData = async () => {
-    const res = await authFetch('/api/v1/export');
-    if (!res.ok) {
-      setError('Export failed.');
+    try {
+      if (navigator.onLine) {
+        const result = await exportBackupOnline();
+        toast.success(`Exported online backup (${result.recordCount} records)`);
+      } else if (userId) {
+        const result = await exportBackupOffline(userId);
+        toast.success(`Exported offline device backup (${result.recordCount} records)`);
+      } else {
+        throw new Error('Sign in to export your backup.');
+      }
+    } catch (err) {
+      if (userId) {
+        try {
+          const result = await exportBackupOffline(userId);
+          toast.success(`Server unreachable — exported offline backup (${result.recordCount} records)`);
+          return;
+        } catch {
+          // Fall through to error banner
+        }
+      }
+      setError(err instanceof Error ? err.message : 'Export failed.');
       toast.error('Export failed');
-      return;
     }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `careeros-export-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.success('Exported CareerOS backup (JSON)');
   };
 
   const deleteAccount = async () => {
@@ -241,7 +251,10 @@ export function ProfilePage() {
       {/* Mobile Navigation Hub for all modules */}
       <SurfaceCard className="lg:hidden divide-y divide-[#EAEEE9] dark:divide-[#202621]">
         {[
+          { to: '/accountability', label: 'Progress Monitor' },
           { to: '/daily-review', label: 'Daily Review' },
+          { to: '/reports', label: 'Weekly & Monthly Reports' },
+          { to: '/reports?tab=backups', label: 'Backups & Restore' },
           { to: '/evidence', label: 'Evidence Vault' },
           { to: '/timeline', label: 'Career Timeline' },
           { to: '/activities', label: 'Daily Activity Journal' },
@@ -328,6 +341,13 @@ export function ProfilePage() {
               <SecondaryButton className="w-full" onClick={exportData}>
                 <Download className="w-4 h-4" /> Export All Data (JSON)
               </SecondaryButton>
+              <Link
+                to="/reports?tab=backups"
+                className="w-full min-h-[40px] px-4 py-2 rounded-xl border border-[#DCE1DB] dark:border-[#2A312C] text-xs font-semibold flex items-center justify-center gap-2 hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition"
+              >
+                <span>Open Reports, Backups & Restore</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </Link>
               <DangerButton className="w-full" onClick={() => setConfirmDelete(true)}>
                 <Trash2 className="w-4 h-4" /> Delete Account & Data
               </DangerButton>

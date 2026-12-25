@@ -9,6 +9,7 @@ import {
   Clock,
   Cpu,
   Download,
+  FileBarChart2,
   FileText,
   FolderKanban,
   Home,
@@ -87,6 +88,7 @@ const SIDEBAR_GROUPS = [
       { to: '/activities', label: 'Daily Log', icon: Activity },
       { to: '/daily-review', label: 'Daily Review', icon: ClipboardCheck },
       { to: '/accountability', label: 'Progress Monitor', icon: BellRing },
+      { to: '/reports', label: 'Reports & Backups', icon: FileBarChart2 },
       { to: '/achievements', label: 'Achievements', icon: Award },
       { to: '/evidence', label: 'Evidence Vault', icon: ShieldCheck },
       { to: '/communication', label: 'Communication', icon: MessageSquare },
@@ -121,6 +123,7 @@ const MOBILE_PRIMARY_TABS = [
 const MOBILE_MORE_LINKS = [
   { to: '/accountability', label: 'Progress Monitor', icon: BellRing },
   { to: '/daily-review', label: 'Daily Review', icon: ClipboardCheck },
+  { to: '/reports', label: 'Reports & Backups', icon: FileBarChart2 },
   { to: '/evidence', label: 'Evidence Vault', icon: ShieldCheck },
   { to: '/activities', label: 'Daily Log', icon: Activity },
   { to: '/skills', label: 'Skills', icon: Cpu },

@@ -198,6 +198,13 @@ export function AccountabilityPage({ onDataChanged }: { onDataChanged?: () => vo
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Refresh</span>
             </SecondaryButton>
+            <Link
+              to="/reports"
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-xs font-semibold hover:bg-[#EDF1EC] dark:hover:bg-[#191F1B] transition"
+            >
+              <span>Reports</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </Link>
             <PrimaryButton type="button" onClick={reminders.openCheckIn} className="min-h-[40px]">
               <BellRing className="w-4 h-4" />
               <span>Check In</span>

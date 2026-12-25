@@ -456,29 +456,68 @@ export async function fetchWithOfflineCache<T>(
   collection: string,
   url: string,
 ): Promise<{ data: T; fromCache: boolean; cachedAt: string | null }> {
-  if (typeof navigator !== 'undefined' && navigator.onLine) {
-    try {
-      const res = await authFetch(url);
-      if (res.ok) {
+  let lastError: Error | null = null;
+  let isNetworkFailure = false;
+  let shouldUseCacheOnFailure = true;
+
+  try {
+    const res = await authFetch(url);
+    const contentType = res.headers.get('content-type') || '';
+
+    if (res.ok) {
+      if (!contentType.includes('application/json')) {
+        lastError = new Error(
+          'CareerOS API returned an unexpected non-JSON response. Verify the server is running and VITE_API_BASE_URL is configured correctly on mobile.',
+        );
+        shouldUseCacheOnFailure = true;
+      } else {
         const json = (await res.json()) as T;
         if (userId) {
           await cacheSnapshot(userId, collection, json);
         }
         return { data: json, fromCache: false, cachedAt: new Date().toISOString() };
       }
-    } catch {
-      // Fall through to IndexedDB cache
+    } else {
+      let serverMsg = '';
+      if (contentType.includes('application/json')) {
+        try {
+          const errBody = (await res.json()) as { error?: string; message?: string };
+          serverMsg = errBody.error || errBody.message || '';
+        } catch {
+          // ignore body parse failure
+        }
+      }
+      lastError = new Error(serverMsg || `Request failed (HTTP ${res.status}).`);
+      // Only fall back to cache on server/gateway/rate-limit errors; surface 401/403/404 directly
+      shouldUseCacheOnFailure = res.status >= 500 || res.status === 429;
     }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    const looksLikeAuthError = message.toLowerCase().includes('sign in');
+    if (looksLikeAuthError) {
+      throw err instanceof Error ? err : new Error('Please sign in to continue.');
+    }
+    isNetworkFailure = true;
+    lastError = err instanceof Error ? err : new Error('Unable to reach CareerOS server.');
+    shouldUseCacheOnFailure = true;
   }
 
-  if (userId) {
+  if (userId && shouldUseCacheOnFailure) {
     const cached = await getCachedSnapshot<T>(userId, collection);
     if (cached) {
       return { data: cached.data, fromCache: true, cachedAt: cached.cachedAt };
     }
   }
 
-  throw new Error('You are offline and this section has not been synced to this device yet.');
+  if (isNetworkFailure && typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('You are offline and this section has not been synced to this device yet.');
+  }
+
+  if (lastError) {
+    throw lastError;
+  }
+
+  throw new Error('Unable to load this section right now. Please refresh and try again.');
 }
 
 export interface OfflineMutateOptions {

@@ -26,6 +26,7 @@ import { AIAssistantPage } from './pages/AIAssistantPage.tsx';
 import { ProfilePage } from './pages/ProfilePage.tsx';
 import { DailyReviewPage } from './pages/DailyReviewPage.tsx';
 import { AccountabilityPage } from './pages/AccountabilityPage.tsx';
+import { ReportsPage } from './pages/ReportsPage.tsx';
 import { EvidencePage } from './pages/EvidencePage.tsx';
 import {
   applyNativeSystemBars,
@@ -134,6 +135,7 @@ function AppShell() {
         <Route path="/resumes" element={<ResumesPage />} />
         <Route path="/daily-review" element={<DailyReviewPage onDataChanged={bump} />} />
         <Route path="/accountability" element={<AccountabilityPage onDataChanged={bump} />} />
+        <Route path="/reports" element={<ReportsPage />} />
         <Route path="/evidence" element={<EvidencePage onDataChanged={bump} />} />
         <Route path="/ai-assistant" element={<AIAssistantPage />} />
         <Route path="/profile" element={<ProfilePage />} />
