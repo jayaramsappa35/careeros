@@ -371,24 +371,46 @@ jobs:
       - name: Install required Android SDK platform and build-tools
         run: |
           set +o pipefail
-          { yes || true; } | sdkmanager --licenses >/dev/null 2>&1 || true
           COMPILE_SDK=$(grep -oE 'compileSdkVersion\s*=\s*[0-9]+' android/variables.gradle 2>/dev/null | grep -oE '[0-9]+' | head -n1 || true)
           if [ -z "$COMPILE_SDK" ]; then
             COMPILE_SDK=$(grep -oE 'compileSdkVersion\s*\)\s*:\s*[0-9]+|compileSdkVersion\s*:\s*[0-9]+' node_modules/@capacitor/android/capacitor/build.gradle 2>/dev/null | grep -oE '[0-9]+' | head -n1 || true)
           fi
           TARGET_SDK="${COMPILE_SDK:-37}"
           echo "Detected target Android compileSdk: $TARGET_SDK"
-          INSTALLED=$(sdkmanager --list_installed 2>/dev/null || true)
-          if ! echo "$INSTALLED" | grep -q "platforms;android-${TARGET_SDK} "; then
-            sdkmanager "platform-tools" "platforms;android-${TARGET_SDK}" || \
-              sdkmanager --channel=1 "platform-tools" "platforms;android-${TARGET_SDK}"
-          else
-            echo "Android platform android-${TARGET_SDK} already installed."
+
+          SDK_CHANNEL_ARGS=""
+          AVAILABLE=$(sdkmanager --list 2>/dev/null || true)
+          PLATFORM_PKG=$(echo "$AVAILABLE" | grep -oE "platforms;android-${TARGET_SDK}(\.[0-9]+)?" | sort -V | tail -n1 || true)
+          if [ -z "$PLATFORM_PKG" ]; then
+            SDK_CHANNEL_ARGS="--channel=3"
+            AVAILABLE=$(sdkmanager --channel=3 --list 2>/dev/null || true)
+            PLATFORM_PKG=$(echo "$AVAILABLE" | grep -oE "platforms;android-${TARGET_SDK}(\.[0-9]+)?" | sort -V | tail -n1 || true)
           fi
-          BUILD_TOOLS=$(sdkmanager --list 2>/dev/null | grep -oE "build-tools;${TARGET_SDK}\.[0-9]+\.[0-9]+" | sort -V | tail -n1 || true)
-          if [ -n "$BUILD_TOOLS" ] && ! echo "$INSTALLED" | grep -q "${BUILD_TOOLS} "; then
+          PLATFORM_PKG="${PLATFORM_PKG:-platforms;android-${TARGET_SDK}.0}"
+          echo "Resolved Android platform package: $PLATFORM_PKG"
+
+          { yes || true; } | sdkmanager $SDK_CHANNEL_ARGS --licenses >/dev/null 2>&1 || true
+
+          INSTALLED=$(sdkmanager --list_installed 2>/dev/null || true)
+          if ! echo "$INSTALLED" | grep -qF "${PLATFORM_PKG} "; then
+            sdkmanager $SDK_CHANNEL_ARGS "platform-tools" "$PLATFORM_PKG"
+          else
+            echo "$PLATFORM_PKG already installed."
+          fi
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/platforms" ] && [ ! -e "$SDK_ROOT/platforms/android-${TARGET_SDK}" ]; then
+            INSTALLED_PLAT=$(find "$SDK_ROOT/platforms" -maxdepth 1 -type d -name "android-${TARGET_SDK}.*" | sort -V | tail -n1 || true)
+            if [ -n "$INSTALLED_PLAT" ]; then
+              ln -s "$INSTALLED_PLAT" "$SDK_ROOT/platforms/android-${TARGET_SDK}"
+              echo "Linked $INSTALLED_PLAT -> $SDK_ROOT/platforms/android-${TARGET_SDK}"
+            fi
+          fi
+
+          BUILD_TOOLS=$(echo "$AVAILABLE" | grep -oE "build-tools;${TARGET_SDK}\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?" | sort -V | tail -n1 || true)
+          if [ -n "$BUILD_TOOLS" ] && ! echo "$INSTALLED" | grep -qF "${BUILD_TOOLS} "; then
             echo "Installing $BUILD_TOOLS"
-            sdkmanager "$BUILD_TOOLS"
+            sdkmanager $SDK_CHANNEL_ARGS "$BUILD_TOOLS"
           elif [ -n "$BUILD_TOOLS" ]; then
             echo "$BUILD_TOOLS already installed."
           fi
