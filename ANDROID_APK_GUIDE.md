@@ -57,9 +57,9 @@ Store the `.jks` file and passwords safely—never commit them to git.
 
 ## 3. Building & Updating the APK
 
-- **Automatic updates**: Every push to `main` triggers **Build CareerOS Android APK** in GitHub Actions.
+- **Automatic updates**: Every push to `main` (and pull requests) triggers **Build CareerOS Android APK** (`.github/workflows/build-apk.yml`) in GitHub Actions.
 - **Manual run**: Go to **Actions → Build CareerOS Android APK → Run workflow** and choose `debug` or `release`.
-- **Download**: Open the finished workflow run and download the `careeros-android-apk` artifact, unzip it on your Android phone, and install the `.apk`.
+- **Download**: Open the finished workflow run and download the `careeros-android-debug-apk` or `careeros-android-release-apk` artifact, unzip it on your Android phone, and install the `.apk`.
 - **Tagged releases**: Pushing a tag like `v1.1.0` automatically creates a GitHub Release with the `.apk` attached.
 
 ---

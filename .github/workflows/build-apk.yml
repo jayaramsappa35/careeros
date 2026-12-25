@@ -6,6 +6,9 @@ on:
       - main
     tags:
       - 'v*'
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       build_type:
@@ -17,12 +20,18 @@ on:
           - debug
           - release
 
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
 jobs:
-  build-android-apk:
+  build-apk:
+    name: Compile Android APK (Capacitor + Gradle)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
       VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
 
@@ -30,42 +39,53 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check API base URL configuration
+      - name: Validate backend API base URL variable
         run: |
           if [ -z "$VITE_API_BASE_URL" ]; then
-            echo "::warning::VITE_API_BASE_URL repository variable is not set. Bundled APK API requests will point to https://localhost unless you set VITE_API_BASE_URL in Settings -> Secrets and variables -> Actions -> Variables."
+            echo "::warning::VITE_API_BASE_URL repository variable is not set. Bundled APK API calls will target https://localhost until you set VITE_API_BASE_URL under Settings -> Secrets and variables -> Actions -> Variables."
           else
-            echo "Building CareerOS APK targeting backend: $VITE_API_BASE_URL"
+            echo "Target CareerOS backend URL: $VITE_API_BASE_URL"
           fi
 
-      - name: Setup Node.js 24
+      - name: Setup Node.js 24 (required by Capacitor CLI v9)
         uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: 'npm'
 
-      - name: Setup Java 21
+      - name: Setup Java 21 (Android Studio toolchain)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK command-line tools
         uses: android-actions/setup-android@v3
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Setup Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install project dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Type-check application
+        run: npm run lint
 
       - name: Build offline-first web bundle
         run: npm run build
 
-      - name: Add Android platform if missing
+      - name: Ensure Capacitor Android project exists
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
           fi
 
-      - name: Sync Capacitor Android project
+      - name: Sync Capacitor web bundle and native plugins
         run: npx cap sync android
 
       - name: Configure Android permissions, obsidian launch theme, and launcher icons
@@ -73,8 +93,9 @@ jobs:
           node <<'EOF'
           const fs = require('fs');
           const path = require('path');
+          const { execFileSync } = require('child_process');
 
-          // 1. Ensure notification & boot permissions exist in AndroidManifest.xml
+          // 1. Add required permissions for offline cloud sync and local accountability notifications
           const manifestPath = path.join('android', 'app', 'src', 'main', 'AndroidManifest.xml');
           if (fs.existsSync(manifestPath)) {
             let manifest = fs.readFileSync(manifestPath, 'utf8');
@@ -86,39 +107,34 @@ jobs:
               'android.permission.SCHEDULE_EXACT_ALARM',
             ];
             for (const perm of permissions) {
-              const tag = `<uses-permission android:name="${perm}" />`;
               if (!manifest.includes(perm)) {
+                const tag = `<uses-permission android:name="${perm}" />`;
                 manifest = manifest.replace('<application', `    ${tag}\n\n    <application`);
               }
             }
             fs.writeFileSync(manifestPath, manifest, 'utf8');
           }
 
-          // 2. Match Android native splash/window background to obsidian #0B0D0C (no white launch flash)
+          // 2. Match native window/status/navigation bars to obsidian #0B0D0C to avoid white launch flash
           const stylesPath = path.join('android', 'app', 'src', 'main', 'res', 'values', 'styles.xml');
           if (fs.existsSync(stylesPath)) {
             let styles = fs.readFileSync(stylesPath, 'utf8');
             if (!styles.includes('android:windowBackground')) {
               styles = styles.replace(
                 '</style>',
-                '        <item name="android:windowBackground">#0B0D0C</item>\n        <item name="android:statusBarColor">#0B0D0C</item>\n        <item name="android:navigationBarColor">#0B0D0C</item>\n    </style>'
+                '        <item name="android:windowBackground">#0B0D0C</item>\n' +
+                  '        <item name="android:statusBarColor">#0B0D0C</item>\n' +
+                  '        <item name="android:navigationBarColor">#0B0D0C</item>\n' +
+                  '    </style>'
               );
               fs.writeFileSync(stylesPath, styles, 'utf8');
             }
           }
 
-          // 3. Ensure no duplicate launcher icon names; replace PNG icons via ImageMagick if installed
+          // 3. Convert CareerOS icon into properly sized PNG launcher icons (prevents AAPT2 duplicate resource errors)
           const iconSrc = path.join('src', 'assets', 'images', 'careeros_app_icon_1798127087840.jpg');
           const resDir = path.join('android', 'app', 'src', 'main', 'res');
-          const { execFileSync } = require('child_process');
           if (fs.existsSync(iconSrc) && fs.existsSync(resDir)) {
-            const sizes = {
-              'mipmap-mdpi': '48x48',
-              'mipmap-hdpi': '72x72',
-              'mipmap-xhdpi': '96x96',
-              'mipmap-xxhdpi': '144x144',
-              'mipmap-xxxhdpi': '192x192',
-            };
             let hasConvert = false;
             try {
               execFileSync('convert', ['-version'], { stdio: 'ignore' });
@@ -127,19 +143,53 @@ jobs:
               hasConvert = false;
             }
             if (hasConvert) {
+              const sizes = {
+                'mipmap-mdpi': '48x48',
+                'mipmap-hdpi': '72x72',
+                'mipmap-xhdpi': '96x96',
+                'mipmap-xxhdpi': '144x144',
+                'mipmap-xxxhdpi': '192x192',
+              };
               for (const [dir, size] of Object.entries(sizes)) {
                 const targetDir = path.join(resDir, dir);
                 if (fs.existsSync(targetDir)) {
-                  execFileSync('convert', [iconSrc, '-resize', `${size}^`, '-gravity', 'center', '-extent', size, path.join(targetDir, 'ic_launcher.png')]);
-                  execFileSync('convert', [iconSrc, '-resize', `${size}^`, '-gravity', 'center', '-extent', size, path.join(targetDir, 'ic_launcher_round.png')]);
-                  execFileSync('convert', [iconSrc, '-resize', `${size}^`, '-gravity', 'center', '-extent', size, path.join(targetDir, 'ic_launcher_foreground.png')]);
+                  for (const name of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
+                    execFileSync('convert', [
+                      iconSrc,
+                      '-resize',
+                      `${size}^`,
+                      '-gravity',
+                      'center',
+                      '-extent',
+                      size,
+                      path.join(targetDir, name),
+                    ]);
+                  }
                 }
               }
+            } else {
+              console.log('ImageMagick not available; keeping generated Capacitor launcher icons.');
             }
           }
           EOF
 
-      - name: Determine signing mode
+      - name: Install required Android SDK platform and build-tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          COMPILE_SDK=$(grep -oE 'compileSdkVersion\s*=\s*[0-9]+' android/variables.gradle 2>/dev/null | grep -oE '[0-9]+' | head -n1 || true)
+          if [ -z "$COMPILE_SDK" ]; then
+            COMPILE_SDK=$(grep -oE 'compileSdkVersion\s*\)\s*:\s*[0-9]+|compileSdkVersion\s*:\s*[0-9]+' node_modules/@capacitor/android/capacitor/build.gradle 2>/dev/null | grep -oE '[0-9]+' | head -n1 || true)
+          fi
+          TARGET_SDK="${COMPILE_SDK:-37}"
+          echo "Detected target Android compileSdk: $TARGET_SDK"
+          sdkmanager "platform-tools" "platforms;android-${TARGET_SDK}" || true
+          BUILD_TOOLS=$(sdkmanager --list 2>/dev/null | grep -oE "build-tools;${TARGET_SDK}\.[0-9]+\.[0-9]+" | sort -V | tail -n1 || true)
+          if [ -n "$BUILD_TOOLS" ]; then
+            echo "Installing $BUILD_TOOLS"
+            sdkmanager "$BUILD_TOOLS" || true
+          fi
+
+      - name: Prepare optional signing keystore
         id: signing
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -150,53 +200,58 @@ jobs:
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "$KEYSTORE_B64" | base64 -d > android/app/careeros-signing.jks
+            echo "Custom signing keystore decoded for reproducible APK upgrades."
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "No signing secrets found; building debug APK with ephemeral runner keystore."
           fi
 
-      - name: Build Android APK
+      - name: Compile Android APK with Gradle
         working-directory: android
         env:
-          BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
+          INPUT_BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
           SIGNED: ${{ steps.signing.outputs.signed }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          if [ "$SIGNED" = "true" ] && [ "$BUILD_TYPE" = "release" ]; then
-            ./gradlew assembleRelease \
+          if [ "$SIGNED" = "true" ] && [ "$INPUT_BUILD_TYPE" = "release" ]; then
+            ./gradlew --no-daemon assembleRelease \
               -Pandroid.injected.signing.store.file="$(pwd)/app/careeros-signing.jks" \
               -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
               -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
               -Pandroid.injected.signing.key.password="$KEY_PASS"
             echo "APK_PATH=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+            echo "ARTIFACT_NAME=careeros-android-release-apk" >> "$GITHUB_ENV"
           elif [ "$SIGNED" = "true" ]; then
-            ./gradlew assembleDebug \
+            ./gradlew --no-daemon assembleDebug \
               -Pandroid.injected.signing.store.file="$(pwd)/app/careeros-signing.jks" \
               -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
               -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
               -Pandroid.injected.signing.key.password="$KEY_PASS"
             echo "APK_PATH=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+            echo "ARTIFACT_NAME=careeros-android-debug-apk" >> "$GITHUB_ENV"
           else
-            ./gradlew assembleDebug
+            ./gradlew --no-daemon assembleDebug
             echo "APK_PATH=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+            echo "ARTIFACT_NAME=careeros-android-debug-apk" >> "$GITHUB_ENV"
           fi
 
-      - name: Clean temporary keystore
+      - name: Remove temporary keystore file
         if: always()
         run: rm -f android/app/careeros-signing.jks
 
       - name: Upload downloadable APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: careeros-android-apk
+          name: ${{ env.ARTIFACT_NAME }}
           path: ${{ env.APK_PATH }}
           retention-days: 30
           if-no-files-found: error
 
       - name: Attach APK to GitHub Release on version tags
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ env.APK_PATH }}
