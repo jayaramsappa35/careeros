@@ -51,7 +51,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
 
       - name: Setup Java 21 (Android Studio toolchain)
         uses: actions/setup-java@v4
@@ -70,7 +69,7 @@ jobs:
           if [ -f package-lock.json ]; then
             npm ci
           else
-            npm install
+            npm install --no-audit --no-fund --legacy-peer-deps
           fi
 
       - name: Type-check application
@@ -108,8 +107,8 @@ jobs:
             ];
             for (const perm of permissions) {
               if (!manifest.includes(perm)) {
-                const tag = `<uses-permission android:name="${perm}" />`;
-                manifest = manifest.replace('<application', `    ${tag}\n\n    <application`);
+                const tag = `    <uses-permission android:name="${perm}" />`;
+                manifest = manifest.replace('</manifest>', `${tag}\n</manifest>`);
               }
             }
             fs.writeFileSync(manifestPath, manifest, 'utf8');
@@ -181,7 +180,8 @@ jobs:
           fi
           TARGET_SDK="${COMPILE_SDK:-37}"
           echo "Detected target Android compileSdk: $TARGET_SDK"
-          sdkmanager "platform-tools" "platforms;android-${TARGET_SDK}" || true
+          sdkmanager "platform-tools" "platforms;android-${TARGET_SDK}" || \
+            sdkmanager --channel=1 "platform-tools" "platforms;android-${TARGET_SDK}" || true
           BUILD_TOOLS=$(sdkmanager --list 2>/dev/null | grep -oE "build-tools;${TARGET_SDK}\.[0-9]+\.[0-9]+" | sort -V | tail -n1 || true)
           if [ -n "$BUILD_TOOLS" ]; then
             echo "Installing $BUILD_TOOLS"
@@ -216,7 +216,7 @@ jobs:
         run: |
           chmod +x gradlew
           if [ "$SIGNED" = "true" ] && [ "$INPUT_BUILD_TYPE" = "release" ]; then
-            ./gradlew --no-daemon assembleRelease \
+            ./gradlew --no-daemon --stacktrace assembleRelease \
               -Pandroid.injected.signing.store.file="$(pwd)/app/careeros-signing.jks" \
               -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
               -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
@@ -224,7 +224,7 @@ jobs:
             echo "APK_PATH=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
             echo "ARTIFACT_NAME=careeros-android-release-apk" >> "$GITHUB_ENV"
           elif [ "$SIGNED" = "true" ]; then
-            ./gradlew --no-daemon assembleDebug \
+            ./gradlew --no-daemon --stacktrace assembleDebug \
               -Pandroid.injected.signing.store.file="$(pwd)/app/careeros-signing.jks" \
               -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
               -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
@@ -232,7 +232,7 @@ jobs:
             echo "APK_PATH=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
             echo "ARTIFACT_NAME=careeros-android-debug-apk" >> "$GITHUB_ENV"
           else
-            ./gradlew --no-daemon assembleDebug
+            ./gradlew --no-daemon --stacktrace assembleDebug
             echo "APK_PATH=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
             echo "ARTIFACT_NAME=careeros-android-debug-apk" >> "$GITHUB_ENV"
           fi

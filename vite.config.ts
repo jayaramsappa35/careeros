@@ -12,7 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'manifest.webmanifest'],
+        includeAssets: ['icon.svg'],
         manifest: {
           id: '/',
           name: 'CareerOS — Personal Career Operating System',
@@ -22,6 +22,7 @@ export default defineConfig(() => {
           theme_color: '#0B0D0C',
           background_color: '#0B0D0C',
           display: 'standalone',
+          orientation: 'portrait-primary',
           start_url: '/',
           scope: '/',
           icons: [
@@ -30,6 +31,12 @@ export default defineConfig(() => {
               sizes: 'any',
               type: 'image/svg+xml',
               purpose: 'any',
+            },
+            {
+              src: '/icon.svg',
+              sizes: '512x512',
+              type: 'image/svg+xml',
+              purpose: 'maskable',
             },
           ],
         },
