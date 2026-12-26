@@ -307,6 +307,7 @@ export function ConceptDetailModal({
   const isComm = goalKey === 'goal-communication';
   const isProjectConcept =
     concept.conceptKey.startsWith('ai-p-') ||
+    concept.conceptKey.startsWith('fs-cp-') ||
     concept.title.toLowerCase().startsWith('build your own');
   const isPaperConcept = concept.conceptKey.startsWith('ai-rp-');
   const hasQuiz = Boolean(concept.miniCheckQuestion) && concept.miniCheckOptions.length > 0;

@@ -752,7 +752,10 @@ export function generateSmartDailyPlan({
               ? `Next in Stage ${st.stageNumber}: ${st.title}`
               : 'Next concept from current roadmap position',
             category: 'continue',
-            taskType: cand.conceptKey.startsWith('ai-p-') ? 'practice' : 'learning',
+            taskType:
+              cand.conceptKey.startsWith('ai-p-') || cand.conceptKey.startsWith('fs-cp-')
+                ? 'practice'
+                : 'learning',
             completionCriteria:
               cand.completionCriteria?.[0] ||
               'Study concept, run practical exercise, and save personal notes',

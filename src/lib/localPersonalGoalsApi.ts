@@ -1,9 +1,13 @@
 import { offlineDb } from './offlineDb.ts';
-import { FIVE_PERSONAL_GOALS } from '../data/personalGoals/index.ts';
+import {
+  FIVE_PERSONAL_GOALS,
+  GOAL_FULLSTACK_ROADMAP,
+} from '../data/personalGoals/index.ts';
 import {
   GOAL_AI_ENGINEER_ROADMAP,
   LEGACY_AI_CONCEPT_KEY_MAP,
 } from '../data/personalGoals/aiEngineerRoadmap.ts';
+import type { PersonalGoalTemplate } from '../types/personalGoals.ts';
 import {
   evaluateDoneVerification,
   getTodayInTimezone,
@@ -40,7 +44,7 @@ function jsonResp(data: unknown, status = 200): Response {
   });
 }
 
-const LOCAL_AI_ROADMAP_SEED_VERSION = 2;
+const LOCAL_AI_ROADMAP_SEED_VERSION = 3;
 
 const LOCAL_STATUS_RANK: Record<string, number> = {
   'Not Started': 0,
@@ -76,26 +80,27 @@ function mergeLocalNotes(
   };
 }
 
-function syncAiEngineerRoadmapLocal(state: PersonalGoalsState): boolean {
-  if ((state.aiRoadmapSeedVersion ?? 1) >= LOCAL_AI_ROADMAP_SEED_VERSION) return false;
+function syncGoalRoadmapLocal(
+  state: PersonalGoalsState,
+  tpl: PersonalGoalTemplate,
+  opts: {
+    legacyDescriptions?: string[];
+    legacyKeyMap?: Record<string, string>;
+    pruneUntouched?: boolean;
+  } = {},
+): boolean {
+  const { legacyDescriptions = [], legacyKeyMap = {}, pruneUntouched = false } = opts;
 
-  const aiGoal =
-    state.goals.find((g) => g.goalKey === 'goal-ai-engineer') ||
-    (state.archivedGoals || []).find((g) => g.goalKey === 'goal-ai-engineer');
-  if (!aiGoal) {
-    state.aiRoadmapSeedVersion = LOCAL_AI_ROADMAP_SEED_VERSION;
-    return true;
+  const targetGoal =
+    state.goals.find((g) => g.goalKey === tpl.goalKey) ||
+    (state.archivedGoals || []).find((g) => g.goalKey === tpl.goalKey);
+  if (!targetGoal) return false;
+
+  if (legacyDescriptions.includes(targetGoal.description)) {
+    targetGoal.description = tpl.description;
   }
 
-  const tpl = GOAL_AI_ENGINEER_ROADMAP;
-  if (
-    aiGoal.description ===
-    'Develop the knowledge and practical skills needed to build, evaluate, and deploy real AI applications.'
-  ) {
-    aiGoal.description = tpl.description;
-  }
-
-  const goalStages = state.stages.filter((s) => s.goalId === aiGoal.id);
+  const goalStages = state.stages.filter((s) => s.goalId === targetGoal.id);
   const stageByKey = new Map(goalStages.map((s) => [s.stageKey, s]));
   const newStageKeys = new Set(tpl.stages.map((s) => s.stageKey));
 
@@ -109,7 +114,7 @@ function syncAiEngineerRoadmapLocal(state: PersonalGoalsState): boolean {
     } else {
       const created: GoalRoadmapStageRecord = {
         id: `pgs-${st.stageKey}`,
-        goalId: aiGoal.id,
+        goalId: targetGoal.id,
         stageKey: st.stageKey,
         stageNumber: st.stageNumber,
         title: st.title,
@@ -121,7 +126,7 @@ function syncAiEngineerRoadmapLocal(state: PersonalGoalsState): boolean {
     }
   }
 
-  const existingGoalConcepts = state.concepts.filter((c) => c.goalId === aiGoal.id);
+  const existingGoalConcepts = state.concepts.filter((c) => c.goalId === targetGoal.id);
   const conceptByKey = new Map(existingGoalConcepts.map((c) => [c.conceptKey, c]));
   const newConceptKeys = new Set<string>();
 
@@ -142,7 +147,7 @@ function syncAiEngineerRoadmapLocal(state: PersonalGoalsState): boolean {
       } else {
         const created: GoalConceptRecord = {
           id: `pgc-${c.conceptKey}`,
-          goalId: aiGoal.id,
+          goalId: targetGoal.id,
           stageId: stRow.id,
           conceptKey: c.conceptKey,
           title: c.title,
@@ -180,77 +185,102 @@ function syncAiEngineerRoadmapLocal(state: PersonalGoalsState): boolean {
     }
   }
 
-  const stage1 = stageByKey.get(tpl.stages[0].stageKey);
-  const removedConceptIds = new Set<string>();
-  for (const oldC of existingGoalConcepts) {
-    if (newConceptKeys.has(oldC.conceptKey)) continue;
-    const notesObj = oldC.learningNotes || {};
-    const hasNotes = Boolean(
-      notesObj.whatILearned?.trim() ||
-        notesObj.conceptsUnderstood?.trim() ||
-        notesObj.examplesPractised?.trim() ||
-        notesObj.problemsSolved?.trim() ||
-        notesObj.mistakesMade?.trim() ||
-        notesObj.nextAction?.trim(),
-    );
-    const hasProgress =
-      oldC.status !== 'Not Started' ||
-      oldC.actualMinutes > 0 ||
-      Boolean(oldC.evidenceUrl?.trim()) ||
-      Boolean(oldC.evidenceNotes?.trim()) ||
-      Boolean(oldC.lastStudiedAt) ||
-      Boolean(oldC.lastVerifiedAt) ||
-      hasNotes ||
-      (Array.isArray(oldC.assessments) && oldC.assessments.length > 0);
+  if (pruneUntouched) {
+    const stage1 = stageByKey.get(tpl.stages[0].stageKey);
+    const removedConceptIds = new Set<string>();
+    for (const oldC of existingGoalConcepts) {
+      if (newConceptKeys.has(oldC.conceptKey)) continue;
+      const notesObj = oldC.learningNotes || {};
+      const hasNotes = Boolean(
+        notesObj.whatILearned?.trim() ||
+          notesObj.conceptsUnderstood?.trim() ||
+          notesObj.examplesPractised?.trim() ||
+          notesObj.problemsSolved?.trim() ||
+          notesObj.mistakesMade?.trim() ||
+          notesObj.nextAction?.trim(),
+      );
+      const hasProgress =
+        oldC.status !== 'Not Started' ||
+        oldC.actualMinutes > 0 ||
+        Boolean(oldC.evidenceUrl?.trim()) ||
+        Boolean(oldC.evidenceNotes?.trim()) ||
+        Boolean(oldC.lastStudiedAt) ||
+        Boolean(oldC.lastVerifiedAt) ||
+        hasNotes ||
+        (Array.isArray(oldC.assessments) && oldC.assessments.length > 0);
 
-    if (oldC.isCustom) {
-      if (stage1 && !newStageKeys.has(state.stages.find((s) => s.id === oldC.stageId)?.stageKey || '')) {
+      if (oldC.isCustom) {
+        if (stage1 && !newStageKeys.has(state.stages.find((s) => s.id === oldC.stageId)?.stageKey || '')) {
+          oldC.stageId = stage1.id;
+        }
+        continue;
+      }
+
+      if (!hasProgress) {
+        removedConceptIds.add(oldC.id);
+        continue;
+      }
+
+      const mappedKey = legacyKeyMap[oldC.conceptKey];
+      const target = mappedKey ? conceptByKey.get(mappedKey) : undefined;
+      if (target) {
+        target.status =
+          (LOCAL_STATUS_RANK[oldC.status] || 0) > (LOCAL_STATUS_RANK[target.status] || 0)
+            ? oldC.status
+            : target.status;
+        target.actualMinutes = (target.actualMinutes || 0) + (oldC.actualMinutes || 0);
+        target.evidenceUrl = target.evidenceUrl || oldC.evidenceUrl;
+        target.evidenceNotes = target.evidenceNotes || oldC.evidenceNotes;
+        target.revisionDueDate = target.revisionDueDate || oldC.revisionDueDate;
+        target.lastStudiedAt = target.lastStudiedAt || oldC.lastStudiedAt;
+        target.lastVerifiedAt = target.lastVerifiedAt || oldC.lastVerifiedAt;
+        target.assessments = [...(target.assessments || []), ...(oldC.assessments || [])].slice(0, 50);
+        target.learningNotes = mergeLocalNotes(target.learningNotes, oldC.learningNotes);
+        state.verifications = state.verifications.map((v) =>
+          v.conceptId === oldC.id ? { ...v, conceptId: target.id } : v,
+        );
+        removedConceptIds.add(oldC.id);
+      } else if (stage1) {
         oldC.stageId = stage1.id;
       }
-      continue;
     }
 
-    if (!hasProgress) {
-      removedConceptIds.add(oldC.id);
-      continue;
+    if (removedConceptIds.size > 0) {
+      state.concepts = state.concepts.filter((c) => !removedConceptIds.has(c.id));
     }
 
-    const mappedKey = LEGACY_AI_CONCEPT_KEY_MAP[oldC.conceptKey];
-    const target = mappedKey ? conceptByKey.get(mappedKey) : undefined;
-    if (target) {
-      target.status =
-        (LOCAL_STATUS_RANK[oldC.status] || 0) > (LOCAL_STATUS_RANK[target.status] || 0)
-          ? oldC.status
-          : target.status;
-      target.actualMinutes = (target.actualMinutes || 0) + (oldC.actualMinutes || 0);
-      target.evidenceUrl = target.evidenceUrl || oldC.evidenceUrl;
-      target.evidenceNotes = target.evidenceNotes || oldC.evidenceNotes;
-      target.revisionDueDate = target.revisionDueDate || oldC.revisionDueDate;
-      target.lastStudiedAt = target.lastStudiedAt || oldC.lastStudiedAt;
-      target.lastVerifiedAt = target.lastVerifiedAt || oldC.lastVerifiedAt;
-      target.assessments = [...(target.assessments || []), ...(oldC.assessments || [])].slice(0, 50);
-      target.learningNotes = mergeLocalNotes(target.learningNotes, oldC.learningNotes);
-      state.verifications = state.verifications.map((v) =>
-        v.conceptId === oldC.id ? { ...v, conceptId: target.id } : v,
-      );
-      removedConceptIds.add(oldC.id);
-    } else if (stage1) {
-      oldC.stageId = stage1.id;
-    }
+    const activeStageIds = new Set(
+      state.concepts.filter((c) => c.goalId === targetGoal.id).map((c) => c.stageId),
+    );
+    state.stages = state.stages.filter(
+      (s) => s.goalId !== targetGoal.id || newStageKeys.has(s.stageKey) || activeStageIds.has(s.id),
+    );
   }
 
-  if (removedConceptIds.size > 0) {
-    state.concepts = state.concepts.filter((c) => !removedConceptIds.has(c.id));
-  }
+  recalcLocal(state, targetGoal.id);
+  return true;
+}
 
-  const activeStageIds = new Set(
-    state.concepts.filter((c) => c.goalId === aiGoal.id).map((c) => c.stageId),
-  );
-  state.stages = state.stages.filter(
-    (s) => s.goalId !== aiGoal.id || newStageKeys.has(s.stageKey) || activeStageIds.has(s.id),
-  );
+function syncAiEngineerRoadmapLocal(state: PersonalGoalsState): boolean {
+  const prevVersion = state.aiRoadmapSeedVersion ?? 1;
+  if (prevVersion >= LOCAL_AI_ROADMAP_SEED_VERSION) return false;
 
-  recalcLocal(state, aiGoal.id);
+  syncGoalRoadmapLocal(state, GOAL_AI_ENGINEER_ROADMAP, {
+    legacyDescriptions: [
+      'Develop the knowledge and practical skills needed to build, evaluate, and deploy real AI applications.',
+      'Complete 17-stage AI Engineering curriculum covering Python/Data Science, ML/DL math, LLM internals, Transformers, Prompt/Context Engineering, RAG, Fine-tuning & RL alignment, LLM Inference Engineering, Agents, Evals & Security, AI System Design, Tools, From-Scratch Builds, and Research Papers.',
+    ],
+    legacyKeyMap: LEGACY_AI_CONCEPT_KEY_MAP,
+    pruneUntouched: prevVersion < 2,
+  });
+
+  syncGoalRoadmapLocal(state, GOAL_FULLSTACK_ROADMAP, {
+    legacyDescriptions: [
+      'Independently build complete, professional web applications using the MERN stack and essential web technologies.',
+    ],
+    pruneUntouched: false,
+  });
+
   state.aiRoadmapSeedVersion = LOCAL_AI_ROADMAP_SEED_VERSION;
   return true;
 }

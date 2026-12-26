@@ -1598,17 +1598,18 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                                       Outcome: {c.expectedOutcome}
                                     </p>
                                     {(c.conceptKey.startsWith('ai-p-') ||
+                                      c.conceptKey.startsWith('fs-cp-') ||
                                       c.conceptKey.startsWith('ai-rp-') ||
                                       (c.prerequisites && c.prerequisites.length > 0) ||
                                       c.evidenceUrl ||
                                       c.learningNotes?.whatILearned?.trim()) && (
                                       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs font-medium text-[#58635A] dark:text-[#9AA39C] pt-0.5">
-                                        {c.conceptKey.startsWith('ai-p-') && (() => {
+                                        {(c.conceptKey.startsWith('ai-p-') || c.conceptKey.startsWith('fs-cp-')) && (() => {
                                           const totalM = Math.max(1, (c.exercises || []).length);
                                           const doneM = Object.values(c.dsaStats?.milestoneChecks || {}).filter(Boolean).length;
                                           return (
                                             <span className="text-[#3E6E00] dark:text-[#B9FF62] font-semibold">
-                                              Project Milestones: {doneM}/{totalM}
+                                              {c.conceptKey.startsWith('fs-cp-') ? 'Checkpoint' : 'Project'} Milestones: {doneM}/{totalM}
                                             </span>
                                           );
                                         })()}

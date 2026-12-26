@@ -12,11 +12,15 @@ import {
   profiles,
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
-import { FIVE_PERSONAL_GOALS } from '../data/personalGoals/index.ts';
+import {
+  FIVE_PERSONAL_GOALS,
+  GOAL_FULLSTACK_ROADMAP,
+} from '../data/personalGoals/index.ts';
 import {
   GOAL_AI_ENGINEER_ROADMAP,
   LEGACY_AI_CONCEPT_KEY_MAP,
 } from '../data/personalGoals/aiEngineerRoadmap.ts';
+import type { PersonalGoalTemplate } from '../types/personalGoals.ts';
 import {
   evaluateDoneVerification,
   getTodayInTimezone,
@@ -91,7 +95,7 @@ function serializeConcept(row: typeof goalConcepts.$inferSelect): GoalConceptRec
   };
 }
 
-const CURRENT_GOAL_SEED_VERSION = 2;
+const CURRENT_GOAL_SEED_VERSION = 3;
 
 const STATUS_RANK: Record<string, number> = {
   'Not Started': 0,
@@ -125,26 +129,29 @@ function mergeNotesRecords(
   };
 }
 
-async function syncAiEngineerRoadmapPg(
+async function syncGoalRoadmapFromTemplatePg(
   userId: string,
-  aiGoalRow: typeof careerGoals.$inferSelect,
+  goalRow: typeof careerGoals.$inferSelect,
+  tpl: PersonalGoalTemplate,
+  opts: {
+    legacyDescriptions?: string[];
+    legacyKeyMap?: Record<string, string>;
+    pruneUntouched?: boolean;
+  } = {},
 ): Promise<void> {
-  const tpl = GOAL_AI_ENGINEER_ROADMAP;
+  const { legacyDescriptions = [], legacyKeyMap = {}, pruneUntouched = false } = opts;
 
-  if (
-    aiGoalRow.description ===
-    'Develop the knowledge and practical skills needed to build, evaluate, and deploy real AI applications.'
-  ) {
+  if (legacyDescriptions.includes(goalRow.description)) {
     await db
       .update(careerGoals)
       .set({ description: tpl.description, updatedAt: new Date() })
-      .where(and(eq(careerGoals.id, aiGoalRow.id), eq(careerGoals.userId, userId)));
+      .where(and(eq(careerGoals.id, goalRow.id), eq(careerGoals.userId, userId)));
   }
 
   const existingStages = await db
     .select()
     .from(goalRoadmapStages)
-    .where(and(eq(goalRoadmapStages.userId, userId), eq(goalRoadmapStages.goalId, aiGoalRow.id)));
+    .where(and(eq(goalRoadmapStages.userId, userId), eq(goalRoadmapStages.goalId, goalRow.id)));
   const stageByKey = new Map(existingStages.map((s) => [s.stageKey, s]));
   const newStageKeys = new Set(tpl.stages.map((s) => s.stageKey));
 
@@ -166,7 +173,7 @@ async function syncAiEngineerRoadmapPg(
         .insert(goalRoadmapStages)
         .values({
           userId,
-          goalId: aiGoalRow.id,
+          goalId: goalRow.id,
           stageKey: st.stageKey,
           stageNumber: st.stageNumber,
           title: st.title,
@@ -181,7 +188,7 @@ async function syncAiEngineerRoadmapPg(
         const [refetched] = await db
           .select()
           .from(goalRoadmapStages)
-          .where(and(eq(goalRoadmapStages.goalId, aiGoalRow.id), eq(goalRoadmapStages.stageKey, st.stageKey)))
+          .where(and(eq(goalRoadmapStages.goalId, goalRow.id), eq(goalRoadmapStages.stageKey, st.stageKey)))
           .limit(1);
         if (refetched) stageByKey.set(st.stageKey, refetched);
       }
@@ -191,7 +198,7 @@ async function syncAiEngineerRoadmapPg(
   const existingConcepts = await db
     .select()
     .from(goalConcepts)
-    .where(and(eq(goalConcepts.userId, userId), eq(goalConcepts.goalId, aiGoalRow.id)));
+    .where(and(eq(goalConcepts.userId, userId), eq(goalConcepts.goalId, goalRow.id)));
   const conceptByKey = new Map(existingConcepts.map((c) => [c.conceptKey, c]));
   const newConceptKeys = new Set<string>();
 
@@ -221,7 +228,7 @@ async function syncAiEngineerRoadmapPg(
           .insert(goalConcepts)
           .values({
             userId,
-            goalId: aiGoalRow.id,
+            goalId: goalRow.id,
             stageId: stageRow.id,
             conceptKey: ct.conceptKey,
             title: ct.title,
@@ -283,15 +290,16 @@ async function syncAiEngineerRoadmapPg(
       continue;
     }
 
-    if (!hasProgress) {
-      await db
-        .delete(goalConcepts)
-        .where(and(eq(goalConcepts.id, oldConcept.id), eq(goalConcepts.userId, userId)));
-      continue;
-    }
+    if (pruneUntouched) {
+      if (!hasProgress) {
+        await db
+          .delete(goalConcepts)
+          .where(and(eq(goalConcepts.id, oldConcept.id), eq(goalConcepts.userId, userId)));
+        continue;
+      }
 
-    const mappedKey = LEGACY_AI_CONCEPT_KEY_MAP[oldConcept.conceptKey];
-    const target = mappedKey ? conceptByKey.get(mappedKey) : undefined;
+      const mappedKey = legacyKeyMap[oldConcept.conceptKey];
+      const target = mappedKey ? conceptByKey.get(mappedKey) : undefined;
     if (target) {
       const winnerStatus =
         (STATUS_RANK[oldConcept.status] || 0) > (STATUS_RANK[target.status] || 0)
@@ -335,29 +343,32 @@ async function syncAiEngineerRoadmapPg(
       await db
         .delete(goalConcepts)
         .where(and(eq(goalConcepts.id, oldConcept.id), eq(goalConcepts.userId, userId)));
-    } else if (stage1Row) {
+    } else if (pruneUntouched && stage1Row) {
       await db
         .update(goalConcepts)
         .set({ stageId: stage1Row.id, updatedAt: new Date() })
         .where(and(eq(goalConcepts.id, oldConcept.id), eq(goalConcepts.userId, userId)));
     }
-  }
-
-  const remainingConcepts = await db
-    .select({ stageId: goalConcepts.stageId })
-    .from(goalConcepts)
-    .where(and(eq(goalConcepts.userId, userId), eq(goalConcepts.goalId, aiGoalRow.id)));
-  const activeStageIds = new Set(remainingConcepts.map((r) => r.stageId));
-
-  for (const oldStage of existingStages) {
-    if (!newStageKeys.has(oldStage.stageKey) && !activeStageIds.has(oldStage.id)) {
-      await db
-        .delete(goalRoadmapStages)
-        .where(and(eq(goalRoadmapStages.id, oldStage.id), eq(goalRoadmapStages.userId, userId)));
     }
   }
 
-  await recalcGoalProgress(userId, aiGoalRow.id);
+  if (pruneUntouched) {
+    const remainingConcepts = await db
+      .select({ stageId: goalConcepts.stageId })
+      .from(goalConcepts)
+      .where(and(eq(goalConcepts.userId, userId), eq(goalConcepts.goalId, goalRow.id)));
+    const activeStageIds = new Set(remainingConcepts.map((r) => r.stageId));
+
+    for (const oldStage of existingStages) {
+      if (!newStageKeys.has(oldStage.stageKey) && !activeStageIds.has(oldStage.id)) {
+        await db
+          .delete(goalRoadmapStages)
+          .where(and(eq(goalRoadmapStages.id, oldStage.id), eq(goalRoadmapStages.userId, userId)));
+      }
+    }
+  }
+
+  await recalcGoalProgress(userId, goalRow.id);
 }
 
 /**
@@ -491,9 +502,27 @@ async function ensurePersonalGoalsSeeded(userId: string): Promise<void> {
     }
   }
 
+  const prevSeedVersion = profileRow?.goalSeedVersion ?? 0;
   const aiGoalRow = byKey.get('goal-ai-engineer');
-  if (aiGoalRow && (!profileRow || profileRow.goalSeedVersion < 2)) {
-    await syncAiEngineerRoadmapPg(userId, aiGoalRow);
+  if (aiGoalRow && prevSeedVersion < 3) {
+    await syncGoalRoadmapFromTemplatePg(userId, aiGoalRow, GOAL_AI_ENGINEER_ROADMAP, {
+      legacyDescriptions: [
+        'Develop the knowledge and practical skills needed to build, evaluate, and deploy real AI applications.',
+        'Complete 17-stage AI Engineering curriculum covering Python/Data Science, ML/DL math, LLM internals, Transformers, Prompt/Context Engineering, RAG, Fine-tuning & RL alignment, LLM Inference Engineering, Agents, Evals & Security, AI System Design, Tools, From-Scratch Builds, and Research Papers.',
+      ],
+      legacyKeyMap: LEGACY_AI_CONCEPT_KEY_MAP,
+      pruneUntouched: prevSeedVersion < 2,
+    });
+  }
+
+  const fsGoalRow = byKey.get('goal-fullstack-dev');
+  if (fsGoalRow && prevSeedVersion < 3) {
+    await syncGoalRoadmapFromTemplatePg(userId, fsGoalRow, GOAL_FULLSTACK_ROADMAP, {
+      legacyDescriptions: [
+        'Independently build complete, professional web applications using the MERN stack and essential web technologies.',
+      ],
+      pruneUntouched: false,
+    });
   }
 
   await db

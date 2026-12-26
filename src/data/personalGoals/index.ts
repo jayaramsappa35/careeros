@@ -3,6 +3,10 @@ import { GOAL_AI_ENGINEER_ROADMAP } from './aiEngineerRoadmap.ts';
 import { EXTRA_AI_FS_CONCEPTS } from './extraAiFs.ts';
 import { EXTRA_DSA_COMM_EAI_CONCEPTS } from './extraDsaCommEai.ts';
 import { GOAL_SYSTEM_DESIGN } from './systemDesignGoal.ts';
+import {
+  FS_PDF_CONCEPT_ADDITIONS,
+  FS_PDF_DEVOPS_STAGES,
+} from './fullStackPdfAdditions.ts';
 
 function c(
   conceptKey: string,
@@ -52,7 +56,7 @@ export const GOAL_FULLSTACK_DEV: PersonalGoalTemplate = {
   goalKey: 'goal-fullstack-dev',
   title: 'Become a Full-Stack Developer',
   description:
-    'Independently build complete, professional web applications using the MERN stack and essential web technologies.',
+    'Independently build, test, secure, deploy, and operate complete web applications—covering HTML, CSS, JavaScript, TypeScript, React, Tailwind CSS, Git/GitHub, Node.js, Express, PostgreSQL, MongoDB, JWT, Redis, Linux, AWS, CI/CD, Ansible, and Terraform with hands-on checkpoints.',
   category: 'Personal Goal',
   priority: 'Critical',
   stages: [
@@ -1292,10 +1296,21 @@ export const GOAL_ESSENTIAL_AI: PersonalGoalTemplate = {
   ],
 };
 
-const EXTRA_BY_STAGE: Record<string, ConceptTemplate[]> = {
-  ...EXTRA_AI_FS_CONCEPTS,
-  ...EXTRA_DSA_COMM_EAI_CONCEPTS,
-};
+const EXTRA_BY_STAGE: Record<string, ConceptTemplate[]> = {};
+for (const source of [
+  EXTRA_AI_FS_CONCEPTS,
+  EXTRA_DSA_COMM_EAI_CONCEPTS,
+  FS_PDF_CONCEPT_ADDITIONS,
+]) {
+  for (const [stageKey, list] of Object.entries(source)) {
+    const existing = EXTRA_BY_STAGE[stageKey] || [];
+    const seen = new Set(existing.map((item) => item.conceptKey));
+    EXTRA_BY_STAGE[stageKey] = [
+      ...existing,
+      ...list.filter((item) => !seen.has(item.conceptKey)),
+    ];
+  }
+}
 
 function enrichGoal(goal: PersonalGoalTemplate): PersonalGoalTemplate {
   return {
@@ -1312,9 +1327,21 @@ function enrichGoal(goal: PersonalGoalTemplate): PersonalGoalTemplate {
   };
 }
 
+export const GOAL_FULLSTACK_ROADMAP: PersonalGoalTemplate = (() => {
+  const enriched = enrichGoal(GOAL_FULLSTACK_DEV);
+  const existingKeys = new Set(enriched.stages.map((s) => s.stageKey));
+  return {
+    ...enriched,
+    stages: [
+      ...enriched.stages,
+      ...FS_PDF_DEVOPS_STAGES.filter((s) => !existingKeys.has(s.stageKey)),
+    ],
+  };
+})();
+
 export const FIVE_PERSONAL_GOALS: PersonalGoalTemplate[] = [
   enrichGoal(GOAL_AI_ENGINEER),
-  enrichGoal(GOAL_FULLSTACK_DEV),
+  GOAL_FULLSTACK_ROADMAP,
   enrichGoal(GOAL_DSA_CPP),
   enrichGoal(GOAL_COMMUNICATION),
   enrichGoal(GOAL_ESSENTIAL_AI),
