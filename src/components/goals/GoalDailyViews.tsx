@@ -32,6 +32,7 @@ import type {
   GoalDailyLogRecord,
   GoalDailyPlanItem,
   GoalDailyPlanRecord,
+  GoalRoadmapStageRecord,
   GoalVerificationRecord,
   PersonalGoalRecord,
 } from '../../types/personalGoals.ts';
@@ -40,12 +41,16 @@ import { Field, PrimaryButton, SecondaryButton, inputClass, textareaClass } from
 // ── DAILY PLAN TAB ──────────────────────────────────────────────────────────
 export function GoalDailyPlanTab({
   insights,
+  concepts = [],
+  stages = [],
   dailyLogs,
   dailyPlan,
   onSavePlan,
   onOpenConcept,
 }: {
   insights: GoalInsightSummary[];
+  concepts?: GoalConceptRecord[];
+  stages?: GoalRoadmapStageRecord[];
   dailyLogs: GoalDailyLogRecord[];
   dailyPlan: GoalDailyPlanRecord | null;
   onSavePlan: (plan: GoalDailyPlanRecord) => Promise<void>;
@@ -75,7 +80,13 @@ export function GoalDailyPlanTab({
       setItems(dailyPlan.items);
       setNotes(dailyPlan.notes || '');
     } else if (insights.length > 0 && items.length === 0) {
-      const auto = generateSmartDailyPlan({ insights, availableMinutes: availMins, previousLogs: dailyLogs });
+      const auto = generateSmartDailyPlan({
+        insights,
+        availableMinutes: availMins,
+        previousLogs: dailyLogs,
+        concepts,
+        stages,
+      });
       setItems(auto);
       onSavePlan({
         planDate: today,
@@ -121,6 +132,8 @@ export function GoalDailyPlanTab({
       insights,
       availableMinutes: availMins,
       previousLogs: dailyLogs,
+      concepts,
+      stages,
     });
     setItems(generated);
     await persist(generated);
@@ -222,6 +235,8 @@ export function GoalDailyPlanTab({
                       insights,
                       availableMinutes: preset,
                       previousLogs: dailyLogs,
+                      concepts,
+                      stages,
                     });
                     setItems(generated);
                     await persist(generated, preset);

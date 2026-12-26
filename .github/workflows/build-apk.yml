@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - main
+    paths:
+      - 'android/**'
+      - 'capacitor.config.ts'
+      - 'package.json'
+      - '.github/workflows/build-apk.yml'
     tags:
       - 'v*'
   pull_request:
@@ -34,6 +39,9 @@ jobs:
     timeout-minutes: 25
     env:
       VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+      VITE_GITHUB_REPOSITORY: ${{ github.repository }}
+      VITE_APP_COMMIT_SHA: ${{ github.sha }}
+      VITE_OTA_MANIFEST_URL: ${{ vars.VITE_OTA_MANIFEST_URL }}
 
     steps:
       - name: Checkout repository
@@ -75,7 +83,9 @@ jobs:
         run: npm run lint
 
       - name: Build offline-first web bundle
-        run: npm run build
+        run: |
+          export VITE_APP_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          npm run build
 
       - name: Ensure Capacitor Android project exists
         run: |
@@ -821,6 +831,381 @@ jobs:
           `.replace(/^          /gm, '');
               fs.writeFileSync(popupPluginPath, popupPluginJava, 'utf8');
 
+              const liveUpdatePluginPath = path.join(pluginDir, 'CareerOSLiveUpdatePlugin.java');
+              const liveUpdatePluginJava = `package ${pkgName};
+
+          import android.app.Activity;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageInfo;
+          import android.os.Build;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import com.getcapacitor.plugin.WebView;
+          import java.io.BufferedInputStream;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.security.MessageDigest;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          import java.util.zip.ZipEntry;
+          import java.util.zip.ZipInputStream;
+
+          @CapacitorPlugin(name = "CareerOSLiveUpdate")
+          public class CareerOSLiveUpdatePlugin extends Plugin {
+              public static final String PREFS_NAME = "careeros_live_update_prefs";
+              public static final int NATIVE_VERSION = 1;
+              private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+              private static final int MAX_FAILED_BOOTS = 2;
+
+              private static long getAppVersionCode(Context ctx) {
+                  try {
+                      PackageInfo info = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                          return info.getLongVersionCode();
+                      }
+                      return info.versionCode;
+                  } catch (Exception e) {
+                      return 1L;
+                  }
+              }
+
+              private static void deleteRecursive(File target) {
+                  if (target == null || !target.exists()) return;
+                  if (target.isDirectory()) {
+                      File[] children = target.listFiles();
+                      if (children != null) {
+                          for (File child : children) {
+                              deleteRecursive(child);
+                          }
+                      }
+                  }
+                  target.delete();
+              }
+
+              public static void guardBootOrRollback(Context ctx) {
+                  SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                  SharedPreferences capPrefs = ctx.getSharedPreferences(WebView.WEBVIEW_PREFS_NAME, Activity.MODE_PRIVATE);
+
+                  long currentCode = getAppVersionCode(ctx);
+                  long lastCode = prefs.getLong("last_apk_version_code", -1L);
+                  if (lastCode != currentCode) {
+                      // Fresh APK binary installed: prefer the newly built-in bundle until next OTA update
+                      capPrefs.edit().remove(WebView.CAP_SERVER_PATH).apply();
+                      deleteRecursive(new File(ctx.getFilesDir(), "ota_bundles"));
+                      prefs.edit()
+                          .putLong("last_apk_version_code", currentCode)
+                          .putString("active_source", "builtin")
+                          .putString("active_version", "builtin")
+                          .putString("active_commit_sha", "")
+                          .putString("active_built_at", "")
+                          .putString("active_bundle_dir", "")
+                          .putInt("boot_attempt_count", 0)
+                          .putBoolean("pending_restart", false)
+                          .apply();
+                      return;
+                  }
+
+                  String source = prefs.getString("active_source", "builtin");
+                  String bundleDir = prefs.getString("active_bundle_dir", "");
+                  if (!"ota".equals(source)) return;
+
+                  if (bundleDir == null || bundleDir.isEmpty() || !new File(bundleDir, "index.html").exists()) {
+                      capPrefs.edit().remove(WebView.CAP_SERVER_PATH).apply();
+                      prefs.edit()
+                          .putString("active_source", "builtin")
+                          .putString("active_bundle_dir", "")
+                          .putInt("boot_attempt_count", 0)
+                          .apply();
+                      return;
+                  }
+
+                  int attempts = prefs.getInt("boot_attempt_count", 0) + 1;
+                  if (attempts > MAX_FAILED_BOOTS) {
+                      // Auto-recover to built-in APK bundle if OTA bundle fails to boot twice in a row
+                      capPrefs.edit().remove(WebView.CAP_SERVER_PATH).apply();
+                      deleteRecursive(new File(bundleDir));
+                      prefs.edit()
+                          .putString("active_source", "builtin")
+                          .putString("active_version", "builtin")
+                          .putString("active_commit_sha", "")
+                          .putString("active_built_at", "")
+                          .putString("active_bundle_dir", "")
+                          .putInt("boot_attempt_count", 0)
+                          .putBoolean("pending_restart", false)
+                          .apply();
+                  } else {
+                      prefs.edit().putInt("boot_attempt_count", attempts).apply();
+                  }
+              }
+
+              private static String computeSha256Hex(File file) throws Exception {
+                  MessageDigest md = MessageDigest.getInstance("SHA-256");
+                  try (InputStream is = new BufferedInputStream(new FileInputStream(file))) {
+                      byte[] buf = new byte[8192];
+                      int n;
+                      while ((n = is.read(buf)) != -1) {
+                          md.update(buf, 0, n);
+                      }
+                  }
+                  byte[] digest = md.digest();
+                  StringBuilder sb = new StringBuilder(digest.length * 2);
+                  for (byte b : digest) {
+                      sb.append(String.format("%02x", b));
+                  }
+                  return sb.toString();
+              }
+
+              private static void downloadWithRedirects(String urlStr, File destFile) throws IOException {
+                  String currentUrl = urlStr;
+                  for (int hop = 0; hop < 6; hop++) {
+                      URL url = new URL(currentUrl);
+                      if (!"https".equalsIgnoreCase(url.getProtocol())) {
+                          throw new IOException("Only HTTPS update bundles are allowed.");
+                      }
+                      HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                      conn.setInstanceFollowRedirects(false);
+                      conn.setConnectTimeout(15000);
+                      conn.setReadTimeout(45000);
+                      conn.setRequestProperty("User-Agent", "CareerOS-Android-OTA/1.0");
+                      conn.setRequestProperty("Cache-Control", "no-cache");
+                      int code = conn.getResponseCode();
+                      if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                          code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                          code == HttpURLConnection.HTTP_SEE_OTHER ||
+                          code == 307 || code == 308) {
+                          String location = conn.getHeaderField("Location");
+                          conn.disconnect();
+                          if (location == null || location.isEmpty()) {
+                              throw new IOException("Redirect without Location header.");
+                          }
+                          currentUrl = new URL(url, location).toString();
+                          continue;
+                      }
+                      if (code < 200 || code >= 300) {
+                          conn.disconnect();
+                          throw new IOException("Bundle download failed (HTTP " + code + ").");
+                      }
+                      try (InputStream in = new BufferedInputStream(conn.getInputStream());
+                           FileOutputStream out = new FileOutputStream(destFile)) {
+                          byte[] buf = new byte[16384];
+                          int len;
+                          while ((len = in.read(buf)) != -1) {
+                              out.write(buf, 0, len);
+                          }
+                      } finally {
+                          conn.disconnect();
+                      }
+                      return;
+                  }
+                  throw new IOException("Too many redirects while downloading update bundle.");
+              }
+
+              private static void unzipSafely(File zipFile, File targetDir) throws IOException {
+                  if (!targetDir.exists() && !targetDir.mkdirs()) {
+                      throw new IOException("Could not create OTA target directory.");
+                  }
+                  String canonicalRoot = targetDir.getCanonicalPath() + File.separator;
+                  try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile)))) {
+                      ZipEntry entry;
+                      byte[] buf = new byte[16384];
+                      while ((entry = zis.getNextEntry()) != null) {
+                          File outFile = new File(targetDir, entry.getName());
+                          String canonicalOut = outFile.getCanonicalPath();
+                          if (!canonicalOut.startsWith(canonicalRoot) && !canonicalOut.equals(targetDir.getCanonicalPath())) {
+                              throw new IOException("Blocked unsafe zip entry path.");
+                          }
+                          if (entry.isDirectory()) {
+                              if (!outFile.exists() && !outFile.mkdirs()) {
+                                  throw new IOException("Could not create directory: " + entry.getName());
+                              }
+                          } else {
+                              File parent = outFile.getParentFile();
+                              if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                                  throw new IOException("Could not create parent directory.");
+                              }
+                              try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                                  int len;
+                                  while ((len = zis.read(buf)) != -1) {
+                                      fos.write(buf, 0, len);
+                                  }
+                              }
+                          }
+                          zis.closeEntry();
+                      }
+                  }
+              }
+
+              @PluginMethod
+              public void getCurrentBundle(PluginCall call) {
+                  SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                  JSObject ret = new JSObject();
+                  ret.put("source", prefs.getString("active_source", "builtin"));
+                  ret.put("version", prefs.getString("active_version", "builtin"));
+                  ret.put("commitSha", prefs.getString("active_commit_sha", ""));
+                  ret.put("builtAt", prefs.getString("active_built_at", ""));
+                  ret.put("activePath", prefs.getString("active_bundle_dir", ""));
+                  ret.put("pendingRestart", prefs.getBoolean("pending_restart", false));
+                  ret.put("nativeVersion", NATIVE_VERSION);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void markBundleHealthy(PluginCall call) {
+                  SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                  prefs.edit()
+                      .putInt("boot_attempt_count", 0)
+                      .putBoolean("pending_restart", false)
+                      .apply();
+                  JSObject ret = new JSObject();
+                  ret.put("ok", true);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void applyPending(PluginCall call) {
+                  SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                  String path = prefs.getString("active_bundle_dir", "");
+                  JSObject ret = new JSObject();
+                  if (path != null && !path.isEmpty() && new File(path, "index.html").exists()) {
+                      prefs.edit().putBoolean("pending_restart", false).putInt("boot_attempt_count", 0).apply();
+                      final String finalPath = path;
+                      getActivity().runOnUiThread(() -> getBridge().setServerBasePath(finalPath));
+                      ret.put("applied", true);
+                  } else {
+                      ret.put("applied", false);
+                  }
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void resetToBuiltin(PluginCall call) {
+                  Context ctx = getContext();
+                  SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                  SharedPreferences capPrefs = ctx.getSharedPreferences(WebView.WEBVIEW_PREFS_NAME, Activity.MODE_PRIVATE);
+                  capPrefs.edit().remove(WebView.CAP_SERVER_PATH).apply();
+                  deleteRecursive(new File(ctx.getFilesDir(), "ota_bundles"));
+                  prefs.edit()
+                      .putString("active_source", "builtin")
+                      .putString("active_version", "builtin")
+                      .putString("active_commit_sha", "")
+                      .putString("active_built_at", "")
+                      .putString("active_bundle_dir", "")
+                      .putInt("boot_attempt_count", 0)
+                      .putBoolean("pending_restart", false)
+                      .apply();
+                  getActivity().runOnUiThread(() -> getBridge().setServerAssetPath("public"));
+                  JSObject ret = new JSObject();
+                  ret.put("reset", true);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void downloadAndApply(PluginCall call) {
+                  String bundleUrl = call.getString("bundleUrl", "");
+                  String expectedSha = call.getString("sha256", "");
+                  String version = call.getString("version", "");
+                  String commitSha = call.getString("commitSha", "");
+                  String builtAt = call.getString("builtAt", "");
+                  boolean reloadNow = Boolean.TRUE.equals(call.getBoolean("reloadNow", true));
+
+                  if (bundleUrl == null || !bundleUrl.startsWith("https://")) {
+                      call.reject("Bundle URL must use HTTPS.");
+                      return;
+                  }
+                  if (expectedSha == null || expectedSha.trim().length() != 64) {
+                      call.reject("Invalid SHA-256 checksum in update manifest.");
+                      return;
+                  }
+
+                  final Context ctx = getContext();
+                  final String cleanSha = expectedSha.trim().toLowerCase();
+                  final String safeCommit = commitSha == null ? "" : commitSha.trim();
+                  final String shortTag = safeCommit.length() >= 7 ? safeCommit.substring(0, 7) : "ota";
+
+                  EXECUTOR.execute(() -> {
+                      File stagingDir = new File(ctx.getFilesDir(), "ota_staging");
+                      File zipFile = new File(stagingDir, "bundle.zip");
+                      File bundlesRoot = new File(ctx.getFilesDir(), "ota_bundles");
+                      File newBundleDir = new File(bundlesRoot, shortTag + "-" + System.currentTimeMillis());
+
+                      try {
+                          if (!stagingDir.exists()) stagingDir.mkdirs();
+                          downloadWithRedirects(bundleUrl, zipFile);
+
+                          String actualSha = computeSha256Hex(zipFile).toLowerCase();
+                          if (!actualSha.equals(cleanSha)) {
+                              zipFile.delete();
+                              call.reject("Update checksum mismatch — download aborted for safety.");
+                              return;
+                          }
+
+                          unzipSafely(zipFile, newBundleDir);
+                          zipFile.delete();
+
+                          File indexHtml = new File(newBundleDir, "index.html");
+                          if (!indexHtml.exists()) {
+                              deleteRecursive(newBundleDir);
+                              call.reject("Downloaded bundle does not contain index.html.");
+                              return;
+                          }
+
+                          String absPath = newBundleDir.getAbsolutePath();
+                          SharedPreferences capPrefs = ctx.getSharedPreferences(WebView.WEBVIEW_PREFS_NAME, Activity.MODE_PRIVATE);
+                          capPrefs.edit().putString(WebView.CAP_SERVER_PATH, absPath).apply();
+
+                          SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                          prefs.edit()
+                              .putLong("last_apk_version_code", getAppVersionCode(ctx))
+                              .putString("active_source", "ota")
+                              .putString("active_version", version == null || version.isEmpty() ? shortTag : version)
+                              .putString("active_commit_sha", safeCommit)
+                              .putString("active_built_at", builtAt == null ? "" : builtAt)
+                              .putString("active_bundle_dir", absPath)
+                              .putInt("boot_attempt_count", 0)
+                              .putBoolean("pending_restart", !reloadNow)
+                              .apply();
+
+                          // Remove older OTA bundles to keep device storage lean
+                          File[] existingDirs = bundlesRoot.listFiles();
+                          if (existingDirs != null) {
+                              for (File dir : existingDirs) {
+                                  if (!dir.getAbsolutePath().equals(absPath)) {
+                                      deleteRecursive(dir);
+                                  }
+                              }
+                          }
+
+                          JSObject ret = new JSObject();
+                          ret.put("applied", true);
+                          ret.put("reloading", reloadNow);
+                          ret.put("version", version == null || version.isEmpty() ? shortTag : version);
+                          ret.put("commitSha", safeCommit);
+                          ret.put("activePath", absPath);
+                          call.resolve(ret);
+
+                          if (reloadNow) {
+                              getActivity().runOnUiThread(() -> getBridge().setServerBasePath(absPath));
+                          }
+                      } catch (Exception e) {
+                          deleteRecursive(newBundleDir);
+                          if (zipFile.exists()) zipFile.delete();
+                          call.reject("Live update failed: " + (e.getMessage() != null ? e.getMessage() : "unknown error"));
+                      }
+                  });
+              }
+          }
+          `.replace(/^          /gm, '');
+              fs.writeFileSync(liveUpdatePluginPath, liveUpdatePluginJava, 'utf8');
+
               // Wire MainActivity lifecycle & intent bridge
               if (!mainActivity.includes('CareerOSHourlyPopupPlugin.class')) {
                 const extraImports = [
@@ -896,12 +1281,12 @@ jobs:
                 if (mainActivity.includes('super.onCreate(savedInstanceState);')) {
                   mainActivity = mainActivity.replace(
                     'super.onCreate(savedInstanceState);',
-                    'registerPlugin(CareerOSUsageStatsPlugin.class);\n        registerPlugin(CareerOSHourlyPopupPlugin.class);\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {\n            setShowWhenLocked(true);\n            setTurnScreenOn(true);\n        }\n        super.onCreate(savedInstanceState);\n        recordLaunchIntent(getIntent());',
+                    'registerPlugin(CareerOSUsageStatsPlugin.class);\n        registerPlugin(CareerOSHourlyPopupPlugin.class);\n        registerPlugin(CareerOSLiveUpdatePlugin.class);\n        CareerOSLiveUpdatePlugin.guardBootOrRollback(this);\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {\n            setShowWhenLocked(true);\n            setTurnScreenOn(true);\n        }\n        super.onCreate(savedInstanceState);\n        recordLaunchIntent(getIntent());',
                   );
                 } else {
                   mainActivity = mainActivity.replace(
                     /public class MainActivity extends BridgeActivity\s*\{/,
-                    'public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(CareerOSUsageStatsPlugin.class);\n        registerPlugin(CareerOSHourlyPopupPlugin.class);\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {\n            setShowWhenLocked(true);\n            setTurnScreenOn(true);\n        }\n        super.onCreate(savedInstanceState);\n        recordLaunchIntent(getIntent());\n    }',
+                    'public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(CareerOSUsageStatsPlugin.class);\n        registerPlugin(CareerOSHourlyPopupPlugin.class);\n        registerPlugin(CareerOSLiveUpdatePlugin.class);\n        CareerOSLiveUpdatePlugin.guardBootOrRollback(this);\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {\n            setShowWhenLocked(true);\n            setTurnScreenOn(true);\n        }\n        super.onCreate(savedInstanceState);\n        recordLaunchIntent(getIntent());\n    }',
                   );
                 }
 
@@ -909,6 +1294,12 @@ jobs:
                 if (lastBrace !== -1) {
                   mainActivity = mainActivity.slice(0, lastBrace) + '\n' + lifecycleHooks + '\n}\n';
                 }
+                fs.writeFileSync(mainActivityPath, mainActivity, 'utf8');
+              } else if (!mainActivity.includes('CareerOSLiveUpdatePlugin.class')) {
+                mainActivity = mainActivity.replace(
+                  'registerPlugin(CareerOSHourlyPopupPlugin.class);',
+                  'registerPlugin(CareerOSHourlyPopupPlugin.class);\n        registerPlugin(CareerOSLiveUpdatePlugin.class);\n        CareerOSLiveUpdatePlugin.guardBootOrRollback(this);',
+                );
                 fs.writeFileSync(mainActivityPath, mainActivity, 'utf8');
               }
             }

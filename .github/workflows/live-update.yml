@@ -1,0 +1,121 @@
+name: Publish Live OTA Update (No APK Reinstall)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: live-ota-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish-ota:
+    name: Build & Publish Web Bundle to ota-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+      VITE_GITHUB_REPOSITORY: ${{ github.repository }}
+      VITE_APP_COMMIT_SHA: ${{ github.sha }}
+      VITE_OTA_MANIFEST_URL: ${{ vars.VITE_OTA_MANIFEST_URL }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '>=24.12.0 <25'
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps --no-audit --no-fund
+          else
+            npm install --legacy-peer-deps --no-audit --no-fund
+          fi
+
+      - name: Type-check application
+        run: npm run lint
+
+      - name: Build web bundle with commit metadata
+        run: |
+          export VITE_APP_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          npm run build
+
+      - name: Package zip and generate live-update.json manifest
+        run: |
+          mkdir -p ota-dist
+          (cd dist && zip -r -q ../ota-dist/careeros-web-bundle.zip .)
+          ZIP_SHA=$(sha256sum ota-dist/careeros-web-bundle.zip | awk '{print $1}')
+          ZIP_SIZE=$(stat -c%s ota-dist/careeros-web-bundle.zip)
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          COMMIT_MSG=$(git log -1 --pretty=%s | head -n1)
+          BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          BUNDLE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/ota-latest/careeros-web-bundle.zip"
+          VERSION="1.0.${GITHUB_RUN_NUMBER}"
+
+          node -e '
+            const fs = require("fs");
+            const manifest = {
+              version: process.env.VERSION,
+              commitSha: process.env.GITHUB_SHA,
+              shortSha: process.env.SHORT_SHA,
+              commitMessage: process.env.COMMIT_MSG,
+              builtAt: process.env.BUILT_AT,
+              bundleUrl: process.env.BUNDLE_URL,
+              sha256: process.env.ZIP_SHA,
+              sizeBytes: Number(process.env.ZIP_SIZE),
+              minNativeVersion: 1
+            };
+            fs.writeFileSync("ota-dist/live-update.json", JSON.stringify(manifest, null, 2));
+            console.log("Generated live-update.json:", JSON.stringify(manifest, null, 2));
+          ' \
+          VERSION="$VERSION" \
+          SHORT_SHA="$SHORT_SHA" \
+          COMMIT_MSG="$COMMIT_MSG" \
+          BUILT_AT="$BUILT_AT" \
+          BUNDLE_URL="$BUNDLE_URL" \
+          ZIP_SHA="$ZIP_SHA" \
+          ZIP_SIZE="$ZIP_SIZE"
+
+      - name: Verify zip integrity
+        run: |
+          unzip -t ota-dist/careeros-web-bundle.zip >/dev/null
+          unzip -l ota-dist/careeros-web-bundle.zip | grep -q "index.html"
+          ls -lh ota-dist/
+
+      - name: Publish rolling ota-latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          COMMIT_MSG=$(git log -1 --pretty=%s | head -n1)
+          NOTES="Live OTA web bundle for installed CareerOS Android APKs.\n\n- Commit: \`${SHORT_SHA}\` — ${COMMIT_MSG}\n- Build: \`1.0.${GITHUB_RUN_NUMBER}\`\n- Applied automatically in-app without reinstalling the APK."
+
+          if gh release view ota-latest >/dev/null 2>&1; then
+            gh release upload ota-latest \
+              ota-dist/careeros-web-bundle.zip \
+              ota-dist/live-update.json \
+              --clobber
+            gh release edit ota-latest \
+              --title "CareerOS Live OTA (Latest: ${SHORT_SHA})" \
+              --notes "$(printf '%b' "$NOTES")" \
+              --target "$GITHUB_SHA" \
+              --latest=false
+          else
+            gh release create ota-latest \
+              ota-dist/careeros-web-bundle.zip \
+              ota-dist/live-update.json \
+              --title "CareerOS Live OTA (Latest: ${SHORT_SHA})" \
+              --notes "$(printf '%b' "$NOTES")" \
+              --target "$GITHUB_SHA" \
+              --latest=false
+          fi

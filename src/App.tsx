@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { App as CapApp } from '@capacitor/app';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeProvider } from './context/ThemeContext.tsx';
 import { ToastProvider } from './context/ToastContext.tsx';
@@ -41,6 +42,14 @@ import {
   hideNativeSplash,
   isNativeCapacitorPlatform,
 } from './lib/nativeShell.ts';
+import {
+  applyPendingLiveUpdate,
+  checkForLiveUpdate,
+  downloadAndApplyLiveUpdate,
+  isNativeLiveUpdateSupported,
+  markLiveBundleHealthy,
+  shortCommit,
+} from './lib/liveUpdate.ts';
 import { registerSW } from 'virtual:pwa-register';
 
 function NativeShellBridge() {
@@ -86,6 +95,7 @@ function AppShell() {
   const { user, loading } = useAuth();
   const location = useLocation();
   const [refreshKey, setRefreshKey] = useState(0);
+  const [otaReady, setOtaReady] = useState<{ shortSha: string; commitMessage?: string } | null>(null);
   const bump = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   useEffect(() => {
@@ -93,6 +103,61 @@ function AppShell() {
     if (import.meta.env.PROD && !isNativeCapacitorPlatform()) {
       registerSW({ immediate: true });
     }
+    if (isNativeLiveUpdateSupported()) {
+      // Confirm this bundle rendered cleanly so the rollback guard keeps it active
+      markLiveBundleHealthy().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isNativeLiveUpdateSupported()) return;
+    let cancelled = false;
+    let running = false;
+
+    const runSilentOtaCheck = async () => {
+      if (running || cancelled || !navigator.onLine) return;
+      running = true;
+      try {
+        const result = await checkForLiveUpdate({ respectThrottle: true });
+        if (cancelled) return;
+        if (result.hasUpdate && result.latest) {
+          const applied = await downloadAndApplyLiveUpdate(result.latest, false);
+          if (!cancelled && applied.applied) {
+            setOtaReady({
+              shortSha: shortCommit(result.latest.commitSha),
+              commitMessage: result.latest.commitMessage,
+            });
+          }
+        } else if (result.current.pendingRestart) {
+          setOtaReady({
+            shortSha: result.current.shortSha,
+          });
+        }
+      } catch {
+        // Silent background check: ignore network/private-repo errors cleanly
+      } finally {
+        running = false;
+      }
+    };
+
+    const timer = window.setTimeout(runSilentOtaCheck, 3500);
+    let handle: { remove: () => Promise<void> } | null = null;
+    CapApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) {
+        runSilentOtaCheck();
+      }
+    })
+      .then((h) => {
+        if (cancelled) h.remove().catch(() => {});
+        else handle = h;
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      handle?.remove().catch(() => {});
+    };
   }, []);
 
   useEffect(() => {
@@ -161,6 +226,37 @@ function AppShell() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </ErrorBoundary>
+      {otaReady && (
+        <div className="fixed bottom-20 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-sm z-50 rounded-2xl bg-[#101412] text-[#F4F6F4] border border-[#B9FF62]/45 shadow-2xl px-4 py-3 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-[#B9FF62]">
+              Update ready ({otaReady.shortSha})
+            </div>
+            <div className="text-[11px] text-[#C5CFC7] truncate">
+              {otaReady.commitMessage || 'Latest GitHub build downloaded — no reinstall needed.'}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                applyPendingLiveUpdate().catch(() => {});
+              }}
+              className="px-3 py-1.5 rounded-xl bg-[#B9FF62] text-[#0B0D0C] text-xs font-bold cursor-pointer hover:bg-[#a9f24e] transition"
+            >
+              Reload
+            </button>
+            <button
+              type="button"
+              onClick={() => setOtaReady(null)}
+              className="px-2 py-1.5 rounded-xl text-xs text-[#9AA39C] hover:text-white cursor-pointer"
+              aria-label="Dismiss update banner"
+            >
+              Later
+            </button>
+          </div>
+        </div>
+      )}
     </Layout>
   );
 }

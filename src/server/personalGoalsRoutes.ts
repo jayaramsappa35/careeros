@@ -14,6 +14,10 @@ import {
 import type { AuthRequest } from '../middleware/auth.ts';
 import { FIVE_PERSONAL_GOALS } from '../data/personalGoals/index.ts';
 import {
+  GOAL_AI_ENGINEER_ROADMAP,
+  LEGACY_AI_CONCEPT_KEY_MAP,
+} from '../data/personalGoals/aiEngineerRoadmap.ts';
+import {
   evaluateDoneVerification,
   getTodayInTimezone,
   mergeLearningNotesSnapshot,
@@ -87,7 +91,274 @@ function serializeConcept(row: typeof goalConcepts.$inferSelect): GoalConceptRec
   };
 }
 
-const CURRENT_GOAL_SEED_VERSION = 1;
+const CURRENT_GOAL_SEED_VERSION = 2;
+
+const STATUS_RANK: Record<string, number> = {
+  'Not Started': 0,
+  'In Progress': 1,
+  'Practice Required': 2,
+  'Assessment Pending': 3,
+  'Revision Due': 4,
+  Completed: 5,
+};
+
+function mergeNotesRecords(
+  baseRaw: Partial<ConceptLearningNotes> | null | undefined,
+  extraRaw: Partial<ConceptLearningNotes> | null | undefined,
+): Partial<ConceptLearningNotes> {
+  const base = baseRaw || {};
+  const extra = extraRaw || {};
+  const pick = (a?: string, b?: string) => (a && a.trim() ? a : b || '');
+  const histA = Array.isArray(base.noteHistory) ? base.noteHistory : [];
+  const histB = Array.isArray(extra.noteHistory) ? extra.noteHistory : [];
+  return {
+    whatILearned: pick(base.whatILearned, extra.whatILearned),
+    conceptsUnderstood: pick(base.conceptsUnderstood, extra.conceptsUnderstood),
+    examplesPractised: pick(base.examplesPractised, extra.examplesPractised),
+    problemsSolved: pick(base.problemsSolved, extra.problemsSolved),
+    mistakesMade: pick(base.mistakesMade, extra.mistakesMade),
+    couldNotUnderstand: pick(base.couldNotUnderstand, extra.couldNotUnderstand),
+    nextAction: pick(base.nextAction, extra.nextAction),
+    evidenceLinks: pick(base.evidenceLinks, extra.evidenceLinks),
+    updatedAt: base.updatedAt || extra.updatedAt,
+    noteHistory: [...histA, ...histB].slice(0, 200),
+  };
+}
+
+async function syncAiEngineerRoadmapPg(
+  userId: string,
+  aiGoalRow: typeof careerGoals.$inferSelect,
+): Promise<void> {
+  const tpl = GOAL_AI_ENGINEER_ROADMAP;
+
+  if (
+    aiGoalRow.description ===
+    'Develop the knowledge and practical skills needed to build, evaluate, and deploy real AI applications.'
+  ) {
+    await db
+      .update(careerGoals)
+      .set({ description: tpl.description, updatedAt: new Date() })
+      .where(and(eq(careerGoals.id, aiGoalRow.id), eq(careerGoals.userId, userId)));
+  }
+
+  const existingStages = await db
+    .select()
+    .from(goalRoadmapStages)
+    .where(and(eq(goalRoadmapStages.userId, userId), eq(goalRoadmapStages.goalId, aiGoalRow.id)));
+  const stageByKey = new Map(existingStages.map((s) => [s.stageKey, s]));
+  const newStageKeys = new Set(tpl.stages.map((s) => s.stageKey));
+
+  for (const st of tpl.stages) {
+    const cur = stageByKey.get(st.stageKey);
+    if (cur) {
+      await db
+        .update(goalRoadmapStages)
+        .set({
+          stageNumber: st.stageNumber,
+          title: st.title,
+          summary: st.summary,
+          sortOrder: st.stageNumber,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(goalRoadmapStages.id, cur.id), eq(goalRoadmapStages.userId, userId)));
+    } else {
+      const [inserted] = await db
+        .insert(goalRoadmapStages)
+        .values({
+          userId,
+          goalId: aiGoalRow.id,
+          stageKey: st.stageKey,
+          stageNumber: st.stageNumber,
+          title: st.title,
+          summary: st.summary,
+          sortOrder: st.stageNumber,
+        })
+        .onConflictDoNothing({ target: [goalRoadmapStages.goalId, goalRoadmapStages.stageKey] })
+        .returning();
+      if (inserted) {
+        stageByKey.set(st.stageKey, inserted);
+      } else {
+        const [refetched] = await db
+          .select()
+          .from(goalRoadmapStages)
+          .where(and(eq(goalRoadmapStages.goalId, aiGoalRow.id), eq(goalRoadmapStages.stageKey, st.stageKey)))
+          .limit(1);
+        if (refetched) stageByKey.set(st.stageKey, refetched);
+      }
+    }
+  }
+
+  const existingConcepts = await db
+    .select()
+    .from(goalConcepts)
+    .where(and(eq(goalConcepts.userId, userId), eq(goalConcepts.goalId, aiGoalRow.id)));
+  const conceptByKey = new Map(existingConcepts.map((c) => [c.conceptKey, c]));
+  const newConceptKeys = new Set<string>();
+
+  for (const st of tpl.stages) {
+    const stageRow = stageByKey.get(st.stageKey);
+    if (!stageRow) continue;
+    let cIdx = 0;
+    for (const ct of st.concepts) {
+      cIdx++;
+      newConceptKeys.add(ct.conceptKey);
+      const cur = conceptByKey.get(ct.conceptKey);
+      if (cur) {
+        await db
+          .update(goalConcepts)
+          .set({
+            stageId: stageRow.id,
+            sortOrder: cIdx,
+            prerequisitesJson:
+              Array.isArray(cur.prerequisitesJson) && (cur.prerequisitesJson as string[]).length > 0
+                ? cur.prerequisitesJson
+                : ct.prerequisites || [],
+            updatedAt: new Date(),
+          })
+          .where(and(eq(goalConcepts.id, cur.id), eq(goalConcepts.userId, userId)));
+      } else {
+        const [inserted] = await db
+          .insert(goalConcepts)
+          .values({
+            userId,
+            goalId: aiGoalRow.id,
+            stageId: stageRow.id,
+            conceptKey: ct.conceptKey,
+            title: ct.title,
+            simpleExplanation: ct.simpleExplanation,
+            whyLearn: ct.whyLearn,
+            smallerConceptsJson: ct.smallerConcepts,
+            prerequisitesJson: ct.prerequisites || [],
+            practicalExamplesJson: ct.practicalExamples,
+            exercisesJson: ct.exercises,
+            commonMistakesJson: ct.commonMistakes,
+            expectedOutcome: ct.expectedOutcome,
+            outcomeChecklistJson: ct.outcomeChecklist,
+            completionCriteriaJson: ct.completionCriteria,
+            miniCheckQuestion: ct.miniCheckQuestion,
+            miniCheckOptionsJson: ct.miniCheckOptions,
+            miniCheckCorrectIndex: ct.miniCheckCorrectIndex,
+            miniCheckExplanation: ct.miniCheckExplanation,
+            estimatedMinutes: ct.estimatedMinutes,
+            sortOrder: cIdx,
+          })
+          .onConflictDoNothing({ target: [goalConcepts.goalId, goalConcepts.conceptKey] })
+          .returning();
+        if (inserted) {
+          conceptByKey.set(ct.conceptKey, inserted);
+        }
+      }
+    }
+  }
+
+  const stage1Row = stageByKey.get(tpl.stages[0].stageKey);
+  for (const oldConcept of existingConcepts) {
+    if (newConceptKeys.has(oldConcept.conceptKey)) continue;
+    const notesObj = (oldConcept.learningNotesJson as Partial<ConceptLearningNotes> | null) || {};
+    const hasNotes = Boolean(
+      notesObj.whatILearned?.trim() ||
+        notesObj.conceptsUnderstood?.trim() ||
+        notesObj.examplesPractised?.trim() ||
+        notesObj.problemsSolved?.trim() ||
+        notesObj.mistakesMade?.trim() ||
+        notesObj.nextAction?.trim(),
+    );
+    const hasProgress =
+      oldConcept.status !== 'Not Started' ||
+      oldConcept.actualMinutes > 0 ||
+      Boolean(oldConcept.evidenceUrl?.trim()) ||
+      Boolean(oldConcept.evidenceNotes?.trim()) ||
+      Boolean(oldConcept.lastStudiedAt) ||
+      Boolean(oldConcept.lastVerifiedAt) ||
+      hasNotes ||
+      (Array.isArray(oldConcept.assessmentsJson) && oldConcept.assessmentsJson.length > 0);
+
+    if (oldConcept.isCustom) {
+      if (stage1Row && !Array.from(stageByKey.values()).some((s) => s.id === oldConcept.stageId && newStageKeys.has(s.stageKey))) {
+        await db
+          .update(goalConcepts)
+          .set({ stageId: stage1Row.id, updatedAt: new Date() })
+          .where(and(eq(goalConcepts.id, oldConcept.id), eq(goalConcepts.userId, userId)));
+      }
+      continue;
+    }
+
+    if (!hasProgress) {
+      await db
+        .delete(goalConcepts)
+        .where(and(eq(goalConcepts.id, oldConcept.id), eq(goalConcepts.userId, userId)));
+      continue;
+    }
+
+    const mappedKey = LEGACY_AI_CONCEPT_KEY_MAP[oldConcept.conceptKey];
+    const target = mappedKey ? conceptByKey.get(mappedKey) : undefined;
+    if (target) {
+      const winnerStatus =
+        (STATUS_RANK[oldConcept.status] || 0) > (STATUS_RANK[target.status] || 0)
+          ? oldConcept.status
+          : target.status;
+      const mergedAssessments = [
+        ...(Array.isArray(target.assessmentsJson) ? (target.assessmentsJson as ConceptAssessmentEntry[]) : []),
+        ...(Array.isArray(oldConcept.assessmentsJson) ? (oldConcept.assessmentsJson as ConceptAssessmentEntry[]) : []),
+      ].slice(0, 50);
+      const mergedNotes = mergeNotesRecords(
+        target.learningNotesJson as Partial<ConceptLearningNotes> | null,
+        notesObj,
+      );
+      const [updatedTarget] = await db
+        .update(goalConcepts)
+        .set({
+          status: winnerStatus,
+          actualMinutes: (target.actualMinutes || 0) + (oldConcept.actualMinutes || 0),
+          evidenceUrl: target.evidenceUrl || oldConcept.evidenceUrl,
+          evidenceNotes: target.evidenceNotes || oldConcept.evidenceNotes,
+          revisionDueDate: target.revisionDueDate || oldConcept.revisionDueDate,
+          lastStudiedAt: target.lastStudiedAt || oldConcept.lastStudiedAt,
+          lastVerifiedAt: target.lastVerifiedAt || oldConcept.lastVerifiedAt,
+          assessmentsJson: mergedAssessments,
+          learningNotesJson: mergedNotes,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(goalConcepts.id, target.id), eq(goalConcepts.userId, userId)))
+        .returning();
+      if (updatedTarget) conceptByKey.set(mappedKey, updatedTarget);
+
+      await db
+        .update(goalConceptVerifications)
+        .set({ conceptId: target.id })
+        .where(
+          and(
+            eq(goalConceptVerifications.conceptId, oldConcept.id),
+            eq(goalConceptVerifications.userId, userId),
+          ),
+        );
+      await db
+        .delete(goalConcepts)
+        .where(and(eq(goalConcepts.id, oldConcept.id), eq(goalConcepts.userId, userId)));
+    } else if (stage1Row) {
+      await db
+        .update(goalConcepts)
+        .set({ stageId: stage1Row.id, updatedAt: new Date() })
+        .where(and(eq(goalConcepts.id, oldConcept.id), eq(goalConcepts.userId, userId)));
+    }
+  }
+
+  const remainingConcepts = await db
+    .select({ stageId: goalConcepts.stageId })
+    .from(goalConcepts)
+    .where(and(eq(goalConcepts.userId, userId), eq(goalConcepts.goalId, aiGoalRow.id)));
+  const activeStageIds = new Set(remainingConcepts.map((r) => r.stageId));
+
+  for (const oldStage of existingStages) {
+    if (!newStageKeys.has(oldStage.stageKey) && !activeStageIds.has(oldStage.id)) {
+      await db
+        .delete(goalRoadmapStages)
+        .where(and(eq(goalRoadmapStages.id, oldStage.id), eq(goalRoadmapStages.userId, userId)));
+    }
+  }
+
+  await recalcGoalProgress(userId, aiGoalRow.id);
+}
 
 /**
  * Seeds the initial example goals (including System Design) only ONCE when
@@ -200,6 +471,7 @@ async function ensurePersonalGoalsSeeded(userId: string): Promise<void> {
             simpleExplanation: ct.simpleExplanation,
             whyLearn: ct.whyLearn,
             smallerConceptsJson: ct.smallerConcepts,
+            prerequisitesJson: ct.prerequisites || [],
             practicalExamplesJson: ct.practicalExamples,
             exercisesJson: ct.exercises,
             commonMistakesJson: ct.commonMistakes,
@@ -217,6 +489,11 @@ async function ensurePersonalGoalsSeeded(userId: string): Promise<void> {
         conceptKeys.add(ct.conceptKey);
       }
     }
+  }
+
+  const aiGoalRow = byKey.get('goal-ai-engineer');
+  if (aiGoalRow && (!profileRow || profileRow.goalSeedVersion < 2)) {
+    await syncAiEngineerRoadmapPg(userId, aiGoalRow);
   }
 
   await db

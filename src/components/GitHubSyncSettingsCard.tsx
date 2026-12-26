@@ -2,12 +2,15 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Copy,
+  Download,
   ExternalLink,
   GitBranch,
   GitCommitHorizontal,
   KeyRound,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
+  Smartphone,
   Webhook,
   XCircle,
 } from 'lucide-react';
@@ -15,6 +18,18 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { fetchWithOfflineCache } from '../lib/syncEngine.ts';
+import {
+  checkForLiveUpdate,
+  downloadAndApplyLiveUpdate,
+  getCurrentBundleInfo,
+  getSavedCustomManifestUrl,
+  isNativeLiveUpdateSupported,
+  resetToBuiltinBundle,
+  resolveOtaManifestUrl,
+  setSavedCustomManifestUrl,
+  type LiveBundleInfo,
+  type LiveUpdateManifest,
+} from '../lib/liveUpdate.ts';
 import {
   formatBuildTimestamp,
   safeGithubExternalUrl,
@@ -49,6 +64,15 @@ export function GitHubSyncSettingsCard() {
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
   const [error, setError] = useState('');
 
+  // Live OTA APK Update state (zero-reinstall updates from GitHub)
+  const [bundleInfo, setBundleInfo] = useState<LiveBundleInfo | null>(null);
+  const [manifestUrlInput, setManifestUrlInput] = useState(() => getSavedCustomManifestUrl());
+  const [checkingOta, setCheckingOta] = useState(false);
+  const [applyingOta, setApplyingOta] = useState(false);
+  const [resettingOta, setResettingOta] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<LiveUpdateManifest | null>(null);
+  const [otaMessage, setOtaMessage] = useState('');
+
   const applyResponse = useCallback((data: GithubSyncStatusResponse) => {
     setStatusData(data);
     const repoSlug =
@@ -79,7 +103,68 @@ export function GitHubSyncSettingsCard() {
 
   useEffect(() => {
     loadStatus();
+    getCurrentBundleInfo().then(setBundleInfo).catch(() => {});
   }, [loadStatus]);
+
+  const effectiveManifestUrl =
+    manifestUrlInput.trim() || resolveOtaManifestUrl(repository.trim() || statusData?.suggestedRepository);
+
+  const handleCheckOtaUpdate = async () => {
+    setCheckingOta(true);
+    setOtaMessage('');
+    setAvailableUpdate(null);
+    try {
+      setSavedCustomManifestUrl(manifestUrlInput.trim());
+      const res = await checkForLiveUpdate({
+        manifestUrl: manifestUrlInput.trim() || undefined,
+        repoSlug: repository.trim() || statusData?.suggestedRepository,
+      });
+      setBundleInfo(res.current);
+      if (res.hasUpdate && res.latest) {
+        setAvailableUpdate(res.latest);
+        setOtaMessage(
+          `New build ${res.latest.shortSha || res.latest.version} ready${res.latest.commitMessage ? `: ${res.latest.commitMessage}` : ''}`,
+        );
+        toast.info(`Update ${res.latest.shortSha || res.latest.version} available`);
+      } else {
+        setOtaMessage(res.reason || 'Already up to date.');
+        toast.success(res.reason || 'Already on the latest GitHub build');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to check for updates.';
+      setOtaMessage(msg);
+      toast.error(msg);
+    } finally {
+      setCheckingOta(false);
+    }
+  };
+
+  const handleInstallOtaUpdate = async () => {
+    if (!availableUpdate) return;
+    setApplyingOta(true);
+    try {
+      await downloadAndApplyLiveUpdate(availableUpdate, true);
+      toast.success(`Installed ${availableUpdate.shortSha || availableUpdate.version} — reloading app…`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not install update.';
+      setOtaMessage(msg);
+      toast.error(msg);
+    } finally {
+      setApplyingOta(false);
+    }
+  };
+
+  const handleResetOta = async () => {
+    setResettingOta(true);
+    try {
+      await resetToBuiltinBundle();
+      toast.success('Reverted to built-in APK bundle — reloading…');
+    } catch {
+      toast.error('Could not reset to built-in bundle.');
+    } finally {
+      setResettingOta(false);
+    }
+  };
 
   const webhookUrl = statusData?.config.webhookToken
     ? `${window.location.origin}/api/v1/webhooks/github/${statusData.config.webhookToken}`
@@ -474,6 +559,90 @@ export function GitHubSyncSettingsCard() {
           )}
         </div>
       )}
+
+      {/* Live OTA App Updates (No APK Reinstall Required) */}
+      <div className="pt-4 border-t border-[#EAEEE9] dark:border-[#202621] space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <Smartphone className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+            <span>Live APK Updates (No Reinstall)</span>
+          </div>
+          {bundleInfo && (
+            <span className="text-xs font-mono text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+              {bundleInfo.source === 'ota'
+                ? `Live OTA · ${bundleInfo.shortSha}`
+                : bundleInfo.source === 'builtin'
+                  ? `Built-in APK · ${bundleInfo.shortSha}`
+                  : `Web · ${bundleInfo.shortSha}`}
+            </span>
+          )}
+        </div>
+
+        <p className="text-xs text-[#647066] dark:text-[#8E9890] leading-relaxed">
+          Every push to <code className="font-mono">main</code> publishes a verified web bundle to your repo&apos;s{' '}
+          <code className="font-mono">ota-latest</code> GitHub Release. Installed APKs automatically download and apply it
+          in-app without reinstalling. (Changes to native Android Java/permissions still need a one-time APK install.)
+        </p>
+
+        <Field label="OTA Manifest URL (optional — auto-filled from your GitHub repo)">
+          <input
+            type="url"
+            className={`${inputClass} font-mono text-xs`}
+            value={manifestUrlInput}
+            onChange={(e) => setManifestUrlInput(e.target.value)}
+            placeholder={
+              effectiveManifestUrl ||
+              'https://github.com/owner/repo/releases/download/ota-latest/live-update.json'
+            }
+          />
+        </Field>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <SecondaryButton
+            type="button"
+            className="min-h-[42px] text-xs"
+            disabled={checkingOta || applyingOta}
+            onClick={handleCheckOtaUpdate}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingOta ? 'animate-spin' : ''}`} />
+            <span>{checkingOta ? 'Checking…' : 'Check for Update'}</span>
+          </SecondaryButton>
+
+          {availableUpdate && (
+            <PrimaryButton
+              type="button"
+              className="min-h-[42px] text-xs"
+              disabled={applyingOta}
+              onClick={handleInstallOtaUpdate}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>
+                {applyingOta
+                  ? 'Downloading…'
+                  : `Install ${availableUpdate.shortSha || availableUpdate.version} & Reload`}
+              </span>
+            </PrimaryButton>
+          )}
+
+          {isNativeLiveUpdateSupported() && bundleInfo?.source === 'ota' && (
+            <SecondaryButton
+              type="button"
+              className="min-h-[42px] text-xs"
+              disabled={resettingOta}
+              onClick={handleResetOta}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{resettingOta ? 'Resetting…' : 'Reset to Built-in'}</span>
+            </SecondaryButton>
+          )}
+        </div>
+
+        {otaMessage && (
+          <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] px-3.5 py-2.5 text-xs text-[#3F4A41] dark:text-[#C5CFC7]">
+            {otaMessage}
+          </div>
+        )}
+      </div>
     </SurfaceCard>
   );
 }

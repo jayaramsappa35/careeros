@@ -2,10 +2,13 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  BookOpen,
   Check,
   CheckCircle2,
   Clock,
   Code2,
+  ExternalLink,
+  FolderGit2,
   History,
   MessageSquare,
   NotebookPen,
@@ -21,6 +24,7 @@ import type {
   DsaTopicStats,
   GoalConceptRecord,
   GoalVerificationRecord,
+  PaperTrackingState,
 } from '../../types/personalGoals.ts';
 import { getDeepPracticeGuide } from '../../data/personalGoals/deepPractice.ts';
 import { getGoalAssessmentProfile } from '../../lib/personalGoalsEngine.ts';
@@ -184,6 +188,15 @@ export function ConceptDetailModal({
   const [commSessionMins, setCommSessionMins] = useState('10');
   const [commSessionNote, setCommSessionNote] = useState('');
 
+  // Project milestones & Research Paper phase tracking (stored inside dsaStats JSON)
+  const [milestoneChecks, setMilestoneChecks] = useState<Record<string, boolean>>({});
+  const [paperTrack, setPaperTrack] = useState<PaperTrackingState>({
+    read: false,
+    understood: false,
+    implemented: false,
+    paperUrl: '',
+  });
+
   useEffect(() => {
     if (!concept) return;
     setMode('learn');
@@ -262,6 +275,17 @@ export function ConceptDetailModal({
         ? concept.commStats.sessionHistory
         : [],
     });
+    setMilestoneChecks(
+      concept.dsaStats?.milestoneChecks && typeof concept.dsaStats.milestoneChecks === 'object'
+        ? concept.dsaStats.milestoneChecks
+        : {},
+    );
+    setPaperTrack({
+      read: Boolean(concept.dsaStats?.paperTracking?.read),
+      understood: Boolean(concept.dsaStats?.paperTracking?.understood),
+      implemented: Boolean(concept.dsaStats?.paperTracking?.implemented),
+      paperUrl: concept.dsaStats?.paperTracking?.paperUrl || '',
+    });
   }, [concept]);
 
   // Auto-save unsaved learning notes draft locally so returning never loses typing
@@ -281,6 +305,10 @@ export function ConceptDetailModal({
 
   const isDsa = goalKey === 'goal-dsa-cpp';
   const isComm = goalKey === 'goal-communication';
+  const isProjectConcept =
+    concept.conceptKey.startsWith('ai-p-') ||
+    concept.title.toLowerCase().startsWith('build your own');
+  const isPaperConcept = concept.conceptKey.startsWith('ai-rp-');
   const hasQuiz = Boolean(concept.miniCheckQuestion) && concept.miniCheckOptions.length > 0;
   const conceptHistory = verifications.filter((v) => v.conceptId === concept.id);
   const assessmentProfile = getGoalAssessmentProfile(goalKey);
@@ -790,11 +818,7 @@ export function ConceptDetailModal({
                 <select
                   aria-label="Concept status"
                   disabled={busy}
-                  value={
-                    concept.status === 'Assessment Pending' || concept.status === 'Revision Due'
-                      ? 'Practice Required'
-                      : concept.status
-                  }
+                  value={concept.status}
                   onChange={(e) => {
                     const next = e.target.value as ConceptStatus;
                     if (next === 'Completed') {
@@ -808,7 +832,9 @@ export function ConceptDetailModal({
                   <option value="Not Started">Not Started</option>
                   <option value="In Progress">In Progress</option>
                   <option value="Practice Required">Practice Required</option>
+                  <option value="Assessment Pending">Assessment Pending</option>
                   <option value="Completed">Completed (Verify…)</option>
+                  <option value="Revision Due">Revision Due</option>
                 </select>
               </label>
               <span className="text-[#58635A] dark:text-[#9AA39C] tabular-nums inline-flex items-center gap-1.5 text-[15px]">
@@ -879,24 +905,6 @@ export function ConceptDetailModal({
             </div>
           </div>
 
-          {concept.smallerConcepts.length > 0 && (
-            <div className="space-y-2.5">
-              <div className="text-sm font-semibold uppercase tracking-wide text-[#556157] dark:text-[#96A198]">
-                Smaller Concepts to Understand
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {concept.smallerConcepts.map((sc, i) => (
-                  <span
-                    key={i}
-                    className="px-3.5 py-2 rounded-lg text-[15px] bg-[#EEF2ED] dark:bg-[#1B201C] text-[#2C352E] dark:text-[#DCE4DD]"
-                  >
-                    {sc}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
           {Array.isArray(concept.prerequisites) && concept.prerequisites.length > 0 && (
             <div className="space-y-2.5">
               <div className="text-sm font-semibold uppercase tracking-wide text-[#556157] dark:text-[#96A198]">
@@ -911,6 +919,224 @@ export function ConceptDetailModal({
                     {pr}
                   </span>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {concept.smallerConcepts.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="text-sm font-semibold uppercase tracking-wide text-[#556157] dark:text-[#96A198]">
+                What I Need to Learn
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {concept.smallerConcepts.map((sc, i) => (
+                  <span
+                    key={i}
+                    className="px-3.5 py-2 rounded-lg text-[15px] bg-[#EEF2ED] dark:bg-[#1B201C] text-[#2C352E] dark:text-[#DCE4DD]"
+                  >
+                    {sc}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ── FROM-SCRATCH PROJECT MILESTONE & GITHUB TRACKER ────────── */}
+          {isProjectConcept && (
+            <div className="rounded-xl border border-[#6EA900]/45 bg-[#B9FF62]/8 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-lg font-semibold inline-flex items-center gap-2">
+                  <FolderGit2 className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
+                  <span>From-Scratch Project Milestones &amp; GitHub Repo</span>
+                </div>
+                <span className="text-sm font-semibold tabular-nums text-[#3E6E00] dark:text-[#B9FF62]">
+                  {concept.outcomeChecklist.filter((_, i) => Boolean(milestoneChecks[String(i)])).length}/
+                  {concept.outcomeChecklist.length} milestones built
+                </span>
+              </div>
+
+              {concept.outcomeChecklist.length > 0 && (
+                <div className="space-y-2">
+                  {concept.outcomeChecklist.map((m, idx) => {
+                    const checked = Boolean(milestoneChecks[String(idx)]);
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          const nextChecks = { ...milestoneChecks, [String(idx)]: !checked };
+                          setMilestoneChecks(nextChecks);
+                          run(() =>
+                            onPatchConcept(concept.id, {
+                              dsaStats: { ...(concept.dsaStats || {}), milestoneChecks: nextChecks },
+                              status: concept.status === 'Not Started' ? 'In Progress' : concept.status,
+                            }),
+                          );
+                        }}
+                        className="w-full text-left flex items-start gap-3 p-3.5 rounded-xl border border-[#D7E2D3] dark:border-[#2A332B] bg-white/75 dark:bg-[#0E110F]/70 hover:border-[#6EA900]/70 transition cursor-pointer text-[15px]"
+                      >
+                        <span
+                          className={`mt-0.5 w-5 h-5 rounded-md flex items-center justify-center border shrink-0 ${
+                            checked
+                              ? 'bg-[#B9FF62] border-[#6EA900] text-[#0B0D0C]'
+                              : 'border-[#C9D2C8] dark:border-[#343E36]'
+                          }`}
+                        >
+                          {checked && <Check className="w-3.5 h-3.5" />}
+                        </span>
+                        <span className={checked ? 'line-through opacity-75' : ''}>{m}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-2.5 sm:items-end pt-1">
+                <div className="flex-1">
+                  <Field label="GitHub Repository / Commit Link">
+                    <input
+                      type="url"
+                      className={inputClass}
+                      value={evUrl}
+                      onChange={(e) => setEvUrl(e.target.value)}
+                      placeholder="https://github.com/username/project-repo"
+                    />
+                  </Field>
+                </div>
+                <div className="flex gap-2">
+                  <PrimaryButton
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      run(() =>
+                        onPatchConcept(concept.id, {
+                          evidenceUrl: evUrl.trim(),
+                          evidenceNotes: evNotes.trim() || 'GitHub implementation linked',
+                        }),
+                      )
+                    }
+                  >
+                    Save GitHub Link
+                  </PrimaryButton>
+                  {evUrl.trim() && (
+                    <a
+                      href={evUrl.trim()}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] hover:border-[#B9FF62] transition"
+                      aria-label="Open GitHub repository"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ── RESEARCH PAPER READING / UNDERSTANDING / IMPLEMENTATION TRACKER ── */}
+          {isPaperConcept && (
+            <div className="rounded-xl border border-[#60A5FA]/45 bg-[#3B82F6]/6 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-lg font-semibold inline-flex items-center gap-2">
+                  <BookOpen className="w-5 h-5 text-[#2563EB] dark:text-[#93C5FD]" />
+                  <span>Research Paper Study Tracker</span>
+                </div>
+                <span className="text-sm font-semibold tabular-nums text-[#1D4ED8] dark:text-[#93C5FD]">
+                  {[paperTrack.read, paperTrack.understood, paperTrack.implemented].filter(Boolean).length}/3 phases completed
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {(
+                  [
+                    { key: 'read', label: '1. Paper Reading', sub: 'Read full sections & figures' },
+                    { key: 'understood', label: '2. Understanding', sub: 'Math, intuition & tradeoffs clear' },
+                    { key: 'implemented', label: '3. Implementation', sub: 'Code reproduction / experiment' },
+                  ] as const
+                ).map((phase) => {
+                  const checked = Boolean(paperTrack[phase.key]);
+                  return (
+                    <button
+                      key={phase.key}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        const nextTrack: PaperTrackingState = {
+                          ...paperTrack,
+                          [phase.key]: !checked,
+                        };
+                        setPaperTrack(nextTrack);
+                        run(() =>
+                          onPatchConcept(concept.id, {
+                            dsaStats: { ...(concept.dsaStats || {}), paperTracking: nextTrack },
+                            status: concept.status === 'Not Started' ? 'In Progress' : concept.status,
+                          }),
+                        );
+                      }}
+                      className={`text-left p-3.5 rounded-xl border transition cursor-pointer flex items-start gap-2.5 ${
+                        checked
+                          ? 'bg-[#B9FF62]/15 border-[#6EA900]/60'
+                          : 'bg-white/75 dark:bg-[#0E110F]/70 border-[#D4DBD3] dark:border-[#2A332B] hover:border-[#60A5FA]'
+                      }`}
+                    >
+                      <span
+                        className={`mt-0.5 w-5 h-5 rounded-md flex items-center justify-center border shrink-0 ${
+                          checked
+                            ? 'bg-[#B9FF62] border-[#6EA900] text-[#0B0D0C]'
+                            : 'border-[#C9D2C8] dark:border-[#343E36]'
+                        }`}
+                      >
+                        {checked && <Check className="w-3.5 h-3.5" />}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-[15px] font-semibold">{phase.label}</span>
+                        <span className="block text-xs text-[#58635A] dark:text-[#9AA39C] mt-0.5">{phase.sub}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2.5 sm:items-end pt-1">
+                <div className="flex-1">
+                  <Field label="Paper PDF / ArXiv / Implementation Repo URL">
+                    <input
+                      type="url"
+                      className={inputClass}
+                      value={paperTrack.paperUrl || evUrl}
+                      onChange={(e) => {
+                        setPaperTrack((p) => ({ ...p, paperUrl: e.target.value }));
+                        setEvUrl(e.target.value);
+                      }}
+                      placeholder="https://arxiv.org/abs/... or https://github.com/..."
+                    />
+                  </Field>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <SecondaryButton
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      run(() =>
+                        onPatchConcept(concept.id, {
+                          evidenceUrl: (paperTrack.paperUrl || evUrl).trim(),
+                          dsaStats: {
+                            ...(concept.dsaStats || {}),
+                            paperTracking: { ...paperTrack, paperUrl: (paperTrack.paperUrl || evUrl).trim() },
+                          },
+                        }),
+                      )
+                    }
+                  >
+                    Save Link
+                  </SecondaryButton>
+                  <SecondaryButton type="button" onClick={() => setMode('notes')}>
+                    <NotebookPen className="w-4 h-4" />
+                    <span>Paper Notes</span>
+                  </SecondaryButton>
+                </div>
               </div>
             </div>
           )}

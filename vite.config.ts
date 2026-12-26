@@ -6,7 +6,18 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const buildSha = (process.env.VITE_APP_COMMIT_SHA || process.env.GITHUB_SHA || '').trim();
+  const buildTime = (process.env.VITE_APP_BUILD_TIME || new Date().toISOString()).trim();
+  const githubRepo = (process.env.VITE_GITHUB_REPOSITORY || process.env.GITHUB_REPOSITORY || '').trim();
+  const otaManifestUrl = (process.env.VITE_OTA_MANIFEST_URL || '').trim();
+
   return {
+    define: {
+      __CAREEROS_COMMIT_SHA__: JSON.stringify(buildSha),
+      __CAREEROS_BUILD_TIME__: JSON.stringify(buildTime),
+      __CAREEROS_GITHUB_REPO__: JSON.stringify(githubRepo),
+      __CAREEROS_OTA_MANIFEST_URL__: JSON.stringify(otaManifestUrl),
+    },
     plugins: [
       react(),
       tailwindcss(),

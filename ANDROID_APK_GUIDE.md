@@ -55,12 +55,14 @@ Store the `.jks` file and passwords safely—never commit them to git.
 
 ---
 
-## 3. Building & Updating the APK
+## 3. Building & Live Updating the APK (No Reinstall Required)
 
-- **Automatic updates**: Every push to `main` (and pull requests) triggers **Build CareerOS Android APK** (`.github/workflows/build-apk.yml`) in GitHub Actions.
-- **Manual run**: Go to **Actions → Build CareerOS Android APK → Run workflow** and choose `debug` or `release`.
-- **Download**: Open the finished workflow run and download the `careeros-android-debug-apk` or `careeros-android-release-apk` artifact, unzip it on your Android phone, and install the `.apk`.
-- **Tagged releases**: Pushing a tag like `v1.1.0` automatically creates a GitHub Release with the `.apk` attached.
+- **Live OTA updates (automatic, no reinstall)**: Every push to `main` triggers **Publish Live OTA Update** (`.github/workflows/live-update.yml`), which builds the web bundle, hashes it with SHA-256, and publishes `careeros-web-bundle.zip` + `live-update.json` to the rolling **`ota-latest`** GitHub Release in ~30 seconds.
+- **How your phone updates**: Once you install an APK built with `CareerOSLiveUpdatePlugin`, opening or resuming the app automatically downloads the newest GitHub bundle, verifies its SHA-256 checksum, stores it locally for 100% offline use, and prompts you to reload (zero reinstall needed). You can also trigger checks manually under **Settings → GitHub Sync → Live APK Updates**.
+- **Safety rollback**: If a downloaded bundle ever fails to boot twice in a row, the APK automatically rolls back to its built-in bundle.
+- **Full APK rebuilds**: Changes to native Android code, permissions, `capacitor.config.ts`, `package.json`, or `build-apk.yml` (plus manual runs and `v*` tags) trigger **Build CareerOS Android APK** (`.github/workflows/build-apk.yml`).
+- **Private repo note**: If your GitHub repo is private, unauthenticated `ota-latest` release URLs return 404. Either make the repo public or host `live-update.json` + `careeros-web-bundle.zip` on a public HTTPS URL and set `VITE_OTA_MANIFEST_URL` (or paste it in **Settings → GitHub Sync**).
+- **Download**: Open the finished **Build CareerOS Android APK** workflow run and download `careeros-android-debug-apk` or `careeros-android-release-apk`, unzip on Android, and install.
 
 ---
 

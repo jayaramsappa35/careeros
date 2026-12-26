@@ -15,8 +15,10 @@ import {
   Circle,
   Compass,
   FileText,
+  GitBranch,
   Layers,
   Pencil,
+  Play,
   Plus,
   Search,
   Target,
@@ -27,6 +29,7 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
 import {
+  computeGoalContinuity,
   computeGoalInsights,
   computeLastCompletedConcept,
   computeResumeTarget,
@@ -315,6 +318,29 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
     [activeRoadmapGoal, stages],
   );
 
+  const activeContinuity = useMemo(
+    () =>
+      activeRoadmapGoal
+        ? computeGoalContinuity({
+            goal: activeRoadmapGoal,
+            stages,
+            concepts,
+            verifications,
+            todayStr: today,
+          })
+        : null,
+    [activeRoadmapGoal, stages, concepts, verifications, today],
+  );
+
+  const autoExpandedGoalRef = React.useRef<string>('');
+  useEffect(() => {
+    if (!activeRoadmapGoal || selectedGoalStages.length === 0) return;
+    if (autoExpandedGoalRef.current === activeRoadmapGoal.id) return;
+    autoExpandedGoalRef.current = activeRoadmapGoal.id;
+    const targetStageId = activeContinuity?.currentStage?.id || selectedGoalStages[0]?.id || '';
+    if (targetStageId) setExpandedStageId(targetStageId);
+  }, [activeRoadmapGoal, selectedGoalStages, activeContinuity]);
+
   const selectedConcept = selectedConceptId
     ? concepts.find((c) => c.id === selectedConceptId) || null
     : null;
@@ -324,10 +350,22 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
 
   const openGoalRoadmap = (goalId: string) => {
     setSelectedGoalId(goalId);
+    autoExpandedGoalRef.current = goalId;
+    const goalObj = goals.find((g) => g.id === goalId);
+    const goalCont = goalObj
+      ? computeGoalContinuity({
+          goal: goalObj,
+          stages,
+          concepts,
+          verifications,
+          todayStr: today,
+        })
+      : null;
     const firstStage = stages
       .filter((s) => s.goalId === goalId)
-      .sort((a, b) => a.stageNumber - b.stageNumber)[0];
-    if (firstStage) setExpandedStageId(firstStage.id);
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.stageNumber - b.stageNumber)[0];
+    const targetStageId = goalCont?.currentStage?.id || firstStage?.id;
+    if (targetStageId) setExpandedStageId(targetStageId);
     selectTab('roadmaps');
   };
 
@@ -788,8 +826,28 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   );
   const lastCompleted = useMemo(() => computeLastCompletedConcept(concepts), [concepts]);
   const resumeConcept = useMemo(() => computeResumeTarget(concepts), [concepts]);
+  const overviewFocusGoal = useMemo(() => {
+    if (resumeConcept) {
+      return goals.find((g) => g.id === resumeConcept.goalId) || goals[0] || null;
+    }
+    return goals.find((g) => g.goalKey === 'goal-ai-engineer') || goals[0] || null;
+  }, [goals, resumeConcept]);
+  const overviewContinuity = useMemo(
+    () =>
+      overviewFocusGoal
+        ? computeGoalContinuity({
+            goal: overviewFocusGoal,
+            stages,
+            concepts,
+            verifications,
+            todayStr: today,
+          })
+        : null,
+    [overviewFocusGoal, stages, concepts, verifications, today],
+  );
   const unfinishedPlanTasks = (pgState?.dailyPlan?.items || []).filter((it) => !it.done);
   const resumeNotePreview =
+    overviewContinuity?.lastSavedNotes?.preview ||
     resumeConcept?.learningNotes?.whatILearned?.trim() ||
     resumeConcept?.learningNotes?.nextAction?.trim() ||
     resumeConcept?.expectedOutcome?.trim() ||
@@ -883,44 +941,100 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                 </div>
               </div>
 
-              {(lastCompleted || resumeConcept || unfinishedPlanTasks.length > 0) && (
+              {(lastCompleted || resumeConcept || overviewContinuity || unfinishedPlanTasks.length > 0) && (
                 <SurfaceCard className="p-5 sm:p-6 space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="text-lg sm:text-xl font-bold font-display">Where You Left Off</div>
+                    <div>
+                      <div className="text-lg sm:text-xl font-bold font-display">Where You Left Off</div>
+                      {overviewContinuity?.currentStage && (
+                        <div className="text-xs sm:text-sm text-[#58635A] dark:text-[#9AA39C] mt-0.5">
+                          {overviewContinuity.goal.title} · Stage {overviewContinuity.currentStage.stageNumber}:{' '}
+                          {overviewContinuity.currentStage.title}
+                        </div>
+                      )}
+                    </div>
                     <div className="flex flex-wrap gap-2.5 w-full sm:w-auto">
                       {resumeConcept && (
-                        <PrimaryButton type="button" onClick={() => setSelectedConceptId(resumeConcept.id)} className="flex-1 sm:flex-initial">
-                          <span>Open Current Concept</span>
-                          <ArrowRight className="w-4 h-4" />
+                        <PrimaryButton
+                          type="button"
+                          onClick={() => setSelectedConceptId(resumeConcept.id)}
+                          className="flex-1 sm:flex-initial"
+                        >
+                          <Play className="w-4 h-4" />
+                          <span>Resume Concept</span>
                         </PrimaryButton>
                       )}
-                      <SecondaryButton type="button" onClick={() => setTab('daily-plan')} className="flex-1 sm:flex-initial">
+                      <SecondaryButton type="button" onClick={() => selectTab('daily-plan')} className="flex-1 sm:flex-initial">
                         Daily Plan ({unfinishedPlanTasks.length} left)
                       </SecondaryButton>
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                     <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-1.5">
-                      <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">Last Completed Concept</div>
+                      <div className="text-xs uppercase tracking-wider font-semibold text-[#58635A] dark:text-[#9AA39C]">
+                        Last Completed Concept
+                      </div>
                       <div className="text-[15px] font-semibold leading-snug">
                         {lastCompleted ? lastCompleted.title : 'No concept verified yet'}
                       </div>
                     </div>
                     <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-1.5">
-                      <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">
+                      <div className="text-xs uppercase tracking-wider font-semibold text-[#58635A] dark:text-[#9AA39C]">
                         Current Concept{resumeConcept ? ` · ${resumeConcept.status}` : ''}
                       </div>
                       <div className="text-[15px] font-semibold leading-snug">
                         {resumeConcept ? resumeConcept.title : 'All concepts completed'}
                       </div>
+                      {overviewContinuity?.nextRecommendedConcept &&
+                        overviewContinuity.nextRecommendedConcept.id !== resumeConcept?.id && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedConceptId(overviewContinuity.nextRecommendedConcept!.id)}
+                            className="text-xs font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline text-left cursor-pointer"
+                          >
+                            Next up: {overviewContinuity.nextRecommendedConcept.title}
+                          </button>
+                        )}
+                    </div>
+                    <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-1.5">
+                      <div className="text-xs uppercase tracking-wider font-semibold text-[#58635A] dark:text-[#9AA39C]">
+                        Last Saved Notes
+                      </div>
+                      <div className="text-[15px] font-semibold leading-snug">
+                        {overviewContinuity?.lastSavedNotes
+                          ? overviewContinuity.lastSavedNotes.concept.title
+                          : 'No study notes saved yet'}
+                      </div>
                       {resumeNotePreview && (
                         <div className="text-sm text-[#58635A] dark:text-[#9AA39C] leading-relaxed line-clamp-2">
-                          Saved note: {resumeNotePreview}
+                          {resumeNotePreview}
                         </div>
                       )}
                     </div>
                     <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-1.5">
-                      <div className="text-sm font-medium text-[#58635A] dark:text-[#9AA39C]">Unfinished Tasks Today</div>
+                      <div className="text-xs uppercase tracking-wider font-semibold text-[#58635A] dark:text-[#9AA39C]">
+                        Assessment Results
+                      </div>
+                      <div className="text-[15px] font-semibold leading-snug">
+                        {overviewContinuity?.latestAssessment
+                          ? `${overviewContinuity.latestAssessment.conceptTitle}: ${overviewContinuity.latestAssessment.passed ? 'Passed' : 'Needs Review'}${overviewContinuity.latestAssessment.scorePct !== null ? ` (${overviewContinuity.latestAssessment.scorePct}%)` : ''}`
+                          : 'No assessments recorded yet'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-1.5">
+                      <div className="text-xs uppercase tracking-wider font-semibold text-[#58635A] dark:text-[#9AA39C]">
+                        Weak &amp; Revision Due
+                      </div>
+                      <div className="text-[15px] font-semibold leading-snug">
+                        {allWeakItems.length > 0
+                          ? `${allWeakItems.length} concept(s) — ${allWeakItems[0].concept.title}`
+                          : 'No weak concepts flagged'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-4 sm:p-5 space-y-1.5">
+                      <div className="text-xs uppercase tracking-wider font-semibold text-[#58635A] dark:text-[#9AA39C]">
+                        Unfinished Tasks Today
+                      </div>
                       <div className="text-[15px] font-semibold leading-snug">
                         {unfinishedPlanTasks.length > 0
                           ? `${unfinishedPlanTasks.length} remaining — next: ${unfinishedPlanTasks[0].title}`
@@ -1206,6 +1320,142 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                 </SurfaceCard>
               )}
 
+              {activeRoadmapGoal && activeContinuity && (
+                <SurfaceCard className="p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="text-base sm:text-lg font-bold font-display">
+                        Learning Continuity · {activeContinuity.goal.title}
+                      </div>
+                      <div className="text-sm text-[#58635A] dark:text-[#9AA39C] mt-0.5">
+                        {activeContinuity.currentStage
+                          ? `Current Stage: Stage ${activeContinuity.currentStage.stageNumber} — ${activeContinuity.currentStage.title}`
+                          : 'Ready to begin'}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {activeContinuity.currentStage && (
+                        <SecondaryButton
+                          type="button"
+                          onClick={() => setExpandedStageId(activeContinuity.currentStage!.id)}
+                        >
+                          Jump to Current Stage
+                        </SecondaryButton>
+                      )}
+                      {activeContinuity.currentConcept && (
+                        <PrimaryButton
+                          type="button"
+                          onClick={() => {
+                            if (activeContinuity.currentStage) {
+                              setExpandedStageId(activeContinuity.currentStage.id);
+                            }
+                            setSelectedConceptId(activeContinuity.currentConcept!.id);
+                          }}
+                        >
+                          <Play className="w-4 h-4" />
+                          <span>Resume Where I Stopped</span>
+                        </PrimaryButton>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
+                    <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-3.5 space-y-1">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-[#58635A] dark:text-[#9AA39C]">
+                        Current &amp; Next Concept
+                      </div>
+                      <div className="font-semibold leading-snug">
+                        {activeContinuity.currentConcept
+                          ? `${activeContinuity.currentConcept.title} (${activeContinuity.currentConcept.status})`
+                          : 'Completed'}
+                      </div>
+                      {activeContinuity.nextRecommendedConcept &&
+                        activeContinuity.nextRecommendedConcept.id !== activeContinuity.currentConcept?.id && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedConceptId(activeContinuity.nextRecommendedConcept!.id)}
+                            className="text-xs font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline text-left cursor-pointer"
+                          >
+                            Next recommended: {activeContinuity.nextRecommendedConcept.title}
+                          </button>
+                        )}
+                    </div>
+
+                    <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-3.5 space-y-1">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-[#58635A] dark:text-[#9AA39C]">
+                        Last Completed Concept
+                      </div>
+                      <div className="font-semibold leading-snug">
+                        {activeContinuity.lastCompletedConcept
+                          ? activeContinuity.lastCompletedConcept.title
+                          : 'None verified yet'}
+                      </div>
+                      {activeContinuity.lastCompletedConcept && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedConceptId(activeContinuity.lastCompletedConcept!.id)}
+                          className="text-xs font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline cursor-pointer"
+                        >
+                          Review completed item
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-3.5 space-y-1">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-[#58635A] dark:text-[#9AA39C]">
+                        Last Saved Notes
+                      </div>
+                      {activeContinuity.lastSavedNotes ? (
+                        <>
+                          <div className="font-semibold leading-snug">
+                            {activeContinuity.lastSavedNotes.concept.title}
+                          </div>
+                          <div className="text-xs text-[#58635A] dark:text-[#9AA39C] line-clamp-2">
+                            {activeContinuity.lastSavedNotes.preview}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedConceptId(activeContinuity.lastSavedNotes!.concept.id)}
+                            className="text-xs font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline cursor-pointer"
+                          >
+                            Open notes
+                          </button>
+                        </>
+                      ) : (
+                        <div className="text-[#58635A] dark:text-[#9AA39C]">
+                          Open any concept to record study notes and mistakes.
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-3.5 space-y-1">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-[#58635A] dark:text-[#9AA39C]">
+                        Assessments &amp; Weak Areas
+                      </div>
+                      <div className="font-semibold leading-snug">
+                        {activeContinuity.latestAssessment
+                          ? `${activeContinuity.latestAssessment.conceptTitle}: ${activeContinuity.latestAssessment.passed ? 'Pass' : 'Revise'}${activeContinuity.latestAssessment.scorePct !== null ? ` (${activeContinuity.latestAssessment.scorePct}%)` : ''}`
+                          : 'No assessments logged yet'}
+                      </div>
+                      <div className="text-xs text-[#58635A] dark:text-[#9AA39C]">
+                        {activeContinuity.weakConcepts.length > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedConceptId(activeContinuity.weakConcepts[0].id)}
+                            className="font-semibold text-[#C2410C] dark:text-[#FF9D70] hover:underline text-left cursor-pointer"
+                          >
+                            {activeContinuity.weakConcepts.length} weak/revision item(s):{' '}
+                            {activeContinuity.weakConcepts[0].title}
+                          </button>
+                        ) : (
+                          <span>0 weak concepts · {activeContinuity.assessmentsCount} total check(s)</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </SurfaceCard>
+              )}
+
               {activeRoadmapGoal && (
                 <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                   <div className="relative flex-1 min-w-[220px]">
@@ -1347,6 +1597,44 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                                     <p className="text-[15px] leading-relaxed text-[#556157] dark:text-[#A4AEA6]">
                                       Outcome: {c.expectedOutcome}
                                     </p>
+                                    {(c.conceptKey.startsWith('ai-p-') ||
+                                      c.conceptKey.startsWith('ai-rp-') ||
+                                      (c.prerequisites && c.prerequisites.length > 0) ||
+                                      c.evidenceUrl ||
+                                      c.learningNotes?.whatILearned?.trim()) && (
+                                      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs font-medium text-[#58635A] dark:text-[#9AA39C] pt-0.5">
+                                        {c.conceptKey.startsWith('ai-p-') && (() => {
+                                          const totalM = Math.max(1, (c.exercises || []).length);
+                                          const doneM = Object.values(c.dsaStats?.milestoneChecks || {}).filter(Boolean).length;
+                                          return (
+                                            <span className="text-[#3E6E00] dark:text-[#B9FF62] font-semibold">
+                                              Project Milestones: {doneM}/{totalM}
+                                            </span>
+                                          );
+                                        })()}
+                                        {c.conceptKey.startsWith('ai-rp-') && (() => {
+                                          const pt = c.dsaStats?.paperTracking;
+                                          const phases = [pt?.read, pt?.understood, pt?.implemented].filter(Boolean).length;
+                                          return (
+                                            <span className="text-[#3E6E00] dark:text-[#B9FF62] font-semibold">
+                                              Paper Study: {phases}/3 phases
+                                            </span>
+                                          );
+                                        })()}
+                                        {c.evidenceUrl && (
+                                          <span className="inline-flex items-center gap-1 text-[#3E6E00] dark:text-[#B9FF62]">
+                                            <GitBranch className="w-3.5 h-3.5" />
+                                            <span>Repo/Link attached</span>
+                                          </span>
+                                        )}
+                                        {Array.isArray(c.prerequisites) && c.prerequisites.length > 0 && (
+                                          <span>Prereqs: {c.prerequisites.slice(0, 2).join(', ')}{c.prerequisites.length > 2 ? ` +${c.prerequisites.length - 2}` : ''}</span>
+                                        )}
+                                        {c.learningNotes?.whatILearned?.trim() && (
+                                          <span>Notes saved</span>
+                                        )}
+                                      </div>
+                                    )}
                                   </div>
                                   <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-2.5 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#EAEEE9] dark:border-[#202621]">
                                     <div className="flex items-center gap-1.5">
@@ -1560,6 +1848,8 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
             <ErrorBoundary compact resetKey="daily-plan" fallbackTitle="Unable to render Daily Plan">
               <GoalDailyPlanTab
                 insights={insights}
+                concepts={concepts}
+                stages={stages}
                 dailyLogs={dailyLogs}
                 dailyPlan={pgState?.dailyPlan || null}
                 onSavePlan={handleSaveDailyPlan}

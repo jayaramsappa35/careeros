@@ -118,6 +118,8 @@ export function PersonalGoalsHomeStrip({
         insights,
         availableMinutes: 120,
         previousLogs: Array.isArray(pgState.dailyLogs) ? pgState.dailyLogs : [],
+        concepts: Array.isArray(pgState.concepts) ? pgState.concepts : [],
+        stages: Array.isArray(pgState.stages) ? pgState.stages : [],
       });
     }
     return [];

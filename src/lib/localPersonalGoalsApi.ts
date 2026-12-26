@@ -1,11 +1,16 @@
 import { offlineDb } from './offlineDb.ts';
 import { FIVE_PERSONAL_GOALS } from '../data/personalGoals/index.ts';
 import {
+  GOAL_AI_ENGINEER_ROADMAP,
+  LEGACY_AI_CONCEPT_KEY_MAP,
+} from '../data/personalGoals/aiEngineerRoadmap.ts';
+import {
   evaluateDoneVerification,
   getTodayInTimezone,
   mergeLearningNotesSnapshot,
 } from './personalGoalsEngine.ts';
 import type {
+  ConceptAssessmentEntry,
   ConceptLearningNotes,
   ConceptStatus,
   GoalConceptRecord,
@@ -35,6 +40,221 @@ function jsonResp(data: unknown, status = 200): Response {
   });
 }
 
+const LOCAL_AI_ROADMAP_SEED_VERSION = 2;
+
+const LOCAL_STATUS_RANK: Record<string, number> = {
+  'Not Started': 0,
+  'In Progress': 1,
+  'Practice Required': 2,
+  'Assessment Pending': 3,
+  'Revision Due': 4,
+  Completed: 5,
+};
+
+function mergeLocalNotes(
+  baseRaw: Partial<ConceptLearningNotes> | undefined,
+  extraRaw: Partial<ConceptLearningNotes> | undefined,
+): Partial<ConceptLearningNotes> | undefined {
+  if (!baseRaw && !extraRaw) return undefined;
+  const a = baseRaw || {};
+  const b = extraRaw || {};
+  const pick = (x?: string, y?: string) => (x && x.trim() ? x : y || '');
+  return {
+    whatILearned: pick(a.whatILearned, b.whatILearned),
+    conceptsUnderstood: pick(a.conceptsUnderstood, b.conceptsUnderstood),
+    examplesPractised: pick(a.examplesPractised, b.examplesPractised),
+    problemsSolved: pick(a.problemsSolved, b.problemsSolved),
+    mistakesMade: pick(a.mistakesMade, b.mistakesMade),
+    couldNotUnderstand: pick(a.couldNotUnderstand, b.couldNotUnderstand),
+    nextAction: pick(a.nextAction, b.nextAction),
+    evidenceLinks: pick(a.evidenceLinks, b.evidenceLinks),
+    updatedAt: a.updatedAt || b.updatedAt,
+    noteHistory: [
+      ...(Array.isArray(a.noteHistory) ? a.noteHistory : []),
+      ...(Array.isArray(b.noteHistory) ? b.noteHistory : []),
+    ].slice(0, 200),
+  };
+}
+
+function syncAiEngineerRoadmapLocal(state: PersonalGoalsState): boolean {
+  if ((state.aiRoadmapSeedVersion ?? 1) >= LOCAL_AI_ROADMAP_SEED_VERSION) return false;
+
+  const aiGoal =
+    state.goals.find((g) => g.goalKey === 'goal-ai-engineer') ||
+    (state.archivedGoals || []).find((g) => g.goalKey === 'goal-ai-engineer');
+  if (!aiGoal) {
+    state.aiRoadmapSeedVersion = LOCAL_AI_ROADMAP_SEED_VERSION;
+    return true;
+  }
+
+  const tpl = GOAL_AI_ENGINEER_ROADMAP;
+  if (
+    aiGoal.description ===
+    'Develop the knowledge and practical skills needed to build, evaluate, and deploy real AI applications.'
+  ) {
+    aiGoal.description = tpl.description;
+  }
+
+  const goalStages = state.stages.filter((s) => s.goalId === aiGoal.id);
+  const stageByKey = new Map(goalStages.map((s) => [s.stageKey, s]));
+  const newStageKeys = new Set(tpl.stages.map((s) => s.stageKey));
+
+  for (const st of tpl.stages) {
+    const existing = stageByKey.get(st.stageKey);
+    if (existing) {
+      existing.stageNumber = st.stageNumber;
+      existing.title = st.title;
+      existing.summary = st.summary;
+      existing.sortOrder = st.stageNumber;
+    } else {
+      const created: GoalRoadmapStageRecord = {
+        id: `pgs-${st.stageKey}`,
+        goalId: aiGoal.id,
+        stageKey: st.stageKey,
+        stageNumber: st.stageNumber,
+        title: st.title,
+        summary: st.summary,
+        sortOrder: st.stageNumber,
+      };
+      state.stages.push(created);
+      stageByKey.set(st.stageKey, created);
+    }
+  }
+
+  const existingGoalConcepts = state.concepts.filter((c) => c.goalId === aiGoal.id);
+  const conceptByKey = new Map(existingGoalConcepts.map((c) => [c.conceptKey, c]));
+  const newConceptKeys = new Set<string>();
+
+  for (const st of tpl.stages) {
+    const stRow = stageByKey.get(st.stageKey);
+    if (!stRow) continue;
+    let idx = 0;
+    for (const c of st.concepts) {
+      idx++;
+      newConceptKeys.add(c.conceptKey);
+      const cur = conceptByKey.get(c.conceptKey);
+      if (cur) {
+        cur.stageId = stRow.id;
+        cur.sortOrder = idx;
+        if (!cur.prerequisites || cur.prerequisites.length === 0) {
+          cur.prerequisites = c.prerequisites || [];
+        }
+      } else {
+        const created: GoalConceptRecord = {
+          id: `pgc-${c.conceptKey}`,
+          goalId: aiGoal.id,
+          stageId: stRow.id,
+          conceptKey: c.conceptKey,
+          title: c.title,
+          simpleExplanation: c.simpleExplanation,
+          whyLearn: c.whyLearn,
+          smallerConcepts: c.smallerConcepts,
+          prerequisites: c.prerequisites || [],
+          practicalExamples: c.practicalExamples,
+          exercises: c.exercises,
+          commonMistakes: c.commonMistakes,
+          expectedOutcome: c.expectedOutcome,
+          outcomeChecklist: c.outcomeChecklist,
+          completionCriteria: c.completionCriteria,
+          assessments: [],
+          miniCheckQuestion: c.miniCheckQuestion,
+          miniCheckOptions: c.miniCheckOptions,
+          miniCheckCorrectIndex: c.miniCheckCorrectIndex,
+          miniCheckExplanation: c.miniCheckExplanation,
+          status: 'Not Started',
+          actualMinutes: 0,
+          estimatedMinutes: c.estimatedMinutes,
+          dsaStats: {},
+          commStats: {},
+          evidenceUrl: '',
+          evidenceNotes: '',
+          revisionDueDate: '',
+          lastStudiedAt: null,
+          lastVerifiedAt: null,
+          sortOrder: idx,
+          isCustom: false,
+        };
+        state.concepts.push(created);
+        conceptByKey.set(c.conceptKey, created);
+      }
+    }
+  }
+
+  const stage1 = stageByKey.get(tpl.stages[0].stageKey);
+  const removedConceptIds = new Set<string>();
+  for (const oldC of existingGoalConcepts) {
+    if (newConceptKeys.has(oldC.conceptKey)) continue;
+    const notesObj = oldC.learningNotes || {};
+    const hasNotes = Boolean(
+      notesObj.whatILearned?.trim() ||
+        notesObj.conceptsUnderstood?.trim() ||
+        notesObj.examplesPractised?.trim() ||
+        notesObj.problemsSolved?.trim() ||
+        notesObj.mistakesMade?.trim() ||
+        notesObj.nextAction?.trim(),
+    );
+    const hasProgress =
+      oldC.status !== 'Not Started' ||
+      oldC.actualMinutes > 0 ||
+      Boolean(oldC.evidenceUrl?.trim()) ||
+      Boolean(oldC.evidenceNotes?.trim()) ||
+      Boolean(oldC.lastStudiedAt) ||
+      Boolean(oldC.lastVerifiedAt) ||
+      hasNotes ||
+      (Array.isArray(oldC.assessments) && oldC.assessments.length > 0);
+
+    if (oldC.isCustom) {
+      if (stage1 && !newStageKeys.has(state.stages.find((s) => s.id === oldC.stageId)?.stageKey || '')) {
+        oldC.stageId = stage1.id;
+      }
+      continue;
+    }
+
+    if (!hasProgress) {
+      removedConceptIds.add(oldC.id);
+      continue;
+    }
+
+    const mappedKey = LEGACY_AI_CONCEPT_KEY_MAP[oldC.conceptKey];
+    const target = mappedKey ? conceptByKey.get(mappedKey) : undefined;
+    if (target) {
+      target.status =
+        (LOCAL_STATUS_RANK[oldC.status] || 0) > (LOCAL_STATUS_RANK[target.status] || 0)
+          ? oldC.status
+          : target.status;
+      target.actualMinutes = (target.actualMinutes || 0) + (oldC.actualMinutes || 0);
+      target.evidenceUrl = target.evidenceUrl || oldC.evidenceUrl;
+      target.evidenceNotes = target.evidenceNotes || oldC.evidenceNotes;
+      target.revisionDueDate = target.revisionDueDate || oldC.revisionDueDate;
+      target.lastStudiedAt = target.lastStudiedAt || oldC.lastStudiedAt;
+      target.lastVerifiedAt = target.lastVerifiedAt || oldC.lastVerifiedAt;
+      target.assessments = [...(target.assessments || []), ...(oldC.assessments || [])].slice(0, 50);
+      target.learningNotes = mergeLocalNotes(target.learningNotes, oldC.learningNotes);
+      state.verifications = state.verifications.map((v) =>
+        v.conceptId === oldC.id ? { ...v, conceptId: target.id } : v,
+      );
+      removedConceptIds.add(oldC.id);
+    } else if (stage1) {
+      oldC.stageId = stage1.id;
+    }
+  }
+
+  if (removedConceptIds.size > 0) {
+    state.concepts = state.concepts.filter((c) => !removedConceptIds.has(c.id));
+  }
+
+  const activeStageIds = new Set(
+    state.concepts.filter((c) => c.goalId === aiGoal.id).map((c) => c.stageId),
+  );
+  state.stages = state.stages.filter(
+    (s) => s.goalId !== aiGoal.id || newStageKeys.has(s.stageKey) || activeStageIds.has(s.id),
+  );
+
+  recalcLocal(state, aiGoal.id);
+  state.aiRoadmapSeedVersion = LOCAL_AI_ROADMAP_SEED_VERSION;
+  return true;
+}
+
 async function readOrSeedState(userId: string): Promise<PersonalGoalsState> {
   const row = await offlineDb.localKV.get(kvKey(userId));
   const nowIso = new Date().toISOString();
@@ -49,6 +269,7 @@ async function readOrSeedState(userId: string): Promise<PersonalGoalsState> {
       verifications: Array.isArray(existing.verifications) ? existing.verifications : [],
       dailyLogs: Array.isArray(existing.dailyLogs) ? existing.dailyLogs : [],
       dailyPlan: existing.dailyPlan ?? null,
+      aiRoadmapSeedVersion: existing.aiRoadmapSeedVersion ?? 1,
       source: 'local-db',
     };
     if (
@@ -56,6 +277,9 @@ async function readOrSeedState(userId: string): Promise<PersonalGoalsState> {
       (normalized.archivedGoals?.length ?? 0) > 0 ||
       normalized.stages.length > 0
     ) {
+      if (syncAiEngineerRoadmapLocal(normalized)) {
+        await writeState(userId, normalized);
+      }
       return normalized;
     }
   }
@@ -101,12 +325,14 @@ async function readOrSeedState(userId: string): Promise<PersonalGoalsState> {
           simpleExplanation: c.simpleExplanation,
           whyLearn: c.whyLearn,
           smallerConcepts: c.smallerConcepts,
+          prerequisites: c.prerequisites || [],
           practicalExamples: c.practicalExamples,
           exercises: c.exercises,
           commonMistakes: c.commonMistakes,
           expectedOutcome: c.expectedOutcome,
           outcomeChecklist: c.outcomeChecklist,
           completionCriteria: c.completionCriteria,
+          assessments: [],
           miniCheckQuestion: c.miniCheckQuestion,
           miniCheckOptions: c.miniCheckOptions,
           miniCheckCorrectIndex: c.miniCheckCorrectIndex,
@@ -136,6 +362,7 @@ async function readOrSeedState(userId: string): Promise<PersonalGoalsState> {
     verifications: [],
     dailyLogs: [],
     dailyPlan: null,
+    aiRoadmapSeedVersion: LOCAL_AI_ROADMAP_SEED_VERSION,
     source: 'local-db',
   };
   await writeState(userId, state);
@@ -300,6 +527,9 @@ export async function handleLocalPersonalGoalsRequest(
       smallerConcepts: Array.isArray(body.smallerConcepts)
         ? (body.smallerConcepts as string[])
         : cur.smallerConcepts,
+      prerequisites: Array.isArray(body.prerequisites)
+        ? (body.prerequisites as string[])
+        : cur.prerequisites,
       exercises: Array.isArray(body.exercises) ? (body.exercises as string[]) : cur.exercises,
       commonMistakes: Array.isArray(body.commonMistakes)
         ? (body.commonMistakes as string[])
@@ -307,6 +537,9 @@ export async function handleLocalPersonalGoalsRequest(
       completionCriteria: Array.isArray(body.completionCriteria)
         ? (body.completionCriteria as string[])
         : cur.completionCriteria,
+      assessments: Array.isArray(body.assessments)
+        ? (body.assessments as ConceptAssessmentEntry[])
+        : cur.assessments,
       estimatedMinutes:
         typeof body.estimatedMinutes === 'number' ? body.estimatedMinutes : cur.estimatedMinutes,
       status: typeof body.status === 'string' ? (body.status as ConceptStatus) : cur.status,
@@ -360,6 +593,7 @@ export async function handleLocalPersonalGoalsRequest(
       simpleExplanation: String(body.simpleExplanation || ''),
       whyLearn: String(body.whyLearn || ''),
       smallerConcepts: [],
+      prerequisites: Array.isArray(body.prerequisites) ? (body.prerequisites as string[]) : [],
       practicalExamples: [],
       exercises: Array.isArray(body.exercises) ? (body.exercises as string[]) : [],
       commonMistakes: [],
@@ -369,6 +603,7 @@ export async function handleLocalPersonalGoalsRequest(
           ? (body.outcomeChecklist as string[])
           : [String(body.expectedOutcome || 'Apply this concept independently')],
       completionCriteria: ['Complete hands-on exercise', 'Pass verification check'],
+      assessments: [],
       miniCheckQuestion: '',
       miniCheckOptions: [],
       miniCheckCorrectIndex: 0,

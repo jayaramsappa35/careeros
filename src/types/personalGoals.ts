@@ -14,6 +14,13 @@ export type ConceptStatus =
   | 'Completed'
   | 'Revision Due';
 
+export interface PaperTrackingState {
+  read?: boolean;
+  understood?: boolean;
+  implemented?: boolean;
+  paperUrl?: string;
+}
+
 export interface DsaTopicStats {
   attempted: number;
   solvedIndependently: number;
@@ -24,6 +31,8 @@ export interface DsaTopicStats {
   timeComplexity: string;
   spaceComplexity: string;
   revisionHistory: { date: string; note: string }[];
+  milestoneChecks?: Record<string, boolean>;
+  paperTracking?: PaperTrackingState;
 }
 
 export interface CommTopicStats {
@@ -198,6 +207,7 @@ export interface PersonalGoalsState {
   verifications: GoalVerificationRecord[];
   dailyLogs: GoalDailyLogRecord[];
   dailyPlan: GoalDailyPlanRecord | null;
+  aiRoadmapSeedVersion?: number;
   source?: 'postgres' | 'local-db';
 }
 
@@ -207,6 +217,7 @@ export interface ConceptTemplate {
   simpleExplanation: string;
   whyLearn: string;
   smallerConcepts: string[];
+  prerequisites?: string[];
   practicalExamples: string[];
   exercises: string[];
   commonMistakes: string[];

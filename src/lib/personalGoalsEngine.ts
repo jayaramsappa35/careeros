@@ -371,7 +371,7 @@ export function computeGoalInsights({
     const todayMinutes = todayLog?.timeSpentMinutes || 0;
 
     const currentConcept =
-      gConcepts.find((c) => c.status !== 'Completed') || gConcepts[gConcepts.length - 1] || null;
+      computeResumeTarget(gConcepts) || gConcepts[gConcepts.length - 1] || null;
     const currentStage = currentConcept
       ? gStages.find((s) => s.id === currentConcept.stageId) || gStages[0] || null
       : gStages[0] || null;
@@ -409,28 +409,216 @@ export function computeGoalInsights({
   });
 }
 
+export interface GoalContinuitySummary {
+  goal: PersonalGoalRecord;
+  currentStage: GoalRoadmapStageRecord | null;
+  currentConcept: GoalConceptRecord | null;
+  lastCompletedConcept: GoalConceptRecord | null;
+  lastSavedNotes: {
+    concept: GoalConceptRecord;
+    preview: string;
+    nextAction: string;
+    updatedAt: string;
+  } | null;
+  latestAssessment: {
+    conceptId: string;
+    conceptTitle: string;
+    label: string;
+    passed: boolean;
+    scorePct: number | null;
+    date: string;
+  } | null;
+  assessmentsCount: number;
+  weakConcepts: GoalConceptRecord[];
+  nextRecommendedConcept: GoalConceptRecord | null;
+}
+
+function getConceptNotesPreview(c: GoalConceptRecord): string {
+  const n = c.learningNotes;
+  if (!n) return '';
+  return (
+    n.whatILearned?.trim() ||
+    n.conceptsUnderstood?.trim() ||
+    n.examplesPractised?.trim() ||
+    n.problemsSolved?.trim() ||
+    n.nextAction?.trim() ||
+    n.mistakesMade?.trim() ||
+    n.couldNotUnderstand?.trim() ||
+    n.evidenceLinks?.trim() ||
+    ''
+  );
+}
+
+export function computeGoalContinuity({
+  goal,
+  stages,
+  concepts,
+  verifications,
+  todayStr,
+}: {
+  goal: PersonalGoalRecord;
+  stages: GoalRoadmapStageRecord[];
+  concepts: GoalConceptRecord[];
+  verifications: GoalVerificationRecord[];
+  todayStr: string;
+}): GoalContinuitySummary {
+  const gStages = stages
+    .filter((s) => s.goalId === goal.id)
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.stageNumber - b.stageNumber);
+  const stageOrder = new Map(gStages.map((s, idx) => [s.id, idx]));
+
+  const gConcepts = concepts
+    .filter((c) => c.goalId === goal.id)
+    .sort((a, b) => {
+      const sa = stageOrder.get(a.stageId) ?? 999;
+      const sb = stageOrder.get(b.stageId) ?? 999;
+      if (sa !== sb) return sa - sb;
+      return a.sortOrder - b.sortOrder;
+    });
+
+  const currentConcept = computeResumeTarget(gConcepts);
+  const currentStage = currentConcept
+    ? gStages.find((s) => s.id === currentConcept.stageId) || gStages[0] || null
+    : gStages[0] || null;
+  const lastCompletedConcept = computeLastCompletedConcept(gConcepts);
+
+  const notedConcepts = gConcepts
+    .map((c) => ({ concept: c, preview: getConceptNotesPreview(c) }))
+    .filter((entry) => entry.preview.length > 0)
+    .sort((a, b) =>
+      (b.concept.learningNotes?.updatedAt || b.concept.lastStudiedAt || '').localeCompare(
+        a.concept.learningNotes?.updatedAt || a.concept.lastStudiedAt || '',
+      ),
+    );
+  const topNote = notedConcepts[0] || null;
+  const lastSavedNotes = topNote
+    ? {
+        concept: topNote.concept,
+        preview: topNote.preview,
+        nextAction: topNote.concept.learningNotes?.nextAction?.trim() || '',
+        updatedAt:
+          topNote.concept.learningNotes?.updatedAt ||
+          topNote.concept.lastStudiedAt ||
+          '',
+      }
+    : null;
+
+  const weakConcepts = gConcepts.filter(
+    (c) =>
+      c.status === 'Revision Due' ||
+      c.status === 'Practice Required' ||
+      c.status === 'Assessment Pending' ||
+      Boolean(c.revisionDueDate && c.revisionDueDate <= todayStr),
+  );
+
+  // Collect assessments from both formal verifications and per-concept assessment logs
+  const conceptMap = new Map(gConcepts.map((c) => [c.id, c]));
+  type AssessmentEntry = NonNullable<GoalContinuitySummary['latestAssessment']>;
+  const assessmentEntries: AssessmentEntry[] = [];
+
+  for (const v of verifications) {
+    if (v.goalId !== goal.id) continue;
+    const c = conceptMap.get(v.conceptId);
+    assessmentEntries.push({
+      conceptId: v.conceptId,
+      conceptTitle: c?.title || 'Concept',
+      label: `Mastery check (${v.resultingStatus})`,
+      passed: v.checkPassed,
+      scorePct: v.confidenceScore ? Math.round((v.confidenceScore / 5) * 100) : null,
+      date: v.createdAt || '',
+    });
+  }
+
+  for (const c of gConcepts) {
+    const customAssessments = Array.isArray(c.assessments) ? c.assessments : [];
+    for (const a of customAssessments) {
+      assessmentEntries.push({
+        conceptId: c.id,
+        conceptTitle: c.title,
+        label: a.title || 'Assessment',
+        passed: a.passed,
+        scorePct: typeof a.scorePct === 'number' ? a.scorePct : null,
+        date: a.date || '',
+      });
+    }
+  }
+
+  assessmentEntries.sort((a, b) => b.date.localeCompare(a.date));
+  const latestAssessment = assessmentEntries[0] || null;
+
+  // Compute next recommended concept in roadmap progression
+  let nextRecommendedConcept: GoalConceptRecord | null = null;
+  if (weakConcepts.length > 0 && weakConcepts[0].id !== currentConcept?.id) {
+    nextRecommendedConcept = weakConcepts[0];
+  } else if (currentConcept) {
+    const idx = gConcepts.findIndex((c) => c.id === currentConcept.id);
+    if (currentConcept.status === 'Not Started') {
+      nextRecommendedConcept = currentConcept;
+    } else if (idx >= 0) {
+      nextRecommendedConcept =
+        gConcepts.slice(idx + 1).find((c) => c.status !== 'Completed') ||
+        gConcepts.find((c) => c.status !== 'Completed' && c.id !== currentConcept.id) ||
+        currentConcept;
+    }
+  } else {
+    nextRecommendedConcept = gConcepts.find((c) => c.status !== 'Completed') || null;
+  }
+
+  return {
+    goal,
+    currentStage,
+    currentConcept,
+    lastCompletedConcept,
+    lastSavedNotes,
+    latestAssessment,
+    assessmentsCount: assessmentEntries.length,
+    weakConcepts,
+    nextRecommendedConcept,
+  };
+}
+
+function splitMinutes(total: number, parts: number): number[] {
+  if (parts <= 1) return [total];
+  const base = Math.max(10, Math.floor(total / parts / 5) * 5);
+  const res = Array.from({ length: parts }, () => base);
+  let remainder = total - base * parts;
+  let idx = 0;
+  while (remainder >= 5 && idx < parts * 4) {
+    res[idx % parts] += 5;
+    remainder -= 5;
+    idx++;
+  }
+  return res;
+}
+
 export function generateSmartDailyPlan({
   insights,
   availableMinutes = 120,
   previousLogs,
+  concepts = [],
+  stages = [],
 }: {
   insights: GoalInsightSummary[];
   availableMinutes: number;
   previousLogs: GoalDailyLogRecord[];
+  concepts?: GoalConceptRecord[];
+  stages?: GoalRoadmapStageRecord[];
 }): GoalDailyPlanItem[] {
   const totalBudget = Math.max(25, Math.min(720, Math.round(availableMinutes)));
   const count = Math.max(1, insights.length);
 
-  // Weight slightly toward goals with more revision/weak concepts
+  // Weight slightly toward goals with more revision/weak concepts & deep AI roadmap
   const weights = insights.map((ins) => {
     const base =
-      ins.goal.goalKey === 'goal-dsa-cpp'
-        ? 1.25
-        : ins.goal.goalKey === 'goal-communication'
-          ? 0.75
-          : ins.goal.goalKey === 'goal-essential-ai'
-            ? 0.65
-            : 1.15;
+      ins.goal.goalKey === 'goal-ai-engineer'
+        ? 1.45
+        : ins.goal.goalKey === 'goal-dsa-cpp'
+          ? 1.2
+          : ins.goal.goalKey === 'goal-communication'
+            ? 0.7
+            : ins.goal.goalKey === 'goal-essential-ai'
+              ? 0.6
+              : 1.1;
     const weakBoost = ins.revisionDueConcepts > 0 ? 0.25 : 0;
     return base + weakBoost;
   });
@@ -455,15 +643,150 @@ export function generateSmartDailyPlan({
     sum -= 5;
   }
 
-  return insights.map((ins, i) => {
+  const items: GoalDailyPlanItem[] = [];
+
+  insights.forEach((ins, i) => {
     const allocated = rawAllocs[i];
     const prevLog = previousLogs
       .filter((l) => l.goalId === ins.goal.id && l.pendingActivitiesText.trim())
       .sort((a, b) => b.logDate.localeCompare(a.logDate))[0];
 
+    // Special multi-concept position-aware batching for AI Engineering roadmap
+    if (ins.goal.goalKey === 'goal-ai-engineer') {
+      const aiStages = stages
+        .filter((s) => s.goalId === ins.goal.id)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.stageNumber - b.stageNumber);
+      const stOrder = new Map(aiStages.map((s, idx) => [s.id, idx]));
+      const aiConcepts = concepts
+        .filter((c) => c.goalId === ins.goal.id)
+        .sort((a, b) => {
+          const sa = stOrder.get(a.stageId) ?? 999;
+          const sb = stOrder.get(b.stageId) ?? 999;
+          if (sa !== sb) return sa - sb;
+          return a.sortOrder - b.sortOrder;
+        });
+
+      const desiredCount = allocated >= 50 ? 3 : allocated >= 25 ? 2 : 1;
+      const picked: Array<{
+        concept: GoalConceptRecord | null;
+        title: string;
+        reason: string;
+        category: GoalDailyPlanItem['category'];
+        taskType: GoalDailyPlanItem['taskType'];
+        completionCriteria: string;
+        expectedOutcome: string;
+      }> = [];
+      const seenIds = new Set<string>();
+
+      // 1. Revision Due / Weak concept first
+      if (ins.weakConcepts.length > 0) {
+        const w = ins.weakConcepts[0];
+        seenIds.add(w.id);
+        picked.push({
+          concept: w,
+          title: `Revise: ${w.title}`,
+          reason: `Revision / weak area (${w.status})`,
+          category: 'revision',
+          taskType: 'revision',
+          completionCriteria:
+            w.completionCriteria?.[0] || 'Re-verify concept and practice exercise cleanly',
+          expectedOutcome: w.expectedOutcome || `Demonstrate ${w.title} accurately`,
+        });
+      }
+
+      // 2. Unfinished carry-over or current in-progress concept from current position
+      if (picked.length < desiredCount && prevLog && prevLog.pendingActivitiesText.trim()) {
+        const unfinished = prevLog.pendingActivitiesText.trim().slice(0, 80);
+        const cur = ins.currentConcept;
+        if (cur) seenIds.add(cur.id);
+        picked.push({
+          concept: cur || null,
+          title: `Carry-over: ${unfinished}`,
+          reason: `Unfinished task from ${prevLog.logDate}`,
+          category: 'weak-area',
+          taskType: 'carry-over',
+          completionCriteria: 'Complete carry-over work before starting new roadmap concepts',
+          expectedOutcome: cur?.expectedOutcome || 'Clear yesterday’s unfinished AI Engineering item',
+        });
+      } else if (picked.length < desiredCount && ins.currentConcept && !seenIds.has(ins.currentConcept.id)) {
+        const cur = ins.currentConcept;
+        const curStage = aiStages.find((s) => s.id === cur.stageId) || ins.currentStage;
+        seenIds.add(cur.id);
+        picked.push({
+          concept: cur,
+          title: cur.title,
+          reason: curStage
+            ? `Current position · Stage ${curStage.stageNumber}: ${curStage.title}`
+            : ins.nextRecommendedAction,
+          category: 'continue',
+          taskType:
+            cur.status === 'Assessment Pending'
+              ? 'assessment'
+              : cur.status === 'Practice Required'
+                ? 'practice'
+                : 'learning',
+          completionCriteria:
+            cur.completionCriteria?.[0] ||
+            'Read explanation, practice example, log notes, and verify Done',
+          expectedOutcome: cur.expectedOutcome || `Explain and apply ${cur.title}`,
+        });
+      }
+
+      // 3. Fill remaining slots (up to desiredCount) from roadmap concepts sequentially after current position
+      if (picked.length < desiredCount) {
+        const anchorId = ins.currentConcept?.id;
+        const anchorIdx = anchorId ? aiConcepts.findIndex((c) => c.id === anchorId) : -1;
+        const candidates = [
+          ...(anchorIdx >= 0 ? aiConcepts.slice(anchorIdx + 1) : []),
+          ...aiConcepts,
+        ].filter((c) => c.status !== 'Completed' && !seenIds.has(c.id));
+
+        for (const cand of candidates) {
+          if (picked.length >= desiredCount) break;
+          seenIds.add(cand.id);
+          const st = aiStages.find((s) => s.id === cand.stageId);
+          picked.push({
+            concept: cand,
+            title: cand.title,
+            reason: st
+              ? `Next in Stage ${st.stageNumber}: ${st.title}`
+              : 'Next concept from current roadmap position',
+            category: 'continue',
+            taskType: cand.conceptKey.startsWith('ai-p-') ? 'practice' : 'learning',
+            completionCriteria:
+              cand.completionCriteria?.[0] ||
+              'Study concept, run practical exercise, and save personal notes',
+            expectedOutcome: cand.expectedOutcome || `Explain and apply ${cand.title}`,
+          });
+        }
+      }
+
+      if (picked.length > 0) {
+        const slices = splitMinutes(allocated, picked.length);
+        picked.forEach((p, idx) => {
+          items.push({
+            id: `gdp-${ins.goal.goalKey}-${idx}`,
+            goalId: ins.goal.id,
+            goalKey: ins.goal.goalKey,
+            goalTitle: ins.goal.title,
+            conceptId: p.concept?.id || null,
+            title: p.title,
+            plannedMinutes: slices[idx] ?? allocated,
+            reason: p.reason,
+            category: p.category,
+            taskType: p.taskType,
+            completionCriteria: p.completionCriteria,
+            expectedOutcome: p.expectedOutcome,
+            done: false,
+          });
+        });
+        return;
+      }
+    }
+
     if (ins.revisionDueConcepts > 0 && ins.weakConcepts[0]) {
       const target = ins.weakConcepts[0];
-      return {
+      items.push({
         id: `gdp-${ins.goal.goalKey}`,
         goalId: ins.goal.id,
         goalKey: ins.goal.goalKey,
@@ -478,12 +801,13 @@ export function generateSmartDailyPlan({
           target.completionCriteria?.[0] || 'Re-solve exercise & pass mini-check without hints',
         expectedOutcome: target.expectedOutcome || `Demonstrate ${target.title} accurately`,
         done: false,
-      };
+      });
+      return;
     }
 
     if (prevLog && prevLog.pendingActivitiesText.trim()) {
       const unfinished = prevLog.pendingActivitiesText.trim().slice(0, 90);
-      return {
+      items.push({
         id: `gdp-${ins.goal.goalKey}`,
         goalId: ins.goal.id,
         goalKey: ins.goal.goalKey,
@@ -497,7 +821,8 @@ export function generateSmartDailyPlan({
         completionCriteria: 'Finish carry-over work and log proof before starting new topic',
         expectedOutcome: ins.currentConcept?.expectedOutcome || `Clear unfinished work for ${ins.goal.title}`,
         done: false,
-      };
+      });
+      return;
     }
 
     const concept = ins.currentConcept;
@@ -509,7 +834,7 @@ export function generateSmartDailyPlan({
         : concept?.status === 'Practice Required' || isPracticeGoal
           ? 'practice'
           : 'learning';
-    return {
+    items.push({
       id: `gdp-${ins.goal.goalKey}`,
       goalId: ins.goal.id,
       goalKey: ins.goal.goalKey,
@@ -528,8 +853,10 @@ export function generateSmartDailyPlan({
       expectedOutcome:
         concept?.expectedOutcome || `Explain and apply ${concept?.title || ins.goal.title}`,
       done: false,
-    };
+    });
   });
+
+  return items;
 }
 
 export interface PeriodReviewSummary {
