@@ -163,6 +163,33 @@ jobs:
                 '        </service>';
               manifest = manifest.replace('</application>', `${serviceTag}\n    </application>`);
             }
+            // Register static Android launcher shortcuts (long-press app icon)
+            if (!manifest.includes('android.app.shortcuts')) {
+              const shortcutMeta =
+                '            <meta-data\n' +
+                '                android:name="android.app.shortcuts"\n' +
+                '                android:resource="@xml/shortcuts" />';
+              const mainActivityOpenRe = /<activity\b[^>]*android:name="[^"]*MainActivity"[^>]*>/;
+              const match = manifest.match(mainActivityOpenRe);
+              if (match && typeof match.index === 'number') {
+                const fullTag = match[0];
+                if (fullTag.endsWith('/>')) {
+                  const expanded = `${fullTag.slice(0, -2)}>\n${shortcutMeta}\n        </activity>`;
+                  manifest =
+                    manifest.slice(0, match.index) +
+                    expanded +
+                    manifest.slice(match.index + fullTag.length);
+                } else {
+                  const closeIdx = manifest.indexOf('</activity>', match.index + fullTag.length);
+                  if (closeIdx !== -1) {
+                    manifest =
+                      manifest.slice(0, closeIdx) +
+                      `${shortcutMeta}\n        ` +
+                      manifest.slice(closeIdx);
+                  }
+                }
+              }
+            }
             fs.writeFileSync(manifestPath, manifest, 'utf8');
           }
 
@@ -1941,6 +1968,91 @@ jobs:
             } else {
               console.log('ImageMagick not available; keeping generated Capacitor launcher icons.');
             }
+          }
+
+          // 4. Write native Android long-press home-screen shortcuts matching PWA manifest shortcuts
+          if (fs.existsSync(resDir)) {
+            const valuesDir = path.join(resDir, 'values');
+            const xmlDir = path.join(resDir, 'xml');
+            fs.mkdirSync(valuesDir, { recursive: true });
+            fs.mkdirSync(xmlDir, { recursive: true });
+
+            const shortcutStrings = [
+              '<?xml version="1.0" encoding="utf-8"?>',
+              '<resources>',
+              '    <string name="shortcut_rescue_short">Save Me</string>',
+              '    <string name="shortcut_rescue_long">Save Me (Rescue Shield)</string>',
+              '    <string name="shortcut_roadmaps_short">Roadmaps</string>',
+              '    <string name="shortcut_roadmaps_long">AI &amp; Full-Stack Roadmaps</string>',
+              '    <string name="shortcut_myday_short">My Day</string>',
+              '    <string name="shortcut_myday_long">My Day Hourly Timeline</string>',
+              '    <string name="shortcut_shield_short">Focus Shield</string>',
+              '    <string name="shortcut_shield_long">Focus Guardian &amp; Usage</string>',
+              '</resources>',
+              '',
+            ].join('\n');
+            fs.writeFileSync(path.join(valuesDir, 'careeros_shortcuts.xml'), shortcutStrings, 'utf8');
+
+            const shortcutsXml = [
+              '<?xml version="1.0" encoding="utf-8"?>',
+              '<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">',
+              '    <shortcut',
+              '        android:shortcutId="rescue"',
+              '        android:enabled="true"',
+              '        android:icon="@mipmap/ic_launcher"',
+              '        android:shortcutShortLabel="@string/shortcut_rescue_short"',
+              '        android:shortcutLongLabel="@string/shortcut_rescue_long">',
+              '        <intent',
+              '            android:action="android.intent.action.VIEW"',
+              '            android:targetPackage="app.careeros.mobile"',
+              '            android:targetClass="app.careeros.mobile.MainActivity"',
+              '            android:data="https://localhost/?action=rescue">',
+              '            <extra android:name="careeros_open_rescue" android:value="true" />',
+              '            <extra android:name="rescueAppName" android:value="Quick Rescue" />',
+              '            <extra android:name="rescueMode" android:value="shield" />',
+              '            <extra android:name="rescueReason" android:value="shortcut_launch" />',
+              '        </intent>',
+              '    </shortcut>',
+              '    <shortcut',
+              '        android:shortcutId="roadmaps"',
+              '        android:enabled="true"',
+              '        android:icon="@mipmap/ic_launcher"',
+              '        android:shortcutShortLabel="@string/shortcut_roadmaps_short"',
+              '        android:shortcutLongLabel="@string/shortcut_roadmaps_long">',
+              '        <intent',
+              '            android:action="android.intent.action.VIEW"',
+              '            android:targetPackage="app.careeros.mobile"',
+              '            android:targetClass="app.careeros.mobile.MainActivity"',
+              '            android:data="https://localhost/goals?tab=roadmaps" />',
+              '    </shortcut>',
+              '    <shortcut',
+              '        android:shortcutId="my_day"',
+              '        android:enabled="true"',
+              '        android:icon="@mipmap/ic_launcher"',
+              '        android:shortcutShortLabel="@string/shortcut_myday_short"',
+              '        android:shortcutLongLabel="@string/shortcut_myday_long">',
+              '        <intent',
+              '            android:action="android.intent.action.VIEW"',
+              '            android:targetPackage="app.careeros.mobile"',
+              '            android:targetClass="app.careeros.mobile.MainActivity"',
+              '            android:data="https://localhost/my-day?tab=timeline" />',
+              '    </shortcut>',
+              '    <shortcut',
+              '        android:shortcutId="focus_shield"',
+              '        android:enabled="true"',
+              '        android:icon="@mipmap/ic_launcher"',
+              '        android:shortcutShortLabel="@string/shortcut_shield_short"',
+              '        android:shortcutLongLabel="@string/shortcut_shield_long">',
+              '        <intent',
+              '            android:action="android.intent.action.VIEW"',
+              '            android:targetPackage="app.careeros.mobile"',
+              '            android:targetClass="app.careeros.mobile.MainActivity"',
+              '            android:data="https://localhost/my-day?tab=mobile-usage" />',
+              '    </shortcut>',
+              '</shortcuts>',
+              '',
+            ].join('\n');
+            fs.writeFileSync(path.join(xmlDir, 'shortcuts.xml'), shortcutsXml, 'utf8');
           }
           EOF
 

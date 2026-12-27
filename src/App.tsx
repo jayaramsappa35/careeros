@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeProvider } from './context/ThemeContext.tsx';
 import { ToastProvider } from './context/ToastContext.tsx';
-import { FocusTimerProvider } from './context/FocusTimerContext.tsx';
+import { FocusTimerProvider, useFocusTimer } from './context/FocusTimerContext.tsx';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { SyncProvider } from './context/SyncContext.tsx';
 import { ReminderProvider, useReminders } from './context/ReminderContext.tsx';
@@ -52,6 +52,7 @@ import {
 } from './lib/liveUpdate.ts';
 import { registerSW } from 'virtual:pwa-register';
 import { DistractionRescueOverlay } from './components/guardian/DistractionRescueOverlay.tsx';
+import { triggerInAppRescue } from './lib/nativeGuardian.ts';
 import { runThrottledNativeUsageAutoSync } from './lib/mobileUsage.ts';
 import { getIstNowParts } from './lib/timeTrackerUtils.ts';
 import { authFetch } from './lib/firebase.ts';
@@ -61,6 +62,94 @@ function NativeShellBridge() {
   const location = useLocation();
   const { user } = useAuth();
   const { openCheckIn, closeCheckIn, modalOpen } = useReminders();
+  const { openPanel: openFocusTimerPanel } = useFocusTimer();
+  const lastLaunchUrlRef = useRef<string | null>(null);
+
+  const handleActionParam = useCallback(
+    (action: string | null) => {
+      if (action === 'rescue') {
+        triggerInAppRescue({
+          appName: 'Quick Rescue',
+          mode: 'shield',
+          reason: 'shortcut_launch',
+        });
+        return true;
+      }
+      if (action === 'timer') {
+        openFocusTimerPanel();
+        return true;
+      }
+      return false;
+    },
+    [openFocusTimerPanel],
+  );
+
+  // Handle PWA home-screen shortcut launches and query actions (?action=rescue | ?action=timer)
+  useEffect(() => {
+    if (!user) return;
+    const params = new URLSearchParams(location.search);
+    const action = params.get('action');
+    if (!action) return;
+    if (handleActionParam(action)) {
+      params.delete('action');
+      const nextSearch = params.toString();
+      navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, { replace: true });
+    }
+  }, [handleActionParam, location.pathname, location.search, navigate, user]);
+
+  // Handle Android static launcher shortcuts / deep links (cold & warm start)
+  useEffect(() => {
+    if (!isNativeCapacitorPlatform() || !user) return;
+
+    const handleDeepLinkUrl = (rawUrl?: string | null) => {
+      if (!rawUrl) return;
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.hostname !== 'localhost' && parsed.protocol !== 'careeros:') return;
+        const action = parsed.searchParams.get('action');
+        const consumedAction = handleActionParam(action);
+        if (consumedAction) {
+          parsed.searchParams.delete('action');
+        }
+        const targetPath = parsed.pathname && parsed.pathname !== '' ? parsed.pathname : '/';
+        const nextSearch = parsed.searchParams.toString();
+        const nextUrl = `${targetPath}${nextSearch ? `?${nextSearch}` : ''}`;
+        if (nextUrl !== '/' || !consumedAction) {
+          navigate(nextUrl, { replace: true });
+        }
+      } catch {
+        // Ignore malformed external URLs
+      }
+    };
+
+    CapApp.getLaunchUrl()
+      .then((launch) => {
+        const url = launch?.url || null;
+        if (url && lastLaunchUrlRef.current !== url) {
+          lastLaunchUrlRef.current = url;
+          handleDeepLinkUrl(url);
+        }
+      })
+      .catch(() => {});
+
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    let cancelled = false;
+    CapApp.addListener('appUrlOpen', ({ url }) => {
+      if (!cancelled) {
+        handleDeepLinkUrl(url);
+      }
+    })
+      .then((h) => {
+        if (cancelled) h.remove().catch(() => {});
+        else listenerHandle = h;
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      listenerHandle?.remove().catch(() => {});
+    };
+  }, [handleActionParam, navigate, user]);
 
   useEffect(() => {
     if (!isNativeCapacitorPlatform() || !user) return;
