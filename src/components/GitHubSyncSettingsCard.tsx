@@ -21,12 +21,14 @@ import { fetchWithOfflineCache } from '../lib/syncEngine.ts';
 import {
   checkForLiveUpdate,
   downloadAndApplyLiveUpdate,
+  getAutoApplyOta,
   getCurrentBundleInfo,
   getLastOtaCheckError,
   getSavedCustomManifestUrl,
   isNativeLiveUpdateSupported,
   resetToBuiltinBundle,
   resolveOtaManifestUrl,
+  setAutoApplyOta,
   setSavedCustomManifestUrl,
   type LiveBundleInfo,
   type LiveUpdateManifest,
@@ -74,6 +76,7 @@ export function GitHubSyncSettingsCard() {
   const [availableUpdate, setAvailableUpdate] = useState<LiveUpdateManifest | null>(null);
   const [otaMessage, setOtaMessage] = useState('');
   const [lastOtaError, setLastOtaError] = useState(() => getLastOtaCheckError());
+  const [autoApplyOta, setAutoApplyOtaState] = useState(() => getAutoApplyOta());
 
   const applyResponse = useCallback((data: GithubSyncStatusResponse) => {
     setStatusData(data);
@@ -601,6 +604,26 @@ export function GitHubSyncSettingsCard() {
             }
           />
         </Field>
+
+        <label className="flex items-start gap-2.5 text-xs text-[#3F4A41] dark:text-[#C5CFC7] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={autoApplyOta}
+            onChange={(e) => {
+              setAutoApplyOtaState(e.target.checked);
+              setAutoApplyOta(e.target.checked);
+              toast.info(
+                e.target.checked
+                  ? 'APKs will automatically download & stage new updates'
+                  : 'Manual update approval enabled',
+              );
+            }}
+            className="mt-0.5 rounded accent-[#63B000]"
+          />
+          <span>
+            Automatically download &amp; stage updates on launch, resume, reconnect, and every 15m (applied in-app with no APK reinstall).
+          </span>
+        </label>
 
         <div className="flex flex-wrap items-center gap-2">
           <SecondaryButton

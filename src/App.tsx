@@ -22,6 +22,7 @@ import {
   applyPendingLiveUpdate,
   checkForLiveUpdate,
   downloadAndApplyLiveUpdate,
+  getAutoApplyOta,
   isNativeLiveUpdateSupported,
   markLiveBundleHealthy,
   shortCommit,
@@ -234,11 +235,18 @@ function AppShell() {
         const result = await checkForLiveUpdate({ respectThrottle: true });
         if (cancelled) return;
         if (result.hasUpdate && result.latest) {
-          const applied = await downloadAndApplyLiveUpdate(result.latest, false);
-          if (!cancelled && applied.applied) {
+          if (getAutoApplyOta()) {
+            const applied = await downloadAndApplyLiveUpdate(result.latest, false);
+            if (!cancelled && applied.applied) {
+              setOtaReady({
+                shortSha: shortCommit(result.latest.commitSha),
+                commitMessage: result.latest.commitMessage,
+              });
+            }
+          } else {
             setOtaReady({
               shortSha: shortCommit(result.latest.commitSha),
-              commitMessage: result.latest.commitMessage,
+              commitMessage: result.latest.commitMessage || 'New update available — open Settings to install.',
             });
           }
         } else if (result.current.pendingRestart) {
@@ -247,11 +255,18 @@ function AppShell() {
           });
         }
       } catch {
-        // Silent background check: ignore network/private-repo errors cleanly
+        // Silent background check: error recorded in last OTA check error
       } finally {
         running = false;
       }
     };
+
+    const onOnline = () => {
+      runSilentOtaCheck();
+      runThrottledNativeUsageAutoSync(getIstNowParts().date, authFetch).catch(() => {});
+    };
+    window.addEventListener('online', onOnline);
+    const periodicTimer = window.setInterval(runSilentOtaCheck, 15 * 60 * 1000);
 
     const timer = window.setTimeout(runSilentOtaCheck, 3500);
     const autoUsageTimer = window.setTimeout(() => {
@@ -276,6 +291,8 @@ function AppShell() {
 
     return () => {
       cancelled = true;
+      window.removeEventListener('online', onOnline);
+      window.clearInterval(periodicTimer);
       window.clearTimeout(timer);
       window.clearTimeout(autoUsageTimer);
       handle?.remove().catch(() => {});

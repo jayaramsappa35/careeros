@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Activity, Bell, BellRing, Clock, Smartphone } from 'lucide-react';
+import { Activity, Bell, BellRing, CalendarClock, Clock, Smartphone } from 'lucide-react';
 import { useReminders } from '../context/ReminderContext.tsx';
 import { PageHeader, SecondaryButton } from '../components/ui/Primitives.tsx';
 import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
@@ -8,17 +8,19 @@ import { TimeTrackerPage } from './TimeTrackerPage.tsx';
 import { AccountabilityPage } from './AccountabilityPage.tsx';
 import { MobileUsagePage } from './MobileUsagePage.tsx';
 import { ActivitiesPage } from './ActivitiesPage.tsx';
+import { Daily24HourPlanPanel } from '../components/time-tracker/Daily24HourPlanPanel.tsx';
 
-export type MyDayTab = 'timeline' | 'check-ins' | 'mobile-usage' | 'activities';
+export type MyDayTab = 'plan-24h' | 'timeline' | 'check-ins' | 'mobile-usage' | 'activities';
 
 function normalizeMyDayTab(raw: string | null): MyDayTab {
-  if (raw === 'check-ins' || raw === 'mobile-usage' || raw === 'activities') {
+  if (raw === 'plan-24h' || raw === 'check-ins' || raw === 'mobile-usage' || raw === 'activities') {
     return raw;
   }
   return 'timeline';
 }
 
 const TABS: Array<{ id: MyDayTab; label: string; icon: typeof Clock }> = [
+  { id: 'plan-24h', label: '24-Hour Plan & Monitor', icon: CalendarClock },
   { id: 'timeline', label: '24-hour timeline', icon: Clock },
   { id: 'check-ins', label: 'Hourly check-ins', icon: BellRing },
   { id: 'mobile-usage', label: 'Mobile app usage', icon: Smartphone },
@@ -92,6 +94,7 @@ export function MyDayPage({ onDataChanged }: { onDataChanged: () => void }) {
       </div>
 
       <ErrorBoundary resetKey={tab} compact fallbackTitle="Could not display this My Day section">
+        {tab === 'plan-24h' && <Daily24HourPlanPanel onLoggedEntry={onDataChanged} />}
         {tab === 'timeline' && <TimeTrackerPage onDataChanged={onDataChanged} embedded />}
         {tab === 'check-ins' && <AccountabilityPage onDataChanged={onDataChanged} embedded />}
         {tab === 'mobile-usage' && <MobileUsagePage onDataChanged={onDataChanged} embedded />}

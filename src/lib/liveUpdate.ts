@@ -8,6 +8,7 @@ declare const __CAREEROS_OTA_MANIFEST_URL__: string;
 const CUSTOM_MANIFEST_URL_KEY = 'careeros_ota_manifest_url';
 const LAST_CHECK_KEY = 'careeros_ota_last_check_ms';
 const LAST_ERROR_KEY = 'careeros_ota_last_error';
+const AUTO_APPLY_KEY = 'careeros_ota_auto_apply';
 export const CURRENT_NATIVE_VERSION = 1;
 
 export interface LiveUpdateManifest {
@@ -177,6 +178,23 @@ export function setLastOtaCheckError(message: string): void {
   }
 }
 
+export function getAutoApplyOta(): boolean {
+  try {
+    const raw = localStorage.getItem(AUTO_APPLY_KEY);
+    return raw === null ? true : raw === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function setAutoApplyOta(enabled: boolean): void {
+  try {
+    localStorage.setItem(AUTO_APPLY_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function resolveOtaManifestUrl(fallbackRepoSlug?: string | null): string {
   const saved = getSavedCustomManifestUrl();
   if (saved) return saved;
@@ -282,7 +300,6 @@ export async function checkForLiveUpdate(options?: {
           manifestUrl,
         };
       }
-      localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
     } catch {
       // ignore storage failure
     }
@@ -346,6 +363,11 @@ export async function checkForLiveUpdate(options?: {
   }
 
   setLastOtaCheckError('');
+  try {
+    localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
+  } catch {
+    // ignore storage failure
+  }
 
   const latest: LiveUpdateManifest = {
     version: String(raw.version || raw.commitSha.slice(0, 7)),

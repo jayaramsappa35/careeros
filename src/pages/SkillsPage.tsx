@@ -10,6 +10,14 @@ import {
 } from '../lib/syncEngine.ts';
 import { FileAttachments } from '../components/FileAttachments.tsx';
 import type { Skill } from '../types/career.ts';
+import type { PersonalGoalsState } from '../types/personalGoals.ts';
+import { handleLocalPersonalGoalsRequest } from '../lib/localPersonalGoalsApi.ts';
+import {
+  computeProficiencySummary,
+  matchDomainsForSkill,
+  stageBadgeClass,
+} from '../lib/proficiencyAnalytics.ts';
+import { SkillProficiencyPanel } from '../components/analytics/SkillProficiencyPanel.tsx';
 import {
   EmptyState,
   ErrorBanner,
@@ -34,6 +42,7 @@ export function SkillsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const userId = user?.uid || null;
   const { toast } = useToast();
   const [items, setItems] = useState<Skill[]>([]);
+  const [pgState, setPgState] = useState<PersonalGoalsState | null>(null);
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -70,9 +79,36 @@ export function SkillsPage({ onDataChanged }: { onDataChanged: () => void }) {
     }
   };
 
+  const loadRoadmapState = async () => {
+    try {
+      const res = await authFetch('/api/v1/personal-goals/state');
+      if (res.ok && res.headers.get('x-careeros-source') !== 'local-db') {
+        setPgState((await res.json()) as PersonalGoalsState);
+        return;
+      }
+    } catch {
+      // fallback to local DB
+    }
+    try {
+      if (!userId) return;
+      const local = await handleLocalPersonalGoalsRequest(userId, 'GET', '/api/v1/personal-goals/state', {});
+      if (local?.ok) setPgState((await local.json()) as PersonalGoalsState);
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     load();
+    loadRoadmapState();
+    const onGoalsUpdated = () => {
+      loadRoadmapState();
+    };
+    window.addEventListener('careeros-goals-updated', onGoalsUpdated);
+    return () => window.removeEventListener('careeros-goals-updated', onGoalsUpdated);
   }, [userId]);
+
+  const proficiencySummary = computeProficiencySummary(pgState);
 
   const resetForm = () => {
     setEditingId(null);
@@ -216,13 +252,22 @@ export function SkillsPage({ onDataChanged }: { onDataChanged: () => void }) {
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
       {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
+      <div className="mb-6">
+        <SkillProficiencyPanel
+          externalState={pgState}
+          onExternalStateChange={setPgState}
+          allowInteractiveCheckboxes
+          onProgressChanged={onDataChanged}
+        />
+      </div>
+
       {loading ? (
         <SkeletonRows />
       ) : items.length === 0 ? (
         <EmptyState
           icon={Cpu}
-          title="No skills recorded yet"
-          description="Add technical, analytical, or communication skills and record assessments as evidence of growth."
+          title="No custom tracked skills recorded yet"
+          description="Add technical, analytical, or communication skills to record assessments alongside your live roadmap proficiency above."
           actionLabel="Add First Skill"
           onAction={openCreate}
         />
@@ -231,6 +276,7 @@ export function SkillsPage({ onDataChanged }: { onDataChanged: () => void }) {
           {items.map((sk) => {
             const stageIdx = Math.max(1, STAGES.indexOf(sk.stage) + 1);
             const pct = Math.round((stageIdx / STAGES.length) * 100);
+            const matchedDomains = matchDomainsForSkill(sk.name, sk.category, proficiencySummary.domains);
             return (
               <SurfaceCard key={sk.id} className="p-5 flex flex-col justify-between gap-4">
                 <div>
@@ -271,6 +317,25 @@ export function SkillsPage({ onDataChanged }: { onDataChanged: () => void }) {
                   {sk.assessments[0] && (
                     <div className="mt-2 text-xs text-[#556157] dark:text-[#9AA39C]">
                       Latest: {sk.assessments[0].assessorType} ({sk.assessments[0].score}/100) · {formatShortDate(sk.assessments[0].assessedDate)}
+                    </div>
+                  )}
+                  {matchedDomains.length > 0 && (
+                    <div className="mt-3 pt-2.5 border-t border-[#EAEEE9] dark:border-[#202621] space-y-1.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-[#58635A] dark:text-[#9AA39C]">
+                        Linked Roadmap Mastery
+                      </div>
+                      {matchedDomains.map((md) => (
+                        <div key={md.stageId} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="truncate text-[#3F4A41] dark:text-[#C5CFC7]">{md.title}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold tabular-nums shrink-0 ${stageBadgeClass(
+                              md.proficiencyStage,
+                            )}`}
+                          >
+                            {md.skillsChecked}/{md.skillsTotal} · {md.proficiencyScore}%
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>

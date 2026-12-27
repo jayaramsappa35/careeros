@@ -20,6 +20,7 @@ import {
   SurfaceCard,
 } from '../components/ui/Primitives.tsx';
 import { ProgressIntelligencePanel } from '../components/ProgressIntelligencePanel.tsx';
+import { SkillProficiencyPanel } from '../components/analytics/SkillProficiencyPanel.tsx';
 
 interface AnalyticsPayload {
   period: string;
@@ -249,6 +250,7 @@ export function AnalyticsPage({ refreshKey, embedded = false }: { refreshKey: nu
         />
       )}
 
+      <SkillProficiencyPanel refreshKey={refreshKey} />
       <ProgressIntelligencePanel refreshKey={refreshKey} />
     </div>
   );
