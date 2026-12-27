@@ -10,16 +10,21 @@ import {
 } from 'recharts';
 import {
   Clock,
+  Flame,
   Plus,
   RefreshCw,
+  Shield,
+  ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
 import {
+  buildAutoUsageMutationId,
   checkNativeUsagePermission,
   fetchNativeDailyUsage,
   inferAppCategory,
@@ -28,6 +33,18 @@ import {
   parseUsageImportText,
   USAGE_PRIVACY_POINTS,
 } from '../lib/mobileUsage.ts';
+import {
+  computeFocusScore,
+  DEFAULT_GUARDIAN_CONFIG,
+  getNativeGuardianStatus,
+  normalizeGuardianConfig,
+  POPULAR_DISTRACTION_PRESETS,
+  syncNativeGuardianConfig,
+  triggerInAppRescue,
+  triggerNativeRescueTest,
+  type FocusGuardianConfig,
+  type GuardianMode,
+} from '../lib/nativeGuardian.ts';
 import { formatMinutes, getIstNowParts, shiftIsoDate } from '../lib/timeTrackerUtils.ts';
 import { ACTIVITY_CATEGORIES } from '../types/timeTracker.ts';
 import {
@@ -54,6 +71,7 @@ interface MobileUsageSummary {
     autoSyncEnabled: boolean;
     dailyScreenLimitMinutes: number;
     appCategoryRules: Record<string, { category: string; isLearning: boolean }>;
+    guardianConfig?: FocusGuardianConfig;
     lastSyncedAt: string | null;
   };
   totals: {
@@ -115,6 +133,18 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
   const [importText, setImportText] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; appName: string } | null>(null);
 
+  // Focus Guardian state
+  const [guardianDraft, setGuardianDraft] = useState<FocusGuardianConfig>(DEFAULT_GUARDIAN_CONFIG);
+  const [dailyLimitDraft, setDailyLimitDraft] = useState(180);
+  const [savingGuardian, setSavingGuardian] = useState(false);
+  const [customAppName, setCustomAppName] = useState('');
+  const [customAppPkg, setCustomAppPkg] = useState('');
+  const [nativeGuardianState, setNativeGuardianState] = useState<{
+    available: boolean;
+    running: boolean;
+    canDrawOverlays: boolean;
+  }>({ available: false, running: false, canDrawOverlays: false });
+
   const onAndroid = isNativeAndroid();
 
   const load = useCallback(async () => {
@@ -142,12 +172,16 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
         manualMinutes: 0,
         learningPct: 0,
       };
+      const normalizedGuardian = normalizeGuardianConfig(raw?.settings?.guardianConfig, getIstNowParts().date);
+      const nextLimit = raw?.settings?.dailyScreenLimitMinutes ?? 180;
+      setGuardianDraft(normalizedGuardian);
+      setDailyLimitDraft(nextLimit);
       setData({
         period: raw?.period || period,
         anchorDate: raw?.anchorDate || date,
         rangeStart: raw?.rangeStart || date,
         rangeEnd: raw?.rangeEnd || date,
-        settings: { ...defaultSettings, ...(raw?.settings || {}) },
+        settings: { ...defaultSettings, ...(raw?.settings || {}), guardianConfig: normalizedGuardian },
         totals: { ...defaultTotals, ...(raw?.totals || {}) },
         byApp: Array.isArray(raw?.byApp) ? raw.byApp : [],
         byCategory: Array.isArray(raw?.byCategory) ? raw.byCategory : [],
@@ -162,6 +196,17 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
       setLoading(false);
     }
   }, [period, date, onAndroid]);
+
+  useEffect(() => {
+    if (!onAndroid) return;
+    getNativeGuardianStatus().then((st) => {
+      setNativeGuardianState({
+        available: st.available,
+        running: st.running,
+        canDrawOverlays: st.canDrawOverlays,
+      });
+    });
+  }, [onAndroid]);
 
   useEffect(() => {
     load();
@@ -212,9 +257,10 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
       }
       const payload = items.map((it) => {
         const inferred = inferAppCategory(it.appName, it.packageName);
+        const hSlot = typeof it.hourSlot === 'number' ? it.hourSlot : null;
         return {
           usageDate: it.usageDate || date,
-          hourSlot: it.hourSlot ?? null,
+          hourSlot: hSlot,
           packageName: it.packageName,
           appName: it.appName,
           category: inferred.category,
@@ -223,7 +269,7 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
           startTime: it.startTime || '',
           endTime: it.endTime || '',
           source: 'automatic' as const,
-          clientMutationId: `nat-${it.usageDate || date}-${it.packageName}-${it.hourSlot ?? 'day'}-${Math.round(it.durationMinutes)}`,
+          clientMutationId: buildAutoUsageMutationId(it.usageDate || date, it.packageName, it.appName, hSlot),
         };
       });
       const res = await authFetch('/api/v1/mobile-usage/sync-batch', {
@@ -232,7 +278,7 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
       });
       if (res.ok) {
         const j = await res.json();
-        toast.success(`Synced ${j.inserted} measured app records`);
+        toast.success(`Synced ${j.inserted || 0} new · ${j.updated || 0} updated app records`);
         onDataChanged?.();
         await load();
       }
@@ -306,6 +352,112 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
     }
   };
 
+  const saveGuardianRules = async (override?: Partial<FocusGuardianConfig>) => {
+    setSavingGuardian(true);
+    try {
+      const nextGuardian = normalizeGuardianConfig(
+        { ...guardianDraft, ...(override || {}) },
+        getIstNowParts().date,
+      );
+      const nextLimit = Math.max(15, Math.min(1440, Math.round(Number(dailyLimitDraft) || 180)));
+      const res = await authFetch('/api/v1/mobile-usage/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          dailyScreenLimitMinutes: nextLimit,
+          guardianConfig: nextGuardian,
+        }),
+      });
+      if (!res.ok) {
+        toast.error('Could not save Focus Guardian rules.');
+        return;
+      }
+      setGuardianDraft(nextGuardian);
+      setDailyLimitDraft(nextLimit);
+      const syncedNative = await syncNativeGuardianConfig(nextGuardian, nextLimit);
+      if (onAndroid && syncedNative) {
+        const st = await getNativeGuardianStatus();
+        setNativeGuardianState({
+          available: st.available,
+          running: st.running,
+          canDrawOverlays: st.canDrawOverlays,
+        });
+      }
+      toast.success(
+        nextGuardian.mode === 'off'
+          ? 'Focus Guardian paused.'
+          : onAndroid && syncedNative
+            ? `Focus Guardian armed (${nextGuardian.mode} mode)`
+            : 'Focus Guardian rules saved.',
+      );
+      await load();
+    } finally {
+      setSavingGuardian(false);
+    }
+  };
+
+  const toggleGuardedApp = (id: string) => {
+    setGuardianDraft((prev) => ({
+      ...prev,
+      guardedApps: prev.guardedApps.map((a) => (a.id === id ? { ...a, enabled: !a.enabled } : a)),
+    }));
+  };
+
+  const removeGuardedApp = (id: string) => {
+    setGuardianDraft((prev) => ({
+      ...prev,
+      guardedApps: prev.guardedApps.filter((a) => a.id !== id),
+    }));
+  };
+
+  const addCustomGuardedApp = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = customAppName.trim();
+    if (!name) return;
+    const preset = POPULAR_DISTRACTION_PRESETS.find((p) => p.appName.toLowerCase() === name.toLowerCase());
+    const pkg = customAppPkg.trim() || preset?.packageName || '';
+    const id = `custom-${Date.now().toString(36)}`;
+    setGuardianDraft((prev) => ({
+      ...prev,
+      guardedApps: [
+        ...prev.guardedApps,
+        { id, appName: name.slice(0, 60), packageName: pkg.slice(0, 140), enabled: true },
+      ],
+    }));
+    setCustomAppName('');
+    setCustomAppPkg('');
+  };
+
+  const handleTestRescue = async () => {
+    if (onAndroid && nativeGuardianState.available) {
+      const ok = await triggerNativeRescueTest('Instagram', 2);
+      if (ok) {
+        toast.info('Rescue shield test triggered — opening in 2 seconds.');
+        return;
+      }
+    }
+    triggerInAppRescue({
+      appName: guardianDraft.guardedApps.find((a) => a.enabled)?.appName || 'Instagram',
+      continuousMinutes: guardianDraft.graceMinutes,
+      mode: guardianDraft.mode === 'off' ? 'shield' : guardianDraft.mode,
+      reason: 'manual_test',
+    });
+  };
+
+  const focusMetrics = computeFocusScore({
+    learningMinutes: data?.totals?.learningMinutes || 0,
+    nonLearningMinutes: data?.totals?.nonLearningMinutes || 0,
+    distractionBudgetMinutes: guardianDraft.distractionBudgetMinutes,
+    rescuesCount: guardianDraft.rescuesCount,
+    passesCount: guardianDraft.passesCount,
+  });
+  const scoreRingRadius = 38;
+  const scoreCircumference = 2 * Math.PI * scoreRingRadius;
+  const scoreOffset = scoreCircumference * (1 - focusMetrics.score / 100);
+  const distractionUsed = data?.totals?.nonLearningMinutes || 0;
+  const budgetLeft = Math.max(0, guardianDraft.distractionBudgetMinutes - distractionUsed);
+  const overBudget = distractionUsed > guardianDraft.distractionBudgetMinutes;
+  const screenPct = Math.min(100, Math.round(((data?.totals?.totalMinutes || 0) / Math.max(1, dailyLimitDraft)) * 100));
+
   const chartData =
     period === 'daily'
       ? (data?.hourlySeries || []).map((h) => ({
@@ -353,6 +505,249 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
       )}
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+
+      {/* Focus Guardian & Distraction Rescue Command Center */}
+      <SurfaceCard className="p-5 sm:p-6 space-y-5 border border-[#B9FF62]/25 bg-gradient-to-br from-white to-[#F5F9F1] dark:from-[#121613] dark:to-[#0C0F0D]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="relative w-24 h-24 shrink-0 flex items-center justify-center">
+              <svg className="w-24 h-24 -rotate-90" viewBox="0 0 96 96">
+                <circle cx="48" cy="48" r={scoreRingRadius} fill="none" stroke="currentColor" strokeWidth="7" className="text-[#E3E9E1] dark:text-[#212722]" />
+                <circle
+                  cx="48"
+                  cy="48"
+                  r={scoreRingRadius}
+                  fill="none"
+                  stroke={focusMetrics.tone === 'coral' ? '#FF7A3D' : focusMetrics.tone === 'amber' ? '#F59E0B' : '#B9FF62'}
+                  strokeWidth="7"
+                  strokeLinecap="round"
+                  strokeDasharray={scoreCircumference}
+                  strokeDashoffset={scoreOffset}
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span className="font-mono text-xl font-bold tabular-nums">{focusMetrics.score}</span>
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-[#5A665C] dark:text-[#8E9890]">
+                  Focus
+                </span>
+              </div>
+            </div>
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Shield className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+                <h2 className="text-base sm:text-lg font-bold tracking-tight">Focus Guardian & Rescue Shield</h2>
+              </div>
+              <p className="text-xs sm:text-sm text-[#58635A] dark:text-[#98A39A]">
+                {focusMetrics.grade} ·{' '}
+                {overBudget
+                  ? `${distractionUsed - guardianDraft.distractionBudgetMinutes}m over daily distraction budget`
+                  : `${budgetLeft}m distraction budget left today`}
+              </p>
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs font-mono tabular-nums">
+                <span className="text-[#3B6B00] dark:text-[#B9FF62] flex items-center gap-1">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {guardianDraft.rescuesCount} rescues
+                </span>
+                <span className="text-[#4D584F] dark:text-[#B0BAB2]">
+                  {guardianDraft.minutesSaved}m saved
+                </span>
+                <span className="text-[#C24A10] dark:text-[#FF7A3D] flex items-center gap-1">
+                  <Flame className="w-3.5 h-3.5" />
+                  {guardianDraft.passesCount} passes
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                triggerInAppRescue({
+                  appName: 'Distraction impulse',
+                  mode: guardianDraft.mode === 'off' ? 'shield' : guardianDraft.mode,
+                  reason: 'panic_button',
+                })
+              }
+              className="min-h-[46px] px-4 rounded-2xl bg-[#FF7A3D] hover:bg-[#f06d30] text-[#0B0D0C] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-sm"
+            >
+              <ShieldAlert className="w-4 h-4" />
+              Save Me Now
+            </button>
+            <SecondaryButton onClick={handleTestRescue} className="text-sm">
+              Test Shield
+            </SecondaryButton>
+          </div>
+        </div>
+
+        {/* Daily Screen Limit Progress */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs text-[#5A665C] dark:text-[#98A39A]">
+            <span>Daily Screen Limit</span>
+            <span className="font-mono tabular-nums">
+              {formatMinutes(data?.totals?.totalMinutes || 0)} / {formatMinutes(dailyLimitDraft)} ({screenPct}%)
+            </span>
+          </div>
+          <div className="h-2.5 rounded-full bg-[#E3E9E1] dark:bg-[#222823] overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all ${
+                screenPct >= 100 ? 'bg-[#FF7A3D]' : screenPct >= 80 ? 'bg-amber-400' : 'bg-[#B9FF62]'
+              }`}
+              style={{ width: `${screenPct}%` }}
+            />
+          </div>
+        </div>
+
+        {/* Shield Strictness Mode */}
+        <div className="space-y-2">
+          <div className="text-xs font-semibold uppercase tracking-wider text-[#5A665C] dark:text-[#8E9890]">
+            Protection Mode
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+            {(
+              [
+                { id: 'off', label: 'Off', desc: 'Manual rescue only' },
+                { id: 'nudge', label: 'Gentle Nudge', desc: 'High-priority alert' },
+                { id: 'shield', label: 'Rescue Shield', desc: 'Breathing screen popup' },
+                { id: 'lockdown', label: 'Lockdown', desc: '1m limit on distractions' },
+              ] as Array<{ id: GuardianMode; label: string; desc: string }>
+            ).map((opt) => {
+              const active = guardianDraft.mode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setGuardianDraft((p) => ({ ...p, mode: opt.id }))}
+                  className={`min-h-[58px] p-3 rounded-2xl border text-left transition cursor-pointer ${
+                    active
+                      ? 'bg-[#B9FF62] border-[#B9FF62] text-[#0B0D0C]'
+                      : 'bg-white/70 dark:bg-[#161A17] border-[#DCE2DB] dark:border-[#242B25] hover:border-[#B9FF62]/50'
+                  }`}
+                >
+                  <div className="text-sm font-bold">{opt.label}</div>
+                  <div className={`text-[11px] ${active ? 'text-[#1E2A0F]' : 'text-[#647066] dark:text-[#8E9890]'}`}>
+                    {opt.desc}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Budgets & Grace Timer */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Grace timer (minutes before rescue)">
+            <select
+              className={inputClass}
+              value={guardianDraft.graceMinutes}
+              onChange={(e) => setGuardianDraft((p) => ({ ...p, graceMinutes: Number(e.target.value) }))}
+            >
+              {[1, 2, 3, 5, 10, 15].map((m) => (
+                <option key={m} value={m}>
+                  {m} min{m === 1 ? '' : 's'}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Daily distraction budget (min)">
+            <input
+              type="number"
+              min={10}
+              max={480}
+              className={inputClass}
+              value={guardianDraft.distractionBudgetMinutes}
+              onChange={(e) =>
+                setGuardianDraft((p) => ({
+                  ...p,
+                  distractionBudgetMinutes: Math.max(10, Math.min(480, Number(e.target.value) || 45)),
+                }))
+              }
+            />
+          </Field>
+          <Field label="Daily total screen limit (min)">
+            <input
+              type="number"
+              min={15}
+              max={1440}
+              className={inputClass}
+              value={dailyLimitDraft}
+              onChange={(e) => setDailyLimitDraft(Math.max(15, Math.min(1440, Number(e.target.value) || 180)))}
+            />
+          </Field>
+        </div>
+
+        {/* Guarded Apps Chips */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[#5A665C] dark:text-[#8E9890]">
+              Guarded Distracting Apps ({guardianDraft.guardedApps.filter((a) => a.enabled).length} active)
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {guardianDraft.guardedApps.map((app) => (
+              <div
+                key={app.id}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                  app.enabled
+                    ? 'bg-[#0B0D0C] text-[#B9FF62] border-[#B9FF62]/50 dark:bg-[#B9FF62]/15 dark:text-[#B9FF62]'
+                    : 'bg-white/60 dark:bg-[#161A17] text-[#647066] dark:text-[#8E9890] border-[#DCE2DB] dark:border-[#242B25]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => toggleGuardedApp(app.id)}
+                  className="cursor-pointer flex items-center gap-1.5"
+                >
+                  <span>{app.enabled ? '●' : '○'}</span>
+                  <span>{app.appName}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removeGuardedApp(app.id)}
+                  aria-label={`Remove ${app.appName}`}
+                  className="ml-1 opacity-60 hover:opacity-100 cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <form onSubmit={addCustomGuardedApp} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 pt-1">
+            <input
+              type="text"
+              value={customAppName}
+              onChange={(e) => setCustomAppName(e.target.value)}
+              placeholder="Add app name (e.g. Discord)"
+              className={inputClass}
+            />
+            <input
+              type="text"
+              value={customAppPkg}
+              onChange={(e) => setCustomAppPkg(e.target.value)}
+              placeholder="Android pkg (optional, e.g. com.discord)"
+              className={inputClass}
+            />
+            <SecondaryButton type="submit">Add App</SecondaryButton>
+          </form>
+        </div>
+
+        {/* Save Bar & Native Status */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-[#E2E7E1] dark:border-[#222823]">
+          <p className="text-xs text-[#5A665C] dark:text-[#98A39A] max-w-xl">
+            {onAndroid
+              ? nativeGuardianState.available
+                ? nativeGuardianState.running
+                  ? 'Background Android shield is running right now.'
+                  : 'Native shield ready. Select a mode and tap Save Shield Rules to arm it.'
+                : 'To enable automatic background app blocking on this phone, install the updated APK from GitHub Actions once (in-app rescue & roadmaps update automatically via OTA).'
+              : 'On web, use Save Me Now or Test Shield anytime. Install the Android APK for automatic background app watching.'}
+          </p>
+          <PrimaryButton onClick={() => saveGuardianRules()} disabled={savingGuardian}>
+            {savingGuardian ? 'Saving…' : 'Save Shield Rules'}
+          </PrimaryButton>
+        </div>
+      </SurfaceCard>
 
       {/* Explicit Permission & Privacy Control */}
       <SurfaceCard className="p-5 space-y-4">

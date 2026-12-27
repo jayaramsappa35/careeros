@@ -51,6 +51,10 @@ import {
   shortCommit,
 } from './lib/liveUpdate.ts';
 import { registerSW } from 'virtual:pwa-register';
+import { DistractionRescueOverlay } from './components/guardian/DistractionRescueOverlay.tsx';
+import { runThrottledNativeUsageAutoSync } from './lib/mobileUsage.ts';
+import { getIstNowParts } from './lib/timeTrackerUtils.ts';
+import { authFetch } from './lib/firebase.ts';
 
 function NativeShellBridge() {
   const navigate = useNavigate();
@@ -141,10 +145,18 @@ function AppShell() {
     };
 
     const timer = window.setTimeout(runSilentOtaCheck, 3500);
+    const autoUsageTimer = window.setTimeout(() => {
+      if (navigator.onLine) {
+        runThrottledNativeUsageAutoSync(getIstNowParts().date, authFetch).catch(() => {});
+      }
+    }, 6000);
     let handle: { remove: () => Promise<void> } | null = null;
     CapApp.addListener('appStateChange', ({ isActive }) => {
       if (isActive) {
         runSilentOtaCheck();
+        if (navigator.onLine) {
+          runThrottledNativeUsageAutoSync(getIstNowParts().date, authFetch).catch(() => {});
+        }
       }
     })
       .then((h) => {
@@ -156,6 +168,7 @@ function AppShell() {
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      window.clearTimeout(autoUsageTimer);
       handle?.remove().catch(() => {});
     };
   }, []);
@@ -257,6 +270,7 @@ function AppShell() {
           </div>
         </div>
       )}
+      <DistractionRescueOverlay />
     </Layout>
   );
 }

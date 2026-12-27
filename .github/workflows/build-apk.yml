@@ -122,6 +122,8 @@ jobs:
               'android.permission.USE_FULL_SCREEN_INTENT',
               'android.permission.SYSTEM_ALERT_WINDOW',
               'android.permission.VIBRATE',
+              'android.permission.FOREGROUND_SERVICE',
+              'android.permission.FOREGROUND_SERVICE_SPECIAL_USE',
             ];
             for (const perm of permissions) {
               if (!manifest.includes(perm)) {
@@ -147,6 +149,19 @@ jobs:
               const receiverTag =
                 '        <receiver android:name=".CareerOSPopupAlarmReceiver" android:exported="false" />';
               manifest = manifest.replace('</application>', `${receiverTag}\n    </application>`);
+            }
+            // Register opt-in Focus Guardian foreground watchdog service (Android 14+ specialUse compliant)
+            if (!manifest.includes('CareerOSFocusGuardianService')) {
+              const serviceTag =
+                '        <service\n' +
+                '            android:name=".CareerOSFocusGuardianService"\n' +
+                '            android:exported="false"\n' +
+                '            android:foregroundServiceType="specialUse">\n' +
+                '            <property\n' +
+                '                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"\n' +
+                '                android:value="User-enabled focus shield and distraction rescue timer" />\n' +
+                '        </service>';
+              manifest = manifest.replace('</application>', `${serviceTag}\n    </application>`);
             }
             fs.writeFileSync(manifestPath, manifest, 'utf8');
           }
@@ -176,6 +191,7 @@ jobs:
               const pluginJava = `package ${pkgName};
 
           import android.app.AppOpsManager;
+          import android.app.usage.UsageEvents;
           import android.app.usage.UsageStats;
           import android.app.usage.UsageStatsManager;
           import android.content.Context;
@@ -275,21 +291,70 @@ jobs:
                           return;
                       }
 
-                      // Aggregate foreground duration per package ONLY — no messages, URLs, or screen content.
-                      List<UsageStats> stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startMs, endMs);
-                      Map<String, Long> totals = new HashMap<>();
-                      if (stats != null) {
-                          for (UsageStats s : stats) {
-                              long fg = s.getTotalTimeInForeground();
-                              if (fg >= 60000L) {
-                                  totals.put(s.getPackageName(), totals.getOrDefault(s.getPackageName(), 0L) + fg);
+                      // Aggregate hourly foreground duration per package using UsageEvents ONLY — no messages, URLs, or screen content.
+                      Map<String, Long> hourlyTotals = new HashMap<>();
+                      Map<String, Long> activeStart = new HashMap<>();
+                      try {
+                          UsageEvents events = usm.queryEvents(startMs, endMs);
+                          UsageEvents.Event ev = new UsageEvents.Event();
+                          while (events != null && events.hasNextEvent()) {
+                              events.getNextEvent(ev);
+                              String pkg = ev.getPackageName();
+                              if (pkg == null || pkg.isEmpty()) continue;
+                              int type = ev.getEventType();
+                              long ts = ev.getTimeStamp();
+                              if (type == UsageEvents.Event.MOVE_TO_FOREGROUND || type == UsageEvents.Event.ACTIVITY_RESUMED) {
+                                  activeStart.put(pkg, ts);
+                              } else if (type == UsageEvents.Event.MOVE_TO_BACKGROUND || type == UsageEvents.Event.ACTIVITY_PAUSED) {
+                                  Long st = activeStart.remove(pkg);
+                                  if (st != null && ts > st) {
+                                      long cursor = st;
+                                      while (cursor < ts) {
+                                          Calendar hc = Calendar.getInstance();
+                                          hc.setTimeInMillis(cursor);
+                                          int hour = hc.get(Calendar.HOUR_OF_DAY);
+                                          hc.set(Calendar.MINUTE, 59);
+                                          hc.set(Calendar.SECOND, 59);
+                                          hc.set(Calendar.MILLISECOND, 999);
+                                          long endOfHour = Math.min(ts, hc.getTimeInMillis() + 1L);
+                                          long chunk = Math.max(0L, endOfHour - cursor);
+                                          String key = pkg + "|" + hour;
+                                          hourlyTotals.put(key, hourlyTotals.getOrDefault(key, 0L) + chunk);
+                                          cursor = endOfHour;
+                                      }
+                                  }
                               }
                           }
-                      }
-                      for (Map.Entry<String, Long> entry : totals.entrySet()) {
-                          String pkg = entry.getKey();
+                          for (Map.Entry<String, Long> open : activeStart.entrySet()) {
+                              long st = open.getValue();
+                              if (endMs > st) {
+                                  long cursor = st;
+                                  while (cursor < endMs) {
+                                      Calendar hc = Calendar.getInstance();
+                                      hc.setTimeInMillis(cursor);
+                                      int hour = hc.get(Calendar.HOUR_OF_DAY);
+                                      hc.set(Calendar.MINUTE, 59);
+                                      hc.set(Calendar.SECOND, 59);
+                                      hc.set(Calendar.MILLISECOND, 999);
+                                      long endOfHour = Math.min(endMs, hc.getTimeInMillis() + 1L);
+                                      long chunk = Math.max(0L, endOfHour - cursor);
+                                      String key = open.getKey() + "|" + hour;
+                                      hourlyTotals.put(key, hourlyTotals.getOrDefault(key, 0L) + chunk);
+                                      cursor = endOfHour;
+                                  }
+                              }
+                          }
+                      } catch (Exception ignored) {}
+
+                      boolean emittedHourly = false;
+                      for (Map.Entry<String, Long> entry : hourlyTotals.entrySet()) {
                           long mins = Math.round(entry.getValue() / 60000.0);
-                          if (mins <= 0 || mins > 1440) continue;
+                          if (mins <= 0 || mins > 60) continue;
+                          String[] parts = entry.getKey().split("\\\\|");
+                          if (parts.length != 2) continue;
+                          String pkg = parts[0];
+                          int hour = Integer.parseInt(parts[1]);
+                          if (pkg.equals(ctx.getPackageName())) continue;
                           String appLabel = pkg;
                           try {
                               ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
@@ -301,7 +366,40 @@ jobs:
                           item.put("appName", appLabel);
                           item.put("durationMinutes", mins);
                           item.put("usageDate", dateStr);
+                          item.put("hourSlot", hour);
                           records.put(item);
+                          emittedHourly = true;
+                      }
+
+                      // Fallback to daily aggregates when UsageEvents returns no hourly rows
+                      if (!emittedHourly) {
+                          List<UsageStats> stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startMs, endMs);
+                          Map<String, Long> totals = new HashMap<>();
+                          if (stats != null) {
+                              for (UsageStats s : stats) {
+                                  long fg = s.getTotalTimeInForeground();
+                                  if (fg >= 60000L && !ctx.getPackageName().equals(s.getPackageName())) {
+                                      totals.put(s.getPackageName(), totals.getOrDefault(s.getPackageName(), 0L) + fg);
+                                  }
+                              }
+                          }
+                          for (Map.Entry<String, Long> entry : totals.entrySet()) {
+                              String pkg = entry.getKey();
+                              long mins = Math.round(entry.getValue() / 60000.0);
+                              if (mins <= 0 || mins > 1440) continue;
+                              String appLabel = pkg;
+                              try {
+                                  ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                                  CharSequence lbl = pm.getApplicationLabel(ai);
+                                  if (lbl != null) appLabel = lbl.toString();
+                              } catch (Exception ignored) {}
+                              JSObject item = new JSObject();
+                              item.put("packageName", pkg);
+                              item.put("appName", appLabel);
+                              item.put("durationMinutes", mins);
+                              item.put("usageDate", dateStr);
+                              records.put(item);
+                          }
                       }
                   } catch (Exception ignored) {}
                   ret.put("records", records);
@@ -1206,6 +1304,458 @@ jobs:
           `.replace(/^          /gm, '');
               fs.writeFileSync(liveUpdatePluginPath, liveUpdatePluginJava, 'utf8');
 
+              // 1c. Write native Focus Guardian foreground watchdog service & plugin (opt-in distraction rescue)
+              const guardianServicePath = path.join(pluginDir, 'CareerOSFocusGuardianService.java');
+              const guardianServiceJava = `package ${pkgName};
+
+          import android.app.AppOpsManager;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.app.usage.UsageEvents;
+          import android.app.usage.UsageStatsManager;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.os.Process;
+          import android.provider.Settings;
+          import androidx.core.app.NotificationCompat;
+          import java.util.HashSet;
+          import java.util.Set;
+          import org.json.JSONObject;
+
+          public class CareerOSFocusGuardianService extends Service {
+              public static final String PREFS_NAME = "careeros_focus_guardian_prefs";
+              public static final String CHANNEL_SERVICE = "careeros_guardian_service";
+              public static final String CHANNEL_RESCUE = "careeros_guardian_rescue";
+              public static final int SERVICE_NOTIF_ID = 8101;
+              public static final int RESCUE_NOTIF_ID = 8102;
+              public static volatile boolean isRunning = false;
+
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private String lastWatchedPkg = "";
+              private long watchedSinceMs = 0L;
+              private long lastRescueSentMs = 0L;
+
+              private final Runnable pollTask = new Runnable() {
+                  @Override
+                  public void run() {
+                      try {
+                          checkForegroundApp();
+                      } catch (Exception ignored) {}
+                      handler.postDelayed(this, 15000L);
+                  }
+              };
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  ensureChannels();
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                  String mode = prefs.getString("mode", "off");
+                  if ("off".equals(mode)) {
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+                  isRunning = true;
+                  startForeground(SERVICE_NOTIF_ID, buildPersistentNotification(mode));
+                  handler.removeCallbacks(pollTask);
+                  handler.post(pollTask);
+                  return START_STICKY;
+              }
+
+              @Override
+              public void onDestroy() {
+                  isRunning = false;
+                  handler.removeCallbacks(pollTask);
+                  super.onDestroy();
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+
+              private void ensureChannels() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                      if (nm == null) return;
+                      if (nm.getNotificationChannel(CHANNEL_SERVICE) == null) {
+                          NotificationChannel ch = new NotificationChannel(
+                              CHANNEL_SERVICE,
+                              "CareerOS Focus Shield",
+                              NotificationManager.IMPORTANCE_LOW
+                          );
+                          ch.setDescription("Runs while opt-in Focus Guardian protection is active.");
+                          nm.createNotificationChannel(ch);
+                      }
+                      if (nm.getNotificationChannel(CHANNEL_RESCUE) == null) {
+                          NotificationChannel ch2 = new NotificationChannel(
+                              CHANNEL_RESCUE,
+                              "CareerOS Distraction Rescue",
+                              NotificationManager.IMPORTANCE_HIGH
+                          );
+                          ch2.setDescription("Alerts when you stay past your grace timer on a guarded app.");
+                          ch2.enableVibration(true);
+                          ch2.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                          nm.createNotificationChannel(ch2);
+                      }
+                  }
+              }
+
+              private Notification buildPersistentNotification(String mode) {
+                  Intent openApp = new Intent(this, MainActivity.class);
+                  PendingIntent pi = PendingIntent.getActivity(
+                      this, 8100, openApp, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                  );
+                  String label = "lockdown".equals(mode)
+                      ? "Lockdown Focus Active"
+                      : "shield".equals(mode)
+                          ? "Rescue Shield Active"
+                          : "Gentle Nudge Active";
+                  return new NotificationCompat.Builder(this, CHANNEL_SERVICE)
+                      .setSmallIcon(getApplicationInfo().icon)
+                      .setContentTitle("CareerOS — " + label)
+                      .setContentText("Guarding your focus against distracting apps.")
+                      .setOngoing(true)
+                      .setContentIntent(pi)
+                      .build();
+              }
+
+              private boolean hasUsageAccess() {
+                  AppOpsManager appOps = (AppOpsManager) getSystemService(Context.APP_OPS_SERVICE);
+                  if (appOps == null) return false;
+                  int mode = appOps.unsafeCheckOpNoThrow(
+                      AppOpsManager.OPSTR_GET_USAGE_STATS,
+                      Process.myUid(),
+                      getPackageName()
+                  );
+                  return mode == AppOpsManager.MODE_ALLOWED;
+              }
+
+              private String detectCurrentPackage() {
+                  if (!hasUsageAccess()) return "";
+                  UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
+                  if (usm == null) return "";
+                  long end = System.currentTimeMillis();
+                  long start = end - 60000L;
+                  UsageEvents events = usm.queryEvents(start, end);
+                  UsageEvents.Event ev = new UsageEvents.Event();
+                  String recent = "";
+                  long recentTs = 0L;
+                  while (events != null && events.hasNextEvent()) {
+                      events.getNextEvent(ev);
+                      int type = ev.getEventType();
+                      if ((type == UsageEvents.Event.MOVE_TO_FOREGROUND || type == UsageEvents.Event.ACTIVITY_RESUMED)
+                          && ev.getTimeStamp() >= recentTs) {
+                          recentTs = ev.getTimeStamp();
+                          recent = ev.getPackageName() != null ? ev.getPackageName() : "";
+                      }
+                  }
+                  return recent;
+              }
+
+              private void checkForegroundApp() {
+                  SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                  String mode = prefs.getString("mode", "off");
+                  if ("off".equals(mode)) {
+                      stopSelf();
+                      return;
+                  }
+                  long now = System.currentTimeMillis();
+                  long passUntil = prefs.getLong("pass_until_ms", 0L);
+                  if (passUntil > now) {
+                      lastWatchedPkg = "";
+                      watchedSinceMs = 0L;
+                      return;
+                  }
+                  Set<String> guarded = prefs.getStringSet("guarded_packages", new HashSet<String>());
+                  if (guarded == null || guarded.isEmpty()) return;
+
+                  String fg = detectCurrentPackage();
+                  if (fg.isEmpty() || fg.equals(getPackageName())) {
+                      return;
+                  }
+                  if (!guarded.contains(fg)) {
+                      lastWatchedPkg = "";
+                      watchedSinceMs = 0L;
+                      return;
+                  }
+
+                  if (!fg.equals(lastWatchedPkg)) {
+                      lastWatchedPkg = fg;
+                      watchedSinceMs = now;
+                      return;
+                  }
+
+                  int graceMins = prefs.getInt("grace_minutes", 3);
+                  if ("lockdown".equals(mode)) graceMins = 1;
+                  long elapsedMs = now - watchedSinceMs;
+                  long limitMs = Math.max(1, graceMins) * 60000L;
+                  if (elapsedMs < limitMs) return;
+                  if (now - lastRescueSentMs < 120000L) return;
+
+                  lastRescueSentMs = now;
+                  int continuousMins = Math.max(1, (int) Math.round(elapsedMs / 60000.0));
+                  String appName = fg;
+                  try {
+                      JSONObject names = new JSONObject(prefs.getString("guarded_names_json", "{}"));
+                      if (names.has(fg)) appName = names.optString(fg, fg);
+                  } catch (Exception ignored) {}
+
+                  fireRescue(this, appName, fg, continuousMins, mode, "grace_exceeded");
+              }
+
+              public static void fireRescue(Context ctx, String appName, String pkgName, int continuousMins, String mode, String reason) {
+                  SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                  long now = System.currentTimeMillis();
+                  prefs.edit()
+                      .putBoolean("pending_open_rescue", true)
+                      .putString("pending_rescue_app", appName)
+                      .putString("pending_rescue_pkg", pkgName)
+                      .putInt("pending_rescue_mins", continuousMins)
+                      .putString("pending_rescue_mode", mode)
+                      .putString("pending_rescue_reason", reason)
+                      .putLong("pending_rescue_at_ms", now)
+                      .apply();
+
+                  Intent launch = new Intent(ctx, MainActivity.class);
+                  launch.addFlags(
+                      Intent.FLAG_ACTIVITY_NEW_TASK |
+                      Intent.FLAG_ACTIVITY_SINGLE_TOP |
+                      Intent.FLAG_ACTIVITY_REORDER_TO_FRONT |
+                      Intent.FLAG_ACTIVITY_CLEAR_TOP
+                  );
+                  launch.putExtra("careeros_open_rescue", true);
+                  launch.putExtra("rescueAppName", appName);
+                  launch.putExtra("rescuePackageName", pkgName);
+                  launch.putExtra("rescueMinutes", continuousMins);
+                  launch.putExtra("rescueMode", mode);
+                  launch.putExtra("rescueReason", reason);
+
+                  PendingIntent pi = PendingIntent.getActivity(
+                      ctx, RESCUE_NOTIF_ID, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                  );
+
+                  boolean forceShield = "shield".equals(mode) || "lockdown".equals(mode);
+                  NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                  if (nm != null) {
+                      NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CHANNEL_RESCUE)
+                          .setSmallIcon(ctx.getApplicationInfo().icon)
+                          .setContentTitle("Focus Rescue — Pause " + appName + "?")
+                          .setContentText("You've spent " + continuousMins + "m on " + appName + ". Tap to return to your roadmap.")
+                          .setPriority(NotificationCompat.PRIORITY_MAX)
+                          .setCategory(NotificationCompat.CATEGORY_ALARM)
+                          .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                          .setAutoCancel(true)
+                          .setDefaults(NotificationCompat.DEFAULT_ALL)
+                          .setContentIntent(pi);
+                      if (forceShield) {
+                          b.setFullScreenIntent(pi, true);
+                      }
+                      try {
+                          nm.notify(RESCUE_NOTIF_ID, b.build());
+                      } catch (SecurityException ignored) {}
+                  }
+
+                  boolean canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx);
+                  if (forceShield && canOverlay) {
+                      try {
+                          ctx.startActivity(launch);
+                      } catch (Exception ignored) {}
+                  }
+              }
+          }
+          `.replace(/^          /gm, '');
+              fs.writeFileSync(guardianServicePath, guardianServiceJava, 'utf8');
+
+              const guardianPluginPath = path.join(pluginDir, 'CareerOSFocusGuardianPlugin.java');
+              const guardianPluginJava = `package ${pkgName};
+
+          import android.app.AppOpsManager;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.Process;
+          import android.provider.Settings;
+          import com.getcapacitor.JSArray;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.lang.ref.WeakReference;
+          import java.util.HashSet;
+          import java.util.Set;
+          import org.json.JSONObject;
+
+          @CapacitorPlugin(name = "CareerOSFocusGuardian")
+          public class CareerOSFocusGuardianPlugin extends Plugin {
+              private static WeakReference<CareerOSFocusGuardianPlugin> sInstance;
+
+              @Override
+              public void load() {
+                  sInstance = new WeakReference<>(this);
+              }
+
+              public static void emitRescueFromIntent(Intent intent) {
+                  if (intent == null || !intent.getBooleanExtra("careeros_open_rescue", false)) return;
+                  CareerOSFocusGuardianPlugin inst = sInstance != null ? sInstance.get() : null;
+                  if (inst == null) return;
+                  JSObject payload = new JSObject();
+                  payload.put("openRescue", true);
+                  payload.put("appName", intent.getStringExtra("rescueAppName"));
+                  payload.put("packageName", intent.getStringExtra("rescuePackageName"));
+                  payload.put("continuousMinutes", intent.getIntExtra("rescueMinutes", 1));
+                  payload.put("mode", intent.getStringExtra("rescueMode"));
+                  payload.put("reason", intent.getStringExtra("rescueReason"));
+                  payload.put("triggeredAtMs", System.currentTimeMillis());
+                  inst.notifyListeners("rescueLaunch", payload, true);
+              }
+
+              private boolean hasUsageAccess() {
+                  Context ctx = getContext();
+                  AppOpsManager appOps = (AppOpsManager) ctx.getSystemService(Context.APP_OPS_SERVICE);
+                  if (appOps == null) return false;
+                  int mode = appOps.unsafeCheckOpNoThrow(
+                      AppOpsManager.OPSTR_GET_USAGE_STATS,
+                      Process.myUid(),
+                      ctx.getPackageName()
+                  );
+                  return mode == AppOpsManager.MODE_ALLOWED;
+              }
+
+              @PluginMethod
+              public void getStatus(PluginCall call) {
+                  Context ctx = getContext();
+                  SharedPreferences prefs = ctx.getSharedPreferences(CareerOSFocusGuardianService.PREFS_NAME, Context.MODE_PRIVATE);
+                  boolean canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx);
+                  JSObject ret = new JSObject();
+                  ret.put("supported", true);
+                  ret.put("running", CareerOSFocusGuardianService.isRunning);
+                  ret.put("mode", prefs.getString("mode", "off"));
+                  ret.put("graceMinutes", prefs.getInt("grace_minutes", 3));
+                  ret.put("hasUsageAccess", hasUsageAccess());
+                  ret.put("canDrawOverlays", canOverlay);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void configureAndStart(PluginCall call) {
+                  Context ctx = getContext();
+                  String mode = call.getString("mode", "off");
+                  int graceMinutes = Math.max(1, Math.min(30, call.getInt("graceMinutes", 3)));
+                  JSArray pkgs = call.getArray("guardedPackages");
+                  JSObject namesObj = call.getObject("guardedNames");
+                  Set<String> set = new HashSet<>();
+                  if (pkgs != null) {
+                      for (int i = 0; i < pkgs.length(); i++) {
+                          String p = pkgs.optString(i, "").trim();
+                          if (!p.isEmpty()) set.add(p);
+                      }
+                  }
+                  SharedPreferences prefs = ctx.getSharedPreferences(CareerOSFocusGuardianService.PREFS_NAME, Context.MODE_PRIVATE);
+                  prefs.edit()
+                      .putString("mode", mode)
+                      .putInt("grace_minutes", graceMinutes)
+                      .putStringSet("guarded_packages", set)
+                      .putString("guarded_names_json", namesObj != null ? namesObj.toString() : "{}")
+                      .apply();
+
+                  Intent svc = new Intent(ctx, CareerOSFocusGuardianService.class);
+                  if ("off".equals(mode)) {
+                      ctx.stopService(svc);
+                  } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      ctx.startForegroundService(svc);
+                  } else {
+                      ctx.startService(svc);
+                  }
+                  JSObject ret = new JSObject();
+                  ret.put("running", !"off".equals(mode));
+                  ret.put("mode", mode);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void stop(PluginCall call) {
+                  Context ctx = getContext();
+                  SharedPreferences prefs = ctx.getSharedPreferences(CareerOSFocusGuardianService.PREFS_NAME, Context.MODE_PRIVATE);
+                  prefs.edit().putString("mode", "off").apply();
+                  ctx.stopService(new Intent(ctx, CareerOSFocusGuardianService.class));
+                  JSObject ret = new JSObject();
+                  ret.put("running", false);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void grantTemporaryPass(PluginCall call) {
+                  Context ctx = getContext();
+                  int minutes = Math.max(1, Math.min(60, call.getInt("minutes", 5)));
+                  String reason = call.getString("reason", "");
+                  long untilMs = System.currentTimeMillis() + minutes * 60000L;
+                  SharedPreferences prefs = ctx.getSharedPreferences(CareerOSFocusGuardianService.PREFS_NAME, Context.MODE_PRIVATE);
+                  prefs.edit()
+                      .putLong("pass_until_ms", untilMs)
+                      .putString("last_pass_reason", reason)
+                      .putBoolean("pending_open_rescue", false)
+                      .apply();
+                  JSObject ret = new JSObject();
+                  ret.put("ok", true);
+                  ret.put("untilMs", untilMs);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void consumePendingRescue(PluginCall call) {
+                  Context ctx = getContext();
+                  SharedPreferences prefs = ctx.getSharedPreferences(CareerOSFocusGuardianService.PREFS_NAME, Context.MODE_PRIVATE);
+                  boolean pending = prefs.getBoolean("pending_open_rescue", false);
+                  JSObject ret = new JSObject();
+                  ret.put("openRescue", pending);
+                  if (pending) {
+                      ret.put("appName", prefs.getString("pending_rescue_app", "Distracting App"));
+                      ret.put("packageName", prefs.getString("pending_rescue_pkg", ""));
+                      ret.put("continuousMinutes", prefs.getInt("pending_rescue_mins", 1));
+                      ret.put("mode", prefs.getString("pending_rescue_mode", "shield"));
+                      ret.put("reason", prefs.getString("pending_rescue_reason", "grace_exceeded"));
+                      ret.put("triggeredAtMs", prefs.getLong("pending_rescue_at_ms", 0L));
+                      prefs.edit().putBoolean("pending_open_rescue", false).apply();
+                  }
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void testRescueNow(PluginCall call) {
+                  final Context ctx = getContext().getApplicationContext();
+                  final String appName = call.getString("appName", "Instagram");
+                  int delaySeconds = Math.max(1, Math.min(15, call.getInt("delaySeconds", 2)));
+                  new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                      @Override
+                      public void run() {
+                          CareerOSFocusGuardianService.fireRescue(ctx, appName, "", 5, "shield", "test_rescue");
+                      }
+                  }, delaySeconds * 1000L);
+                  JSObject ret = new JSObject();
+                  ret.put("scheduled", true);
+                  call.resolve(ret);
+              }
+          }
+          `.replace(/^          /gm, '');
+              fs.writeFileSync(guardianPluginPath, guardianPluginJava, 'utf8');
+
               // Wire MainActivity lifecycle & intent bridge
               if (!mainActivity.includes('CareerOSHourlyPopupPlugin.class')) {
                 const extraImports = [
@@ -1245,6 +1795,20 @@ jobs:
                       CareerOSHourlyPopupPlugin.emitLaunchFromIntent(intent);
                       intent.removeExtra("careeros_open_checkin");
                   }
+                  if (intent != null && intent.getBooleanExtra("careeros_open_rescue", false)) {
+                      SharedPreferences gPrefs = getSharedPreferences(CareerOSFocusGuardianService.PREFS_NAME, Context.MODE_PRIVATE);
+                      gPrefs.edit()
+                          .putBoolean("pending_open_rescue", true)
+                          .putString("pending_rescue_app", intent.getStringExtra("rescueAppName"))
+                          .putString("pending_rescue_pkg", intent.getStringExtra("rescuePackageName"))
+                          .putInt("pending_rescue_mins", intent.getIntExtra("rescueMinutes", 1))
+                          .putString("pending_rescue_mode", intent.getStringExtra("rescueMode"))
+                          .putString("pending_rescue_reason", intent.getStringExtra("rescueReason"))
+                          .putLong("pending_rescue_at_ms", System.currentTimeMillis())
+                          .apply();
+                      CareerOSFocusGuardianPlugin.emitRescueFromIntent(intent);
+                      intent.removeExtra("careeros_open_rescue");
+                  }
               }
 
               @Override
@@ -1281,12 +1845,12 @@ jobs:
                 if (mainActivity.includes('super.onCreate(savedInstanceState);')) {
                   mainActivity = mainActivity.replace(
                     'super.onCreate(savedInstanceState);',
-                    'registerPlugin(CareerOSUsageStatsPlugin.class);\n        registerPlugin(CareerOSHourlyPopupPlugin.class);\n        registerPlugin(CareerOSLiveUpdatePlugin.class);\n        CareerOSLiveUpdatePlugin.guardBootOrRollback(this);\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {\n            setShowWhenLocked(true);\n            setTurnScreenOn(true);\n        }\n        super.onCreate(savedInstanceState);\n        recordLaunchIntent(getIntent());',
+                    'registerPlugin(CareerOSUsageStatsPlugin.class);\n        registerPlugin(CareerOSHourlyPopupPlugin.class);\n        registerPlugin(CareerOSLiveUpdatePlugin.class);\n        registerPlugin(CareerOSFocusGuardianPlugin.class);\n        CareerOSLiveUpdatePlugin.guardBootOrRollback(this);\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {\n            setShowWhenLocked(true);\n            setTurnScreenOn(true);\n        }\n        super.onCreate(savedInstanceState);\n        recordLaunchIntent(getIntent());',
                   );
                 } else {
                   mainActivity = mainActivity.replace(
                     /public class MainActivity extends BridgeActivity\s*\{/,
-                    'public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(CareerOSUsageStatsPlugin.class);\n        registerPlugin(CareerOSHourlyPopupPlugin.class);\n        registerPlugin(CareerOSLiveUpdatePlugin.class);\n        CareerOSLiveUpdatePlugin.guardBootOrRollback(this);\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {\n            setShowWhenLocked(true);\n            setTurnScreenOn(true);\n        }\n        super.onCreate(savedInstanceState);\n        recordLaunchIntent(getIntent());\n    }',
+                    'public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(CareerOSUsageStatsPlugin.class);\n        registerPlugin(CareerOSHourlyPopupPlugin.class);\n        registerPlugin(CareerOSLiveUpdatePlugin.class);\n        registerPlugin(CareerOSFocusGuardianPlugin.class);\n        CareerOSLiveUpdatePlugin.guardBootOrRollback(this);\n        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {\n            setShowWhenLocked(true);\n            setTurnScreenOn(true);\n        }\n        super.onCreate(savedInstanceState);\n        recordLaunchIntent(getIntent());\n    }',
                   );
                 }
 
@@ -1295,12 +1859,27 @@ jobs:
                   mainActivity = mainActivity.slice(0, lastBrace) + '\n' + lifecycleHooks + '\n}\n';
                 }
                 fs.writeFileSync(mainActivityPath, mainActivity, 'utf8');
-              } else if (!mainActivity.includes('CareerOSLiveUpdatePlugin.class')) {
-                mainActivity = mainActivity.replace(
-                  'registerPlugin(CareerOSHourlyPopupPlugin.class);',
-                  'registerPlugin(CareerOSHourlyPopupPlugin.class);\n        registerPlugin(CareerOSLiveUpdatePlugin.class);\n        CareerOSLiveUpdatePlugin.guardBootOrRollback(this);',
-                );
-                fs.writeFileSync(mainActivityPath, mainActivity, 'utf8');
+              } else {
+                let updated = mainActivity;
+                if (!updated.includes('CareerOSLiveUpdatePlugin.class')) {
+                  updated = updated.replace(
+                    'registerPlugin(CareerOSHourlyPopupPlugin.class);',
+                    'registerPlugin(CareerOSHourlyPopupPlugin.class);\n        registerPlugin(CareerOSLiveUpdatePlugin.class);\n        CareerOSLiveUpdatePlugin.guardBootOrRollback(this);',
+                  );
+                }
+                if (!updated.includes('CareerOSFocusGuardianPlugin.class')) {
+                  updated = updated.replace(
+                    'registerPlugin(CareerOSLiveUpdatePlugin.class);',
+                    'registerPlugin(CareerOSLiveUpdatePlugin.class);\n        registerPlugin(CareerOSFocusGuardianPlugin.class);',
+                  );
+                }
+                if (!updated.includes('careeros_open_rescue')) {
+                  updated = updated.replace(
+                    'intent.removeExtra("careeros_open_checkin");\n                  }',
+                    'intent.removeExtra("careeros_open_checkin");\n                  }\n                  if (intent != null && intent.getBooleanExtra("careeros_open_rescue", false)) {\n                      SharedPreferences gPrefs = getSharedPreferences(CareerOSFocusGuardianService.PREFS_NAME, Context.MODE_PRIVATE);\n                      gPrefs.edit()\n                          .putBoolean("pending_open_rescue", true)\n                          .putString("pending_rescue_app", intent.getStringExtra("rescueAppName"))\n                          .putString("pending_rescue_pkg", intent.getStringExtra("rescuePackageName"))\n                          .putInt("pending_rescue_mins", intent.getIntExtra("rescueMinutes", 1))\n                          .putString("pending_rescue_mode", intent.getStringExtra("rescueMode"))\n                          .putString("pending_rescue_reason", intent.getStringExtra("rescueReason"))\n                          .putLong("pending_rescue_at_ms", System.currentTimeMillis())\n                          .apply();\n                      CareerOSFocusGuardianPlugin.emitRescueFromIntent(intent);\n                      intent.removeExtra("careeros_open_rescue");\n                  }',
+                  );
+                }
+                fs.writeFileSync(mainActivityPath, updated, 'utf8');
               }
             }
           }

@@ -5,6 +5,11 @@ import { db } from '../db/index.ts';
 import { mobileUsageRecords, mobileUsageSettings } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import { getDateRangeForPeriod, getIstNowParts } from '../lib/timeTrackerUtils.ts';
+import {
+  GUARDIAN_RESERVED_KEY,
+  extractGuardianAndRules,
+  normalizeGuardianConfig,
+} from '../lib/nativeGuardian.ts';
 
 export const mobileUsageRouter = Router();
 
@@ -26,6 +31,27 @@ const recordSchema = z.object({
   clientMutationId: z.string().trim().max(120).optional(),
 });
 
+const guardianAppSchema = z.object({
+  id: z.string().max(120),
+  appName: z.string().trim().min(1).max(60),
+  packageName: z.string().trim().max(140).default(''),
+  enabled: z.boolean(),
+});
+
+const guardianConfigSchema = z.object({
+  mode: z.enum(['off', 'nudge', 'shield', 'lockdown']).optional(),
+  graceMinutes: z.number().int().min(1).max(30).optional(),
+  distractionBudgetMinutes: z.number().int().min(10).max(480).optional(),
+  guardedApps: z.array(guardianAppSchema).max(40).optional(),
+  statsDate: z.string().max(16).optional(),
+  rescuesCount: z.number().int().min(0).max(999).optional(),
+  passesCount: z.number().int().min(0).max(999).optional(),
+  minutesSaved: z.number().int().min(0).max(5000).optional(),
+  lastPassReason: z.string().max(160).optional(),
+  lastRescueApp: z.string().max(80).optional(),
+  activePassUntilMs: z.number().nullable().optional(),
+});
+
 const settingsSchema = z.object({
   trackingEnabled: z.boolean().optional(),
   permissionStatus: z.enum(['granted', 'not-granted', 'unavailable-web']).optional(),
@@ -40,6 +66,7 @@ const settingsSchema = z.object({
       }),
     )
     .optional(),
+  guardianConfig: guardianConfigSchema.optional(),
 });
 
 function handleError(res: Response, err: unknown, msg: string) {
@@ -159,6 +186,7 @@ mobileUsageRouter.get('/mobile-usage/summary', async (req: AuthRequest, res) => 
     }
 
     const s = settingsRows[0];
+    const extracted = extractGuardianAndRules(s?.appCategoryRulesJson, nowIst.date);
     res.json({
       period,
       anchorDate,
@@ -169,7 +197,8 @@ mobileUsageRouter.get('/mobile-usage/summary', async (req: AuthRequest, res) => 
         permissionStatus: s?.permissionStatus || 'not-granted',
         autoSyncEnabled: Boolean(s?.autoSyncEnabled),
         dailyScreenLimitMinutes: s?.dailyScreenLimitMinutes ?? 180,
-        appCategoryRules: (s?.appCategoryRulesJson as Record<string, { category: string; isLearning: boolean }>) || {},
+        appCategoryRules: extracted.appCategoryRules,
+        guardianConfig: extracted.guardianConfig,
         lastSyncedAt: s?.lastSyncedAt ? s.lastSyncedAt.toISOString() : null,
       },
       totals: {
@@ -222,12 +251,23 @@ mobileUsageRouter.put('/mobile-usage/settings', async (req: AuthRequest, res) =>
       .where(eq(mobileUsageSettings.userId, userId))
       .limit(1);
 
+    const todayDate = getIstNowParts().date;
+    const prevExtracted = extractGuardianAndRules(existing?.appCategoryRulesJson, todayDate);
+    const mergedRules = parsed.data.appCategoryRules ?? prevExtracted.appCategoryRules;
+    const mergedGuardian = parsed.data.guardianConfig
+      ? normalizeGuardianConfig({ ...prevExtracted.guardianConfig, ...parsed.data.guardianConfig }, todayDate)
+      : prevExtracted.guardianConfig;
+    const storedRulesJson: Record<string, unknown> = {
+      ...mergedRules,
+      [GUARDIAN_RESERVED_KEY]: mergedGuardian,
+    };
+
     const next = {
       trackingEnabled: parsed.data.trackingEnabled ?? existing?.trackingEnabled ?? false,
       permissionStatus: parsed.data.permissionStatus ?? existing?.permissionStatus ?? 'not-granted',
       autoSyncEnabled: parsed.data.autoSyncEnabled ?? existing?.autoSyncEnabled ?? false,
       dailyScreenLimitMinutes: parsed.data.dailyScreenLimitMinutes ?? existing?.dailyScreenLimitMinutes ?? 180,
-      appCategoryRulesJson: parsed.data.appCategoryRules ?? existing?.appCategoryRulesJson ?? {},
+      appCategoryRulesJson: storedRulesJson,
       updatedAt: new Date(),
     };
 
@@ -240,13 +280,15 @@ mobileUsageRouter.put('/mobile-usage/settings', async (req: AuthRequest, res) =>
       })
       .returning();
 
+    const savedExtracted = extractGuardianAndRules(saved.appCategoryRulesJson, todayDate);
     res.json({
       settings: {
         trackingEnabled: saved.trackingEnabled,
         permissionStatus: saved.permissionStatus,
         autoSyncEnabled: saved.autoSyncEnabled,
         dailyScreenLimitMinutes: saved.dailyScreenLimitMinutes,
-        appCategoryRules: saved.appCategoryRulesJson,
+        appCategoryRules: savedExtracted.appCategoryRules,
+        guardianConfig: savedExtracted.guardianConfig,
         lastSyncedAt: saved.lastSyncedAt ? saved.lastSyncedAt.toISOString() : null,
       },
     });
@@ -327,15 +369,21 @@ mobileUsageRouter.post('/mobile-usage/sync-batch', async (req: AuthRequest, res)
       .from(mobileUsageSettings)
       .where(eq(mobileUsageSettings.userId, userId))
       .limit(1);
-    const rules = (settings?.appCategoryRulesJson as Record<string, { category: string; isLearning: boolean }>) || {};
+    const extracted = extractGuardianAndRules(settings?.appCategoryRulesJson);
+    const rules = extracted.appCategoryRules;
 
     let inserted = 0;
     let skipped = 0;
+    let updated = 0;
 
     for (const d of parsed.data.records) {
+      const rule = d.packageName ? rules[d.packageName] : undefined;
+      const category = rule?.category || d.category || 'Others';
+      const isLearning = rule ? rule.isLearning : (d.isLearning ?? defaultIsLearning(category));
+
       if (d.clientMutationId) {
         const [dup] = await db
-          .select({ id: mobileUsageRecords.id })
+          .select({ id: mobileUsageRecords.id, durationMinutes: mobileUsageRecords.durationMinutes })
           .from(mobileUsageRecords)
           .where(
             and(
@@ -345,13 +393,26 @@ mobileUsageRouter.post('/mobile-usage/sync-batch', async (req: AuthRequest, res)
           )
           .limit(1);
         if (dup) {
-          skipped++;
+          if (d.source === 'automatic' && d.durationMinutes !== dup.durationMinutes) {
+            await db
+              .update(mobileUsageRecords)
+              .set({
+                durationMinutes: d.durationMinutes,
+                category,
+                isLearning,
+                startTime: d.startTime,
+                endTime: d.endTime,
+                updatedAt: new Date(),
+              })
+              .where(and(eq(mobileUsageRecords.id, dup.id), eq(mobileUsageRecords.userId, userId)));
+            updated++;
+          } else {
+            skipped++;
+          }
           continue;
         }
       }
-      const rule = d.packageName ? rules[d.packageName] : undefined;
-      const category = rule?.category || d.category || 'Others';
-      const isLearning = rule ? rule.isLearning : (d.isLearning ?? defaultIsLearning(category));
+
       await db
         .insert(mobileUsageRecords)
         .values({
@@ -382,7 +443,7 @@ mobileUsageRouter.post('/mobile-usage/sync-batch', async (req: AuthRequest, res)
         set: { lastSyncedAt: new Date(), updatedAt: new Date() },
       });
 
-    res.status(201).json({ ok: true, inserted, skipped });
+    res.status(201).json({ ok: true, inserted, updated, skipped });
   } catch (err) {
     handleError(res, err, 'Failed to sync mobile usage batch.');
   }

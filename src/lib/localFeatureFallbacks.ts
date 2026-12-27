@@ -21,6 +21,11 @@ import type {
 } from '../types/timeTracker.ts';
 import type { PersonalGoalsState } from '../types/personalGoals.ts';
 import type { GithubBuildEvent, GithubSyncConfig, GithubSyncStatusResponse } from '../types/githubSync.ts';
+import {
+  DEFAULT_GUARDIAN_CONFIG,
+  normalizeGuardianConfig,
+  type FocusGuardianConfig,
+} from './nativeGuardian.ts';
 
 function jsonResp(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -531,18 +536,29 @@ export async function handleLocalFeatureRoutes(params: {
       autoSyncEnabled: boolean;
       dailyScreenLimitMinutes: number;
       appCategoryRules: Record<string, { category: string; isLearning: boolean }>;
+      guardianConfig: FocusGuardianConfig;
       lastSyncedAt: string | null;
     };
 
     const records = await readKV<LocalMobileRecord[]>(userId, 'mobile_usage_records', []);
-    const settings = await readKV<LocalMobileSettings>(userId, 'mobile_usage_settings', {
+    const rawSettings = await readKV<Partial<LocalMobileSettings>>(userId, 'mobile_usage_settings', {
       trackingEnabled: false,
       permissionStatus: 'unavailable-web',
       autoSyncEnabled: false,
       dailyScreenLimitMinutes: 180,
       appCategoryRules: {},
+      guardianConfig: DEFAULT_GUARDIAN_CONFIG,
       lastSyncedAt: null,
     });
+    const settings: LocalMobileSettings = {
+      trackingEnabled: Boolean(rawSettings.trackingEnabled),
+      permissionStatus: rawSettings.permissionStatus || 'unavailable-web',
+      autoSyncEnabled: Boolean(rawSettings.autoSyncEnabled),
+      dailyScreenLimitMinutes: rawSettings.dailyScreenLimitMinutes ?? 180,
+      appCategoryRules: rawSettings.appCategoryRules || {},
+      guardianConfig: normalizeGuardianConfig(rawSettings.guardianConfig),
+      lastSyncedAt: rawSettings.lastSyncedAt ?? null,
+    };
     const todayIst = getIstNowParts().date;
 
     if (pathname === '/api/v1/mobile-usage/summary' && method === 'GET') {
@@ -668,6 +684,10 @@ export async function handleLocalFeatureRoutes(params: {
           typeof body.dailyScreenLimitMinutes === 'number'
             ? body.dailyScreenLimitMinutes
             : settings.dailyScreenLimitMinutes,
+        guardianConfig:
+          body.guardianConfig && typeof body.guardianConfig === 'object'
+            ? normalizeGuardianConfig({ ...settings.guardianConfig, ...(body.guardianConfig as Partial<FocusGuardianConfig>) })
+            : settings.guardianConfig,
       };
       await writeKV(userId, 'mobile_usage_settings', next);
       return jsonResp({ settings: next });
@@ -696,25 +716,59 @@ export async function handleLocalFeatureRoutes(params: {
     if (pathname === '/api/v1/mobile-usage/sync-batch' && method === 'POST') {
       const incoming = Array.isArray(body.records) ? (body.records as Record<string, unknown>[]) : [];
       let inserted = 0;
+      let updated = 0;
+      let skipped = 0;
       for (const r of incoming) {
+        const usageDate = typeof r.usageDate === 'string' && r.usageDate ? r.usageDate : todayIst;
+        const hourSlot = typeof r.hourSlot === 'number' ? r.hourSlot : null;
+        const packageName = typeof r.packageName === 'string' ? r.packageName : '';
+        const appName = typeof r.appName === 'string' ? r.appName : 'App';
+        const durationMinutes = Math.max(1, Math.min(1440, Number(r.durationMinutes) || 1));
+        const source: 'automatic' | 'manual' = r.source === 'automatic' ? 'automatic' : 'manual';
+        const matchIdx =
+          source === 'automatic'
+            ? records.findIndex(
+                (ex) =>
+                  ex.source === 'automatic' &&
+                  ex.usageDate === usageDate &&
+                  ex.hourSlot === hourSlot &&
+                  (packageName
+                    ? ex.packageName.toLowerCase() === packageName.toLowerCase()
+                    : ex.appName.toLowerCase() === appName.toLowerCase()),
+              )
+            : -1;
+        if (matchIdx >= 0) {
+          if (records[matchIdx].durationMinutes !== durationMinutes) {
+            records[matchIdx] = {
+              ...records[matchIdx],
+              durationMinutes,
+              category: typeof r.category === 'string' ? r.category : records[matchIdx].category,
+              isLearning: typeof r.isLearning === 'boolean' ? r.isLearning : records[matchIdx].isLearning,
+            };
+            updated++;
+          } else {
+            skipped++;
+          }
+          continue;
+        }
         records.push({
           id: uid('mu'),
-          usageDate: typeof r.usageDate === 'string' && r.usageDate ? r.usageDate : todayIst,
-          hourSlot: typeof r.hourSlot === 'number' ? r.hourSlot : null,
-          packageName: typeof r.packageName === 'string' ? r.packageName : '',
-          appName: typeof r.appName === 'string' ? r.appName : 'App',
+          usageDate,
+          hourSlot,
+          packageName,
+          appName,
           category: typeof r.category === 'string' ? r.category : 'Others',
           isLearning: Boolean(r.isLearning),
-          durationMinutes: Math.max(1, Math.min(1440, Number(r.durationMinutes) || 1)),
+          durationMinutes,
           startTime: typeof r.startTime === 'string' ? r.startTime : '',
           endTime: typeof r.endTime === 'string' ? r.endTime : '',
-          source: r.source === 'automatic' ? 'automatic' : 'manual',
+          source,
           notes: typeof r.notes === 'string' ? r.notes : '',
         });
         inserted++;
       }
       await writeKV(userId, 'mobile_usage_records', records);
-      return jsonResp({ inserted, skipped: 0 });
+      return jsonResp({ inserted, updated, skipped });
     }
 
     const delMatch = pathname.match(/^\/api\/v1\/mobile-usage\/records\/([^/]+)$/);

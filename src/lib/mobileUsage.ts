@@ -187,3 +187,70 @@ export function parseUsageImportText(text: string, fallbackDate: string): Parsed
 
   return results;
 }
+
+const LAST_AUTO_USAGE_SYNC_KEY = 'careeros_last_auto_usage_sync_ms';
+
+/**
+ * Deterministic ID without duration so repeated daily/hourly automatic syncs
+ * UPDATE the existing measured record instead of double-counting minutes.
+ */
+export function buildAutoUsageMutationId(
+  usageDate: string,
+  packageName: string,
+  appName: string,
+  hourSlot?: number | null,
+): string {
+  const pkgSlug = (packageName || appName).toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 64);
+  return `auto-${usageDate}-${pkgSlug}-h${hourSlot ?? 'day'}`;
+}
+
+export async function runThrottledNativeUsageAutoSync(
+  date: string,
+  fetcher: (input: string, init?: RequestInit) => Promise<Response>,
+  minIntervalMs = 5 * 60 * 1000,
+): Promise<{ synced: boolean; count: number }> {
+  if (!isNativeAndroid()) return { synced: false, count: 0 };
+  try {
+    const last = Number(localStorage.getItem(LAST_AUTO_USAGE_SYNC_KEY) || '0');
+    if (Number.isFinite(last) && Date.now() - last < minIntervalMs) {
+      return { synced: false, count: 0 };
+    }
+    const perm = await checkNativeUsagePermission();
+    if (perm !== 'granted') return { synced: false, count: 0 };
+    const items = await fetchNativeDailyUsage(date);
+    if (items.length === 0) return { synced: false, count: 0 };
+    const records = items.map((it) => {
+      const inferred = inferAppCategory(it.appName, it.packageName);
+      return {
+        usageDate: it.usageDate || date,
+        hourSlot: typeof it.hourSlot === 'number' ? it.hourSlot : null,
+        packageName: it.packageName,
+        appName: it.appName,
+        category: inferred.category,
+        isLearning: inferred.isLearning,
+        durationMinutes: Math.max(1, Math.min(1440, Math.round(it.durationMinutes))),
+        startTime: it.startTime || '',
+        endTime: it.endTime || '',
+        source: 'automatic' as const,
+        clientMutationId: buildAutoUsageMutationId(
+          it.usageDate || date,
+          it.packageName,
+          it.appName,
+          typeof it.hourSlot === 'number' ? it.hourSlot : null,
+        ),
+      };
+    });
+    const res = await fetcher('/api/v1/mobile-usage/sync-batch', {
+      method: 'POST',
+      body: JSON.stringify({ records }),
+    });
+    if (res.ok) {
+      localStorage.setItem(LAST_AUTO_USAGE_SYNC_KEY, String(Date.now()));
+      return { synced: true, count: records.length };
+    }
+    return { synced: false, count: 0 };
+  } catch {
+    return { synced: false, count: 0 };
+  }
+}
+
