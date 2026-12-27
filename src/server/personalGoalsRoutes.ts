@@ -95,7 +95,7 @@ function serializeConcept(row: typeof goalConcepts.$inferSelect): GoalConceptRec
   };
 }
 
-const CURRENT_GOAL_SEED_VERSION = 3;
+const CURRENT_GOAL_SEED_VERSION = 4;
 
 const STATUS_RANK: Record<string, number> = {
   'Not Started': 0,
@@ -504,7 +504,7 @@ async function ensurePersonalGoalsSeeded(userId: string): Promise<void> {
 
   const prevSeedVersion = profileRow?.goalSeedVersion ?? 0;
   const aiGoalRow = byKey.get('goal-ai-engineer');
-  if (aiGoalRow && prevSeedVersion < 3) {
+  if (aiGoalRow && prevSeedVersion < 4) {
     await syncGoalRoadmapFromTemplatePg(userId, aiGoalRow, GOAL_AI_ENGINEER_ROADMAP, {
       legacyDescriptions: [
         'Develop the knowledge and practical skills needed to build, evaluate, and deploy real AI applications.',
@@ -516,7 +516,7 @@ async function ensurePersonalGoalsSeeded(userId: string): Promise<void> {
   }
 
   const fsGoalRow = byKey.get('goal-fullstack-dev');
-  if (fsGoalRow && prevSeedVersion < 3) {
+  if (fsGoalRow && prevSeedVersion < 4) {
     await syncGoalRoadmapFromTemplatePg(userId, fsGoalRow, GOAL_FULLSTACK_ROADMAP, {
       legacyDescriptions: [
         'Independently build complete, professional web applications using the MERN stack and essential web technologies.',

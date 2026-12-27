@@ -80,7 +80,7 @@ interface PrimaryNavSection {
   children?: Array<{ to: string; label: string; tabParam?: string }>;
 }
 
-const PRIMARY_SECTIONS: PrimaryNavSection[] = [
+const CORE_SECTIONS: PrimaryNavSection[] = [
   {
     id: 'dashboard',
     to: '/',
@@ -104,20 +104,23 @@ const PRIMARY_SECTIONS: PrimaryNavSection[] = [
   {
     id: 'goals',
     to: '/goals',
-    label: 'Goals',
+    label: 'Goals & Roadmaps',
     icon: Target,
     matchPaths: ['/goals'],
     children: [
-      { to: '/goals?tab=overview', label: 'Add / Edit Goals', tabParam: 'overview' },
+      { to: '/goals?tab=overview', label: 'All Goals', tabParam: 'overview' },
       { to: '/goals?tab=roadmaps', label: 'Learning Roadmaps', tabParam: 'roadmaps' },
-      { to: '/goals?tab=concepts-notes', label: 'Concepts and Notes', tabParam: 'concepts-notes' },
+      { to: '/goals?tab=concepts-notes', label: 'Concepts & Notes', tabParam: 'concepts-notes' },
       { to: '/goals?tab=system-design', label: 'System Design', tabParam: 'system-design' },
+      { to: '/goals?tab=daily-plan', label: 'Daily Plan', tabParam: 'daily-plan' },
+      { to: '/goals?tab=tracker', label: 'Daily Tracker', tabParam: 'tracker' },
+      { to: '/goals?tab=reviews', label: 'Reviews', tabParam: 'reviews' },
     ],
   },
   {
     id: 'progress',
     to: '/progress',
-    label: 'Progress',
+    label: 'Progress & Reports',
     icon: BarChart3,
     matchPaths: ['/progress', '/daily-review', '/reports', '/analytics'],
     children: [
@@ -127,6 +130,9 @@ const PRIMARY_SECTIONS: PrimaryNavSection[] = [
       { to: '/progress?tab=distribution', label: 'Time Distribution', tabParam: 'distribution' },
     ],
   },
+];
+
+const SYSTEM_SECTIONS: PrimaryNavSection[] = [
   {
     id: 'privacy-security',
     to: '/privacy-security',
@@ -142,26 +148,54 @@ const PRIMARY_SECTIONS: PrimaryNavSection[] = [
     matchPaths: ['/settings', '/profile'],
     children: [
       { to: '/settings#notifications', label: 'Notifications' },
-      { to: '/settings#github-sync', label: 'GitHub Sync' },
+      { to: '/settings#github-sync', label: 'GitHub & APK Updates' },
     ],
   },
 ];
 
-const CAREER_TOOLS_LINKS = [
-  { to: '/projects', label: 'Projects', icon: FolderKanban },
-  { to: '/skills', label: 'Skills', icon: Cpu },
-  { to: '/learning', label: 'Learning', icon: BookOpen },
-  { to: '/opportunities', label: 'Opportunities', icon: Briefcase },
-  { to: '/networking', label: 'Networking', icon: Users },
-  { to: '/knowledge', label: 'Knowledge Vault', icon: Vault },
-  { to: '/evidence', label: 'Evidence Vault', icon: ShieldCheck },
-  { to: '/resumes', label: 'Resumes', icon: FileText },
-  { to: '/achievements', label: 'Achievements', icon: Award },
-  { to: '/communication', label: 'Communication', icon: MessageSquare },
-  { to: '/timeline', label: 'Career Timeline', icon: Clock },
-  { to: '/reports?tab=backups', label: 'Backups & Sync', icon: FileBarChart2 },
-  { to: '/ai-assistant', label: 'AI Assistant', icon: Sparkles },
+const PRIMARY_SECTIONS: PrimaryNavSection[] = [...CORE_SECTIONS, ...SYSTEM_SECTIONS];
+
+interface WorkspaceGroup {
+  id: string;
+  label: string;
+  items: Array<{ to: string; label: string; icon: typeof LayoutDashboard }>;
+}
+
+const WORKSPACE_GROUPS: WorkspaceGroup[] = [
+  {
+    id: 'build-growth',
+    label: 'Build & Growth',
+    items: [
+      { to: '/projects', label: 'Projects', icon: FolderKanban },
+      { to: '/skills', label: 'Skills', icon: Cpu },
+      { to: '/learning', label: 'Learning Log', icon: BookOpen },
+      { to: '/communication', label: 'Communication', icon: MessageSquare },
+      { to: '/achievements', label: 'Achievements', icon: Award },
+    ],
+  },
+  {
+    id: 'career-jobs',
+    label: 'Career & Jobs',
+    items: [
+      { to: '/opportunities', label: 'Opportunities', icon: Briefcase },
+      { to: '/networking', label: 'Networking', icon: Users },
+      { to: '/resumes', label: 'Resumes', icon: FileText },
+      { to: '/timeline', label: 'Career Timeline', icon: Clock },
+    ],
+  },
+  {
+    id: 'vault-ai',
+    label: 'Vault & Assistant',
+    items: [
+      { to: '/knowledge', label: 'Knowledge Vault', icon: Vault },
+      { to: '/evidence', label: 'Evidence Vault', icon: ShieldCheck },
+      { to: '/reports?tab=backups', label: 'Backups & Sync', icon: FileBarChart2 },
+      { to: '/ai-assistant', label: 'AI Assistant', icon: Sparkles },
+    ],
+  },
 ];
+
+const CAREER_TOOLS_LINKS = WORKSPACE_GROUPS.flatMap((g) => g.items);
 
 const MOBILE_PRIMARY_TABS = [
   { to: '/', label: 'Dashboard', icon: Home },
@@ -196,15 +230,17 @@ export function Layout({
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
-    'my-day': true,
-    goals: true,
-    progress: true,
-    settings: false,
+  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() => {
+    const active = PRIMARY_SECTIONS.find((s) => s.matchPaths.includes(location.pathname));
+    return active?.id ? { [active.id]: true } : { 'my-day': true };
   });
-  const [careerToolsOpen, setCareerToolsOpen] = useState(() =>
-    CAREER_TOOLS_LINKS.some((l) => location.pathname === l.to.split('?')[0]),
-  );
+  const [expandedWorkspaceGroups, setExpandedWorkspaceGroups] = useState<Record<string, boolean>>(() => {
+    const out: Record<string, boolean> = {};
+    for (const grp of WORKSPACE_GROUPS) {
+      out[grp.id] = grp.items.some((l) => location.pathname === l.to.split('?')[0]);
+    }
+    return out;
+  });
 
   useEffect(() => {
     if (!user) return;
@@ -221,8 +257,11 @@ export function Layout({
     if (activeSection?.children) {
       setExpandedSections((prev) => ({ ...prev, [activeSection.id]: true }));
     }
-    if (CAREER_TOOLS_LINKS.some((l) => location.pathname === l.to.split('?')[0])) {
-      setCareerToolsOpen(true);
+    const activeGroup = WORKSPACE_GROUPS.find((grp) =>
+      grp.items.some((l) => location.pathname === l.to.split('?')[0]),
+    );
+    if (activeGroup) {
+      setExpandedWorkspaceGroups((prev) => ({ ...prev, [activeGroup.id]: true }));
     }
   }, [location.pathname]);
 
@@ -311,9 +350,13 @@ export function Layout({
           </span>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-4">
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+          {/* Core Daily Loop */}
           <div className="space-y-1">
-            {PRIMARY_SECTIONS.map((section) => {
+            <div className="px-3 pb-1 text-xs font-semibold text-[#6F7B71] dark:text-[#7E8980]">
+              Core
+            </div>
+            {CORE_SECTIONS.map((section) => {
               const Icon = section.icon;
               const active = isSectionActive(section);
               const hasChildren = Boolean(section.children?.length);
@@ -361,7 +404,7 @@ export function Layout({
                   </div>
 
                   {hasChildren && expanded && (
-                    <div className="ml-4 pl-3 border-l border-[#E2E7E1] dark:border-[#232924] space-y-0.5 py-0.5">
+                    <div className="pl-7 pr-1 space-y-0.5 py-0.5">
                       {section.children!.map((child) => {
                         const childActive = isChildActive(section, child);
                         return (
@@ -385,43 +428,135 @@ export function Layout({
             })}
           </div>
 
-          {/* Secondary Career Workspace Tools (Preserved without cluttering primary tree) */}
-          <div className="pt-3 border-t border-[#EAEEE9] dark:border-[#1D221E]">
-            <button
-              type="button"
-              onClick={() => setCareerToolsOpen((v) => !v)}
-              className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold text-[#6F7B71] dark:text-[#7E8980] hover:text-[#101411] dark:hover:text-[#F4F6F4] cursor-pointer"
-            >
-              <span>Career Tools</span>
-              {careerToolsOpen ? (
-                <ChevronDown className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5" />
-              )}
-            </button>
-            {careerToolsOpen && (
-              <div className="mt-1 space-y-0.5">
-                {CAREER_TOOLS_LINKS.map((item) => {
-                  const Icon = item.icon;
-                  return (
+          {/* Organized Career Workspace Groups */}
+          <div className="pt-3 border-t border-[#EAEEE9] dark:border-[#1D221E] space-y-2">
+            <div className="px-3 text-xs font-semibold text-[#6F7B71] dark:text-[#7E8980]">
+              Career Workspace
+            </div>
+            {WORKSPACE_GROUPS.map((group) => {
+              const isOpen = Boolean(expandedWorkspaceGroups[group.id]);
+              const groupActive = group.items.some(
+                (i) => location.pathname === i.to.split('?')[0],
+              );
+              return (
+                <div key={group.id} className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedWorkspaceGroups((prev) => ({
+                        ...prev,
+                        [group.id]: !prev[group.id],
+                      }))
+                    }
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] font-medium transition cursor-pointer ${
+                      groupActive && !isOpen
+                        ? 'text-[#2F5700] dark:text-[#B9FF62] bg-[#EEF5E4]/60 dark:bg-[#1B2415]/60'
+                        : 'text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EEF2ED] dark:hover:bg-[#1A201B]'
+                    }`}
+                  >
+                    <span className="truncate whitespace-nowrap">{group.label}</span>
+                    {isOpen ? (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                  </button>
+                  {isOpen && (
+                    <div className="pl-2 space-y-0.5">
+                      {group.items.map((item) => {
+                        const Icon = item.icon;
+                        return (
+                          <NavLink
+                            key={item.to}
+                            to={item.to}
+                            className={({ isActive }) =>
+                              `flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium transition whitespace-nowrap ${
+                                isActive
+                                  ? 'bg-[#B9FF62] text-[#0B0D0C] font-semibold'
+                                  : 'text-[#5A665C] dark:text-[#9AA39C] hover:bg-[#EEF2ED] dark:hover:bg-[#1A201B] hover:text-[#101411] dark:hover:text-[#F4F6F4]'
+                              }`
+                            }
+                          >
+                            <Icon className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{item.label}</span>
+                          </NavLink>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* System & Security */}
+          <div className="pt-3 border-t border-[#EAEEE9] dark:border-[#1D221E] space-y-1">
+            <div className="px-3 pb-1 text-xs font-semibold text-[#6F7B71] dark:text-[#7E8980]">
+              System
+            </div>
+            {SYSTEM_SECTIONS.map((section) => {
+              const Icon = section.icon;
+              const active = isSectionActive(section);
+              const hasChildren = Boolean(section.children?.length);
+              const expanded = Boolean(expandedSections[section.id]);
+
+              return (
+                <div key={section.id} className="space-y-0.5">
+                  <div className="flex items-center gap-1">
                     <NavLink
-                      key={item.to}
-                      to={item.to}
-                      className={({ isActive }) =>
-                        `flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition whitespace-nowrap ${
-                          isActive
-                            ? 'bg-[#B9FF62] text-[#0B0D0C] font-semibold'
-                            : 'text-[#5A665C] dark:text-[#9AA39C] hover:bg-[#EEF2ED] dark:hover:bg-[#1A201B] hover:text-[#101411] dark:hover:text-[#F4F6F4]'
-                        }`
-                      }
+                      to={section.to}
+                      className={`flex-1 flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm transition whitespace-nowrap min-w-0 ${
+                        active
+                          ? 'bg-[#B9FF62] text-[#0B0D0C] font-semibold'
+                          : 'text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EEF2ED] dark:hover:bg-[#1A201B] hover:text-[#101411] dark:hover:text-[#F4F6F4] font-medium'
+                      }`}
                     >
-                      <Icon className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{item.label}</span>
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{section.label}</span>
                     </NavLink>
-                  );
-                })}
-              </div>
-            )}
+                    {hasChildren && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedSections((prev) => ({
+                            ...prev,
+                            [section.id]: !prev[section.id],
+                          }))
+                        }
+                        aria-label={`Toggle ${section.label} subsections`}
+                        className="w-8 h-9 rounded-lg flex items-center justify-center text-[#6F7B71] dark:text-[#8A958C] hover:bg-[#EEF2ED] dark:hover:bg-[#1A201B] cursor-pointer shrink-0"
+                      >
+                        {expanded ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                  {hasChildren && expanded && (
+                    <div className="pl-7 pr-1 space-y-0.5 py-0.5">
+                      {section.children!.map((child) => {
+                        const childActive = isChildActive(section, child);
+                        return (
+                          <Link
+                            key={child.to}
+                            to={child.to}
+                            className={`block px-2.5 py-1.5 rounded-lg text-[13px] transition whitespace-nowrap truncate ${
+                              childActive
+                                ? 'bg-[#EEF5E4] dark:bg-[#1B2415] text-[#2F5700] dark:text-[#B9FF62] font-semibold'
+                                : 'text-[#5D695F] dark:text-[#96A198] hover:bg-[#EEF2ED] dark:hover:bg-[#1A201B] hover:text-[#101411] dark:hover:text-[#F4F6F4]'
+                            }`}
+                          >
+                            {child.label}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </nav>
 
@@ -887,8 +1022,39 @@ export function Layout({
             </div>
           </div>
 
-          {/* Primary Missing Sections on Mobile Bottom Bar: Privacy & Security + Settings/Notifications */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {/* 1-Tap Goals & Roadmaps Shortcuts */}
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-[#6F7B71] dark:text-[#8A958C]">Goals &amp; Roadmaps</div>
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { label: 'Learning Roadmaps', to: '/goals?tab=roadmaps', icon: Target },
+                { label: 'Concepts & Notes', to: '/goals?tab=concepts-notes', icon: FileText },
+                { label: 'System Design', to: '/goals?tab=system-design', icon: Cpu },
+                { label: 'Daily Plan', to: '/goals?tab=daily-plan', icon: BookOpen },
+              ].map((shortcut) => {
+                const Icon = shortcut.icon;
+                return (
+                  <button
+                    key={shortcut.to}
+                    type="button"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      navigate(shortcut.to);
+                    }}
+                    className="flex items-center gap-2.5 px-3.5 min-h-[48px] rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] text-sm font-medium text-left active:scale-[0.98] transition cursor-pointer"
+                  >
+                    <Icon className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62] shrink-0" />
+                    <span className="truncate">{shortcut.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* System: Privacy & Security + Settings/Notifications */}
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-[#6F7B71] dark:text-[#8A958C]">System</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={() => {
@@ -926,6 +1092,7 @@ export function Layout({
               </div>
               <ChevronRight className="w-4 h-4 text-[#7D887F] shrink-0" />
             </button>
+            </div>
           </div>
 
           {/* Account Card */}
@@ -1013,33 +1180,39 @@ export function Layout({
             </button>
           </div>
 
-          {/* Direct Sub-Section Shortcuts */}
-          <div className="space-y-2">
-            <div className="text-xs font-semibold text-[#6F7B71] dark:text-[#8A958C]">Career Tools</div>
-            <div className="grid grid-cols-2 gap-2">
-              {CAREER_TOOLS_LINKS.map((item) => {
-                const Icon = item.icon;
-                const active = location.pathname === item.to.split('?')[0];
-                return (
-                  <button
-                    key={item.to}
-                    type="button"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      navigate(item.to);
-                    }}
-                    className={`flex items-center gap-2.5 px-3.5 min-h-[48px] rounded-xl text-sm font-medium text-left transition cursor-pointer ${
-                      active
-                        ? 'bg-[#B9FF62] text-[#0B0D0C] font-semibold'
-                        : 'bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#222823] text-[#101411] dark:text-[#E7ECE8]'
-                    }`}
-                  >
-                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#0B0D0C]' : 'text-[#4B8200] dark:text-[#B9FF62]'}`} />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+          {/* Grouped Career Workspace (mirrors desktop sidebar) */}
+          <div className="space-y-4">
+            {WORKSPACE_GROUPS.map((group) => (
+              <div key={group.id} className="space-y-2">
+                <div className="text-xs font-semibold text-[#6F7B71] dark:text-[#8A958C]">
+                  {group.label}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = location.pathname === item.to.split('?')[0];
+                    return (
+                      <button
+                        key={item.to}
+                        type="button"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          navigate(item.to);
+                        }}
+                        className={`flex items-center gap-2.5 px-3.5 min-h-[48px] rounded-xl text-sm font-medium text-left transition cursor-pointer ${
+                          active
+                            ? 'bg-[#B9FF62] text-[#0B0D0C] font-semibold'
+                            : 'bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#222823] text-[#101411] dark:text-[#E7ECE8]'
+                        }`}
+                      >
+                        <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#0B0D0C]' : 'text-[#4B8200] dark:text-[#B9FF62]'}`} />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       </Modal>

@@ -44,7 +44,7 @@ function jsonResp(data: unknown, status = 200): Response {
   });
 }
 
-const LOCAL_AI_ROADMAP_SEED_VERSION = 3;
+const LOCAL_AI_ROADMAP_SEED_VERSION = 4;
 
 const LOCAL_STATUS_RANK: Record<string, number> = {
   'Not Started': 0,

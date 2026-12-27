@@ -6,6 +6,7 @@ import { GOAL_SYSTEM_DESIGN } from './systemDesignGoal.ts';
 import {
   FS_PDF_CONCEPT_ADDITIONS,
   FS_PDF_DEVOPS_STAGES,
+  FS_PREREQUISITES_BY_KEY,
 } from './fullStackPdfAdditions.ts';
 
 function c(
@@ -288,8 +289,8 @@ export const GOAL_FULLSTACK_DEV: PersonalGoalTemplate = {
     {
       stageKey: 'fs-s10-mongodb',
       stageNumber: 10,
-      title: 'MongoDB',
-      summary: 'Model documents, indexes, aggregations, and know when SQL vs NoSQL fits best.',
+      title: 'Databases: MongoDB & PostgreSQL',
+      summary: 'Model documents and relational schemas, write SQL joins and MongoDB aggregations, add indexes, and build CRUD APIs.',
       concepts: [
         c(
           'fs-c-mongo-modeling',
@@ -1330,12 +1331,20 @@ function enrichGoal(goal: PersonalGoalTemplate): PersonalGoalTemplate {
 export const GOAL_FULLSTACK_ROADMAP: PersonalGoalTemplate = (() => {
   const enriched = enrichGoal(GOAL_FULLSTACK_DEV);
   const existingKeys = new Set(enriched.stages.map((s) => s.stageKey));
+  const stages = [
+    ...enriched.stages,
+    ...FS_PDF_DEVOPS_STAGES.filter((s) => !existingKeys.has(s.stageKey)),
+  ].map((stage) => ({
+    ...stage,
+    concepts: stage.concepts.map((concept) => {
+      if (concept.prerequisites && concept.prerequisites.length > 0) return concept;
+      const mapped = FS_PREREQUISITES_BY_KEY[concept.conceptKey];
+      return mapped && mapped.length > 0 ? { ...concept, prerequisites: mapped } : concept;
+    }),
+  }));
   return {
     ...enriched,
-    stages: [
-      ...enriched.stages,
-      ...FS_PDF_DEVOPS_STAGES.filter((s) => !existingKeys.has(s.stageKey)),
-    ],
+    stages,
   };
 })();
 

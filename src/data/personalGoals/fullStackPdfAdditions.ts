@@ -1159,3 +1159,66 @@ export const FS_PDF_DEVOPS_STAGES: StageTemplate[] = [
     ],
   },
 ];
+
+export const FS_PREREQUISITES_BY_KEY: Record<string, string[]> = {
+  // Stage 1: Web fundamentals
+  'fs-c-http': ['Basic computer & browser familiarity'],
+  'fs-c-browser-render': ['HTTP, DNS & Client-Server Lifecycle'],
+  'fs-c-rest-json': ['HTTP, DNS & Client-Server Lifecycle', 'Basic JSON syntax'],
+
+  // Stage 2: HTML
+  'fs-c-semantic-html': ['Browser Rendering, Caching & Storage'],
+  'fs-c-html-forms': ['Semantic Elements, Forms & Accessibility'],
+  'fs-c-html-meta-media': ['Semantic Elements, Forms & Accessibility'],
+
+  // Stage 3: CSS
+  'fs-c-layout-css': ['Semantic Elements, Forms & Accessibility'],
+  'fs-c-css-tokens': ['Box Model, Flexbox, Grid & Responsive Design'],
+  'fs-c-css-responsive': ['Box Model, Flexbox, Grid & Responsive Design', 'Custom Properties, Themes & Contrast'],
+
+  // Stage 4: JavaScript
+  'fs-c-js-async': ['JavaScript variables, functions & callbacks', 'REST Principles, URLs, Pagination & JSON'],
+  'fs-c-js-arrays': ['JavaScript variables, objects & functions'],
+  'fs-c-js-dom-events': ['Semantic Elements, Forms & Accessibility', 'Closures, Promises, Async/Await & Event Loop'],
+
+  // Stage 5: TypeScript
+  'fs-c-ts-core': ['Immutability, Array Methods & Modules', 'Closures, Promises, Async/Await & Event Loop'],
+  'fs-c-ts-narrowing': ['Types, Discriminated Unions & Generics', 'REST Principles, URLs, Pagination & JSON'],
+  'fs-c-ts-utility': ['Types, Discriminated Unions & Generics', 'Closures, Promises, Async/Await & Event Loop'],
+
+  // Stage 6: React
+  'fs-c-react-hooks': ['Immutability, Array Methods & Modules', 'Types, Discriminated Unions & Generics'],
+  'fs-c-react-forms-context': ['Components, State, Effects & Lifting State', 'Native Form Controls & Validation'],
+  'fs-c-react-patterns': ['Components, State, Effects & Lifting State', 'Controlled Forms, Context & Custom Hooks'],
+
+  // Stage 7: Frontend engineering
+  'fs-c-fe-architecture': ['Components, State, Effects & Lifting State', 'Browser Rendering, Caching & Storage'],
+  'fs-c-fe-state-data': ['Routing, Caching, Performance & Offline UX', 'Closures, Promises, Async/Await & Event Loop'],
+  'fs-c-fe-perf-pwa': ['Routing, Caching, Performance & Offline UX', 'Metadata, SEO Basics & Responsive Images'],
+
+  // Stage 8: Node.js
+  'fs-c-node-runtime': ['Closures, Promises, Async/Await & Event Loop', 'Immutability, Array Methods & Modules'],
+  'fs-c-node-streams': ['Node Event Loop, Modules & Env Config'],
+  'fs-c-node-logging': ['Node Event Loop, Modules & Env Config'],
+
+  // Stage 9: Express.js and backend development
+  'fs-c-express-rest': ['Node Event Loop, Modules & Env Config', 'REST Principles, URLs, Pagination & JSON', 'Runtime Validation (Zod) & Type Inference'],
+  'fs-c-express-auth': ['REST Routes, Middleware & Input Validation', 'HTTP, DNS & Client-Server Lifecycle'],
+  'fs-c-express-async-errors': ['REST Routes, Middleware & Input Validation', 'Structured Logging & Error Observability'],
+
+  // Stage 10: Databases: MongoDB & PostgreSQL
+  'fs-c-mongo-modeling': ['REST Principles, URLs, Pagination & JSON', 'Database Integration, Transactions & Error Handling'],
+  'fs-c-mongo-crud-agg': ['Document Modeling, Indexes & Aggregation'],
+  'fs-c-sql-vs-nosql': ['Document Modeling, Indexes & Aggregation', 'Database Integration, Transactions & Error Handling'],
+
+  // Stage 11: Professional development and security
+  'fs-c-web-security': ['Authentication Middleware & Role/Owner Checks', 'HTTP, DNS & Client-Server Lifecycle'],
+  'fs-c-sec-passwords-csrf': ['Auth, Authorization (IDOR) & OWASP Essentials'],
+  'fs-c-sec-secrets-deps': ['Node Event Loop, Modules & Env Config', 'Auth, Authorization (IDOR) & OWASP Essentials'],
+
+  // Stage 12: Testing, deployment and projects
+  'fs-c-testing-deploy': ['REST Routes, Middleware & Input Validation', 'Components, State, Effects & Lifting State'],
+  'fs-c-fs-testing': ['Unit/Integration Tests & Production Deployment'],
+  'fs-c-fs-cicd-deploy': ['Unit, Integration & End-to-End Testing', 'Secrets Management, Dependency Audits & HTTPS'],
+};
+
