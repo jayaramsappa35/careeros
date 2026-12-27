@@ -30,6 +30,7 @@ import type {
 } from '../../types/personalGoals.ts';
 import { getDeepPracticeGuide } from '../../data/personalGoals/deepPractice.ts';
 import { getGoalAssessmentProfile } from '../../lib/personalGoalsEngine.ts';
+import { getLocalIsoDate } from '../../lib/dateUtils.ts';
 import {
   Field,
   Modal,
@@ -381,7 +382,7 @@ export function ConceptDetailModal({
   };
 
   const handleSaveDsa = async (addRevision = false) => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getLocalIsoDate();
     const nextHistory =
       addRevision && dsaRevNote.trim()
         ? [{ date: today, note: dsaRevNote.trim() }, ...dsa.revisionHistory].slice(0, 30)
@@ -393,7 +394,7 @@ export function ConceptDetailModal({
   };
 
   const handleLogCommSession = async () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getLocalIsoDate();
     const mins = Math.max(1, Math.min(180, Number(commSessionMins) || 10));
     const nextComm: CommTopicStats = {
       ...comm,
@@ -1646,7 +1647,7 @@ export function ConceptDetailModal({
                   onClick={() => {
                     const entry: ConceptAssessmentEntry = {
                       id: `as-${Date.now()}`,
-                      date: new Date().toISOString().slice(0, 10),
+                      date: getLocalIsoDate(),
                       title: assessTitle.trim(),
                       scorePct: assessScore.trim() === '' ? null : Math.max(0, Math.min(100, Number(assessScore) || 0)),
                       passed: assessPassed,

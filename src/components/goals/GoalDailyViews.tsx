@@ -37,6 +37,7 @@ import type {
   PersonalGoalRecord,
 } from '../../types/personalGoals.ts';
 import { Field, PrimaryButton, SecondaryButton, inputClass, textareaClass } from '../ui/Primitives.tsx';
+import { getLocalIsoDate } from '../../lib/dateUtils.ts';
 
 // ── DAILY PLAN TAB ──────────────────────────────────────────────────────────
 export function GoalDailyPlanTab({
@@ -448,7 +449,7 @@ export function GoalDailyTrackerTab({
   dailyLogs: GoalDailyLogRecord[];
   onSaveLog: (payload: Omit<GoalDailyLogRecord, 'id' | 'updatedAt'>) => Promise<void>;
 }) {
-  const [logDate, setLogDate] = useState(new Date().toISOString().slice(0, 10));
+  const [logDate, setLogDate] = useState(() => getLocalIsoDate());
   const [goalId, setGoalId] = useState(goals[0]?.id || '');
   const [saving, setSaving] = useState(false);
 

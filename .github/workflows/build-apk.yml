@@ -71,13 +71,11 @@ jobs:
       - name: Setup Android SDK command-line tools
         uses: android-actions/setup-android@v4
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
       - name: Install project dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --legacy-peer-deps --no-audit --no-fund
-          else
-            npm install --legacy-peer-deps --no-audit --no-fund
-          fi
+        run: bun install --frozen-lockfile
 
       - name: Type-check application
         run: npm run lint

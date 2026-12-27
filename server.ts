@@ -39,7 +39,11 @@ function isAllowedCorsOrigin(origin?: string): boolean {
     if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
       return url.protocol === 'http:' || url.protocol === 'https:' || url.protocol === 'capacitor:';
     }
-    if (url.protocol === 'https:' && (url.hostname.endsWith('.vercel.app') || url.hostname.endsWith('.run.app'))) {
+    if (
+      url.protocol === 'https:' &&
+      url.hostname.endsWith('.run.app') &&
+      (url.hostname.startsWith('ais-dev-') || url.hostname.startsWith('ais-pre-'))
+    ) {
       return true;
     }
   } catch {

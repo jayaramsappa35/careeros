@@ -79,6 +79,12 @@ function defaultIsLearning(category: string): boolean {
   return lower !== 'others' && lower !== 'social' && lower !== 'entertainment' && lower !== 'gaming';
 }
 
+function scopeMutationId(userId: string, rawId?: string | null): string | null {
+  const trimmed = (rawId || '').trim();
+  if (!trimmed) return null;
+  return `${userId}:${trimmed}`;
+}
+
 // ── GET /api/v1/mobile-usage/summary?period=daily|weekly&date=YYYY-MM-DD ────
 mobileUsageRouter.get('/mobile-usage/summary', async (req: AuthRequest, res) => {
   try {
@@ -307,14 +313,15 @@ mobileUsageRouter.post('/mobile-usage/records', async (req: AuthRequest, res) =>
       return;
     }
     const d = parsed.data;
-    if (d.clientMutationId) {
+    const scopedMutId = scopeMutationId(userId, d.clientMutationId);
+    if (scopedMutId) {
       const [existing] = await db
         .select()
         .from(mobileUsageRecords)
         .where(
           and(
             eq(mobileUsageRecords.userId, userId),
-            eq(mobileUsageRecords.clientMutationId, d.clientMutationId),
+            eq(mobileUsageRecords.clientMutationId, scopedMutId),
           ),
         )
         .limit(1);
@@ -340,13 +347,92 @@ mobileUsageRouter.post('/mobile-usage/records', async (req: AuthRequest, res) =>
         source: d.source,
         notes: d.notes,
         linkedGoalId: d.linkedGoalId ?? null,
-        clientMutationId: d.clientMutationId || null,
+        clientMutationId: scopedMutId,
       })
       .returning();
 
     res.status(201).json({ record: created });
   } catch (err) {
     handleError(res, err, 'Failed to save mobile usage record.');
+  }
+});
+
+// ── POST /api/v1/mobile-usage/guardian/event (atomic counter increment) ─────
+const guardianEventSchema = z.object({
+  type: z.enum(['rescue', 'pass']),
+  minutesSaved: z.number().int().min(0).max(240).optional(),
+  appName: z.string().trim().max(80).optional(),
+  passReason: z.string().trim().max(160).optional(),
+  activePassUntilMs: z.number().nullable().optional(),
+});
+
+mobileUsageRouter.post('/mobile-usage/guardian/event', async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const parsed = guardianEventSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid guardian event payload.' });
+      return;
+    }
+    const todayDate = getIstNowParts().date;
+    const savedConfig = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(mobileUsageSettings)
+        .where(eq(mobileUsageSettings.userId, userId))
+        .limit(1);
+      const extracted = extractGuardianAndRules(existing?.appCategoryRulesJson, todayDate);
+      const base = extracted.guardianConfig;
+      const nextGuardian =
+        parsed.data.type === 'rescue'
+          ? normalizeGuardianConfig(
+              {
+                ...base,
+                statsDate: todayDate,
+                rescuesCount: (base.rescuesCount || 0) + 1,
+                minutesSaved: (base.minutesSaved || 0) + (parsed.data.minutesSaved ?? 15),
+                lastRescueApp: parsed.data.appName || base.lastRescueApp || 'Distraction',
+              },
+              todayDate,
+            )
+          : normalizeGuardianConfig(
+              {
+                ...base,
+                statsDate: todayDate,
+                passesCount: (base.passesCount || 0) + 1,
+                lastPassReason: parsed.data.passReason || base.lastPassReason || '',
+                lastRescueApp: parsed.data.appName || base.lastRescueApp || 'Distraction',
+                activePassUntilMs:
+                  parsed.data.activePassUntilMs !== undefined
+                    ? parsed.data.activePassUntilMs
+                    : Date.now() + 5 * 60 * 1000,
+              },
+              todayDate,
+            );
+      const nextRulesJson: Record<string, unknown> = {
+        ...extracted.appCategoryRules,
+        [GUARDIAN_RESERVED_KEY]: nextGuardian,
+      };
+      await tx
+        .insert(mobileUsageSettings)
+        .values({
+          userId,
+          trackingEnabled: existing?.trackingEnabled ?? false,
+          permissionStatus: existing?.permissionStatus ?? 'not-granted',
+          autoSyncEnabled: existing?.autoSyncEnabled ?? false,
+          dailyScreenLimitMinutes: existing?.dailyScreenLimitMinutes ?? 180,
+          appCategoryRulesJson: nextRulesJson,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: mobileUsageSettings.userId,
+          set: { appCategoryRulesJson: nextRulesJson, updatedAt: new Date() },
+        });
+      return nextGuardian;
+    });
+    res.json({ guardianConfig: savedConfig });
+  } catch (err) {
+    handleError(res, err, 'Failed to record guardian event.');
   }
 });
 
@@ -381,14 +467,15 @@ mobileUsageRouter.post('/mobile-usage/sync-batch', async (req: AuthRequest, res)
       const category = rule?.category || d.category || 'Others';
       const isLearning = rule ? rule.isLearning : (d.isLearning ?? defaultIsLearning(category));
 
-      if (d.clientMutationId) {
+      const scopedMutId = scopeMutationId(userId, d.clientMutationId);
+      if (scopedMutId) {
         const [dup] = await db
           .select({ id: mobileUsageRecords.id, durationMinutes: mobileUsageRecords.durationMinutes })
           .from(mobileUsageRecords)
           .where(
             and(
               eq(mobileUsageRecords.userId, userId),
-              eq(mobileUsageRecords.clientMutationId, d.clientMutationId),
+              eq(mobileUsageRecords.clientMutationId, scopedMutId),
             ),
           )
           .limit(1);
@@ -413,7 +500,7 @@ mobileUsageRouter.post('/mobile-usage/sync-batch', async (req: AuthRequest, res)
         }
       }
 
-      await db
+      const [insertedRow] = await db
         .insert(mobileUsageRecords)
         .values({
           userId,
@@ -429,10 +516,12 @@ mobileUsageRouter.post('/mobile-usage/sync-batch', async (req: AuthRequest, res)
           source: d.source,
           notes: d.notes,
           linkedGoalId: d.linkedGoalId ?? null,
-          clientMutationId: d.clientMutationId || null,
+          clientMutationId: scopedMutId,
         })
-        .onConflictDoNothing({ target: mobileUsageRecords.clientMutationId });
-      inserted++;
+        .onConflictDoNothing({ target: mobileUsageRecords.clientMutationId })
+        .returning({ id: mobileUsageRecords.id });
+      if (insertedRow) inserted++;
+      else skipped++;
     }
 
     await db

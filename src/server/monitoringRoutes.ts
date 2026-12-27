@@ -2394,7 +2394,7 @@ monitoringRouter.get('/progress-intelligence', async (req: AuthRequest, res) => 
     const daysBack = period === 'hourly' ? 0 : period === 'daily' ? 6 : period === 'weekly' ? 27 : 179;
     const rangeStartDate = new Date(today);
     rangeStartDate.setDate(today.getDate() - daysBack);
-    const rangeStart = rangeStartDate.toISOString().slice(0, 10);
+    const rangeStart = getZonedParts(rangeStartDate, tz).date;
 
     const series: {
       label: string;
@@ -2428,7 +2428,7 @@ monitoringRouter.get('/progress-intelligence', async (req: AuthRequest, res) => 
       for (let i = 6; i >= 0; i--) {
         const d = new Date(today);
         d.setDate(today.getDate() - i);
-        const iso = d.toISOString().slice(0, 10);
+        const iso = getZonedParts(d, tz).date;
         const actM = allActivities.filter((a) => a.activityDate === iso).reduce((s, a) => s + a.durationMinutes, 0);
         const estM =
           allActivities.filter((a) => a.activityDate === iso).reduce((s, a) => s + (a.estimatedMinutes ?? 0), 0) +
@@ -2451,8 +2451,8 @@ monitoringRouter.get('/progress-intelligence', async (req: AuthRequest, res) => 
         end.setDate(today.getDate() - w * 7);
         const start = new Date(end);
         start.setDate(end.getDate() - 6);
-        const sIso = start.toISOString().slice(0, 10);
-        const eIso = end.toISOString().slice(0, 10);
+        const sIso = getZonedParts(start, tz).date;
+        const eIso = getZonedParts(end, tz).date;
         const actM = allActivities.filter((a) => a.activityDate >= sIso && a.activityDate <= eIso).reduce((s, a) => s + a.durationMinutes, 0);
         const estM =
           allActivities.filter((a) => a.activityDate >= sIso && a.activityDate <= eIso).reduce((s, a) => s + (a.estimatedMinutes ?? 0), 0) +

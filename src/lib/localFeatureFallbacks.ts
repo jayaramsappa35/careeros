@@ -693,6 +693,39 @@ export async function handleLocalFeatureRoutes(params: {
       return jsonResp({ settings: next });
     }
 
+    if (pathname === '/api/v1/mobile-usage/guardian/event' && method === 'POST') {
+      const base = normalizeGuardianConfig(settings.guardianConfig, todayIst);
+      const nextGuardian =
+        body.type === 'rescue'
+          ? normalizeGuardianConfig(
+              {
+                ...base,
+                statsDate: todayIst,
+                rescuesCount: (base.rescuesCount || 0) + 1,
+                minutesSaved: (base.minutesSaved || 0) + (typeof body.minutesSaved === 'number' ? body.minutesSaved : 15),
+                lastRescueApp: typeof body.appName === 'string' && body.appName ? body.appName : base.lastRescueApp,
+              },
+              todayIst,
+            )
+          : normalizeGuardianConfig(
+              {
+                ...base,
+                statsDate: todayIst,
+                passesCount: (base.passesCount || 0) + 1,
+                lastPassReason: typeof body.passReason === 'string' ? body.passReason : base.lastPassReason,
+                lastRescueApp: typeof body.appName === 'string' && body.appName ? body.appName : base.lastRescueApp,
+                activePassUntilMs:
+                  typeof body.activePassUntilMs === 'number' || body.activePassUntilMs === null
+                    ? body.activePassUntilMs
+                    : Date.now() + 5 * 60 * 1000,
+              },
+              todayIst,
+            );
+      const next: LocalMobileSettings = { ...settings, guardianConfig: nextGuardian };
+      await writeKV(userId, 'mobile_usage_settings', next);
+      return jsonResp({ guardianConfig: nextGuardian });
+    }
+
     if (pathname === '/api/v1/mobile-usage/records' && method === 'POST') {
       const rec: LocalMobileRecord = {
         id: uid('mu'),

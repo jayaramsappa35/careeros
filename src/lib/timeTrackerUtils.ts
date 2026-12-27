@@ -8,6 +8,7 @@ import {
   type HourSlotSummary,
   type LearningActivityCategory,
 } from '../types/timeTracker.ts';
+import { getLocalIsoDate } from './dateUtils.ts';
 
 export const TIMEZONE_IST = 'Asia/Kolkata' as const;
 
@@ -126,7 +127,7 @@ export function getIstNowParts(now = new Date()): { date: string; hour: number; 
     };
   } catch {
     return {
-      date: now.toISOString().slice(0, 10),
+      date: getLocalIsoDate(now),
       hour: now.getHours(),
       minute: now.getMinutes(),
     };

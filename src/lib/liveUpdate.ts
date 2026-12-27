@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
 
 declare const __CAREEROS_COMMIT_SHA__: string;
 declare const __CAREEROS_BUILD_TIME__: string;
@@ -7,6 +7,7 @@ declare const __CAREEROS_OTA_MANIFEST_URL__: string;
 
 const CUSTOM_MANIFEST_URL_KEY = 'careeros_ota_manifest_url';
 const LAST_CHECK_KEY = 'careeros_ota_last_check_ms';
+const LAST_ERROR_KEY = 'careeros_ota_last_error';
 export const CURRENT_NATIVE_VERSION = 1;
 
 export interface LiveUpdateManifest {
@@ -155,6 +156,27 @@ export function setSavedCustomManifestUrl(url: string): void {
   }
 }
 
+export function getLastOtaCheckError(): string {
+  try {
+    return localStorage.getItem(LAST_ERROR_KEY)?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setLastOtaCheckError(message: string): void {
+  try {
+    const trimmed = message.trim();
+    if (!trimmed) {
+      localStorage.removeItem(LAST_ERROR_KEY);
+    } else {
+      localStorage.setItem(LAST_ERROR_KEY, trimmed);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function resolveOtaManifestUrl(fallbackRepoSlug?: string | null): string {
   const saved = getSavedCustomManifestUrl();
   if (saved) return saved;
@@ -269,26 +291,61 @@ export async function checkForLiveUpdate(options?: {
   const separator = manifestUrl.includes('?') ? '&' : '?';
   const bustedUrl = `${manifestUrl}${separator}_t=${Date.now()}`;
 
-  const resp = await fetch(bustedUrl, {
-    method: 'GET',
-    cache: 'no-store',
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!resp.ok) {
-    throw new Error(
-      resp.status === 404
-        ? 'No live update release found yet (push to main to publish ota-latest, or check if repo is private).'
-        : `Could not reach update manifest (HTTP ${resp.status}).`,
-    );
+  let raw: Partial<LiveUpdateManifest>;
+  try {
+    if (isNativeLiveUpdateSupported()) {
+      const resp = await CapacitorHttp.get({
+        url: bustedUrl,
+        headers: {
+          Accept: 'application/json',
+          'Cache-Control': 'no-cache',
+        },
+        connectTimeout: 12000,
+        readTimeout: 12000,
+      });
+      if (resp.status < 200 || resp.status >= 300) {
+        throw new Error(
+          resp.status === 404
+            ? 'No live update release found yet (push to main to publish ota-latest, or check if repo is private).'
+            : `Could not reach update manifest (HTTP ${resp.status}).`,
+        );
+      }
+      if (typeof resp.data === 'string') {
+        raw = JSON.parse(resp.data) as Partial<LiveUpdateManifest>;
+      } else if (resp.data && typeof resp.data === 'object') {
+        raw = resp.data as Partial<LiveUpdateManifest>;
+      } else {
+        throw new Error('Update manifest returned an unexpected response.');
+      }
+    } else {
+      const resp = await fetch(bustedUrl, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!resp.ok) {
+        throw new Error(
+          resp.status === 404
+            ? 'No live update release found yet (push to main to publish ota-latest, or check if repo is private).'
+            : `Could not reach update manifest (HTTP ${resp.status}).`,
+        );
+      }
+      raw = (await resp.json()) as Partial<LiveUpdateManifest>;
+    }
+
+    if (!raw.commitSha || !raw.bundleUrl || !raw.sha256) {
+      throw new Error('Update manifest is missing required fields (commitSha, bundleUrl, sha256).');
+    }
+    if (!isSafeHttpsUrl(raw.bundleUrl)) {
+      throw new Error('Update bundle URL must use HTTPS.');
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to check for updates.';
+    setLastOtaCheckError(message);
+    throw err instanceof Error ? err : new Error(message);
   }
 
-  const raw = (await resp.json()) as Partial<LiveUpdateManifest>;
-  if (!raw.commitSha || !raw.bundleUrl || !raw.sha256) {
-    throw new Error('Update manifest is missing required fields (commitSha, bundleUrl, sha256).');
-  }
-  if (!isSafeHttpsUrl(raw.bundleUrl)) {
-    throw new Error('Update bundle URL must use HTTPS.');
-  }
+  setLastOtaCheckError('');
 
   const latest: LiveUpdateManifest = {
     version: String(raw.version || raw.commitSha.slice(0, 7)),

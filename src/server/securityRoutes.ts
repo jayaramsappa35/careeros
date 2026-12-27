@@ -4,8 +4,10 @@ import { and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.ts';
 import {
+  accountabilityReports,
   achievements,
   activities,
+  applications,
   careerGoals,
   communicationSessions,
   contacts,
@@ -15,18 +17,25 @@ import {
   goalConcepts,
   goalDailyLogs,
   goalDailyPlans,
+  goalMilestones,
   goalRoadmapStages,
   hourlyCheckIns,
   hourlyTimeEntries,
   knowledgeItems,
   learningRecords,
+  learningSessions,
   mobileUsageRecords,
   mobileUsageSettings,
   opportunities,
+  outreachRecords,
   profiles,
+  projectMilestones,
   projects,
+  projectUpdates,
   resumeVersions,
+  skillAssessments,
   skills,
+  uploadedFiles,
   userSecuritySettings,
   userSessions,
 } from '../db/schema.ts';
@@ -38,12 +47,48 @@ export const securityRouter = Router();
 
 // Server-only AES-256-GCM key derived from env var or ephemeral in-memory random fallback.
 const FALLBACK_SECRET = crypto.randomBytes(32);
+if (
+  process.env.NODE_ENV === 'production' &&
+  (process.env.SECURITY_ENCRYPTION_KEY || '').trim().length < 16
+) {
+  console.warn(
+    '[CareerOS Security] SECURITY_ENCRYPTION_KEY is missing or shorter than 16 characters in production. Using an ephemeral key — saved 2FA/GitHub secrets will not survive server restarts.',
+  );
+}
 function getServerEncryptionKey(): Buffer {
   const raw = (process.env.SECURITY_ENCRYPTION_KEY || '').trim();
   if (raw.length >= 16) {
     return crypto.createHash('sha256').update(raw).digest();
   }
   return FALLBACK_SECRET;
+}
+
+// Per-user TOTP brute-force lockout (5 failed attempts -> 10 minute cooldown)
+const MAX_2FA_ATTEMPTS = 5;
+const LOCKOUT_2FA_MS = 10 * 60 * 1000;
+const twoFactorAttempts = new Map<string, { count: number; lockedUntil: number }>();
+
+function check2faLockout(userId: string): number {
+  const entry = twoFactorAttempts.get(userId);
+  if (!entry) return 0;
+  if (Date.now() >= entry.lockedUntil) {
+    if (entry.lockedUntil > 0) twoFactorAttempts.delete(userId);
+    return 0;
+  }
+  return Math.ceil((entry.lockedUntil - Date.now()) / 1000);
+}
+
+function record2faFailure(userId: string): void {
+  const prev = twoFactorAttempts.get(userId) || { count: 0, lockedUntil: 0 };
+  const nextCount = prev.count + 1;
+  twoFactorAttempts.set(userId, {
+    count: nextCount,
+    lockedUntil: nextCount >= MAX_2FA_ATTEMPTS ? Date.now() + LOCKOUT_2FA_MS : 0,
+  });
+}
+
+function clear2faFailures(userId: string): void {
+  twoFactorAttempts.delete(userId);
 }
 
 export function encryptSecret(plaintext: string): string {
@@ -381,7 +426,7 @@ securityRouter.post('/security/sessions/heartbeat', async (req: AuthRequest, res
         res.status(401).json({ revoked: true, error: 'This device session has been revoked.' });
         return;
       }
-      if (existing.expiresAt.getTime() < now.getTime()) {
+      if (existing.expiresAt.getTime() + 6 * 60_000 < now.getTime()) {
         res.status(401).json({ expired: true, error: 'Session expired due to inactivity.' });
         return;
       }
@@ -554,6 +599,11 @@ securityRouter.post('/security/2fa/verify-enable', async (req: AuthRequest, res)
 securityRouter.post('/security/2fa/disable', async (req: AuthRequest, res) => {
   try {
     const userId = req.dbUserId!;
+    const lockedSec = check2faLockout(userId);
+    if (lockedSec > 0) {
+      res.status(429).json({ error: `Too many failed 2FA attempts. Try again in ${lockedSec}s.` });
+      return;
+    }
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
     const [settings] = await db
       .select()
@@ -575,10 +625,12 @@ securityRouter.post('/security/2fa/disable', async (req: AuthRequest, res) => {
     const validRecovery = recoveryHashes.includes(codeHash);
 
     if (!validTotp && !validRecovery) {
+      record2faFailure(userId);
       res.status(400).json({ error: 'Enter a valid 6-digit authenticator code or unused recovery code.' });
       return;
     }
 
+    clear2faFailures(userId);
     await db
       .update(userSecuritySettings)
       .set({
@@ -591,7 +643,9 @@ securityRouter.post('/security/2fa/disable', async (req: AuthRequest, res) => {
       })
       .where(eq(userSecuritySettings.userId, userId));
 
-    await recordAudit(userId, 'DISABLE_2FA', 'security_settings', userId, {});
+    await recordAudit(userId, 'DISABLE_2FA', 'security_settings', userId, {
+      method: validTotp ? 'totp' : 'recovery_code_consumed',
+    });
     res.json({ ok: true });
   } catch (err) {
     handleError(res, err, 'Failed to disable two-factor authentication.');
@@ -602,6 +656,11 @@ securityRouter.post('/security/2fa/disable', async (req: AuthRequest, res) => {
 securityRouter.post('/security/2fa/verify', async (req: AuthRequest, res) => {
   try {
     const userId = req.dbUserId!;
+    const lockedSec = check2faLockout(userId);
+    if (lockedSec > 0) {
+      res.status(429).json({ error: `Too many failed 2FA attempts. Try again in ${lockedSec}s.` });
+      return;
+    }
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
     const [settings] = await db
       .select()
@@ -616,6 +675,7 @@ securityRouter.post('/security/2fa/verify', async (req: AuthRequest, res) => {
 
     const secret = decryptSecret(settings.totpSecretEnc);
     if (secret && verifyTotpCode(secret, code)) {
+      clear2faFailures(userId);
       await db
         .update(userSecuritySettings)
         .set({ last2faVerifiedAt: new Date(), updatedAt: new Date() })
@@ -629,6 +689,7 @@ securityRouter.post('/security/2fa/verify', async (req: AuthRequest, res) => {
       : [];
     const codeHash = hashOpaqueToken(code.toUpperCase());
     if (recoveryHashes.includes(codeHash)) {
+      clear2faFailures(userId);
       const remaining = recoveryHashes.filter((h) => h !== codeHash);
       await db
         .update(userSecuritySettings)
@@ -645,6 +706,7 @@ securityRouter.post('/security/2fa/verify', async (req: AuthRequest, res) => {
       return;
     }
 
+    record2faFailure(userId);
     res.status(401).json({ verified: false, error: 'Invalid verification code.' });
   } catch (err) {
     handleError(res, err, 'Failed to verify code.');
@@ -661,10 +723,31 @@ securityRouter.post('/security/export-encrypted', async (req: AuthRequest, res) 
       return;
     }
 
+    const [secRow] = await db
+      .select({
+        twoFactorEnabled: userSecuritySettings.twoFactorEnabled,
+        requireMfaForSensitive: userSecuritySettings.requireMfaForSensitive,
+        last2faVerifiedAt: userSecuritySettings.last2faVerifiedAt,
+      })
+      .from(userSecuritySettings)
+      .where(eq(userSecuritySettings.userId, userId))
+      .limit(1);
+    if (secRow?.twoFactorEnabled && secRow.requireMfaForSensitive) {
+      const lastVerifiedMs = secRow.last2faVerifiedAt ? secRow.last2faVerifiedAt.getTime() : 0;
+      if (Date.now() - lastVerifiedMs > 15 * 60 * 1000) {
+        res.status(403).json({
+          mfaRequired: true,
+          error: 'Verify your 2FA code first before exporting an encrypted backup.',
+        });
+        return;
+      }
+    }
+
     const [
       prof,
       edu,
       goalsRows,
+      goalMilestoneRows,
       stageRows,
       conceptRows,
       dailyLogRows,
@@ -673,22 +756,31 @@ securityRouter.post('/security/export-encrypted', async (req: AuthRequest, res) 
       mobileRows,
       mobilePrefRows,
       skillRows,
+      skillAssessRows,
       learnRows,
+      learnSessRows,
       projRows,
+      projMileRows,
+      projUpdRows,
       actRows,
       achRows,
       oppRows,
+      appRows,
       commRows,
       contactRows,
+      outreachRows,
       knowledgeRows,
       resumeRows,
       evidenceRows,
       checkInRows,
       reviewRows,
+      accReportRows,
+      filesMetaRows,
     ] = await Promise.all([
       db.select().from(profiles).where(eq(profiles.userId, userId)),
       db.select().from(education).where(eq(education.userId, userId)),
       db.select().from(careerGoals).where(eq(careerGoals.userId, userId)),
+      db.select().from(goalMilestones).where(eq(goalMilestones.userId, userId)),
       db.select().from(goalRoadmapStages).where(eq(goalRoadmapStages.userId, userId)),
       db.select().from(goalConcepts).where(eq(goalConcepts.userId, userId)),
       db.select().from(goalDailyLogs).where(eq(goalDailyLogs.userId, userId)),
@@ -697,26 +789,47 @@ securityRouter.post('/security/export-encrypted', async (req: AuthRequest, res) 
       db.select().from(mobileUsageRecords).where(eq(mobileUsageRecords.userId, userId)),
       db.select().from(mobileUsageSettings).where(eq(mobileUsageSettings.userId, userId)),
       db.select().from(skills).where(eq(skills.userId, userId)),
+      db.select().from(skillAssessments).where(eq(skillAssessments.userId, userId)),
       db.select().from(learningRecords).where(eq(learningRecords.userId, userId)),
+      db.select().from(learningSessions).where(eq(learningSessions.userId, userId)),
       db.select().from(projects).where(eq(projects.userId, userId)),
+      db.select().from(projectMilestones).where(eq(projectMilestones.userId, userId)),
+      db.select().from(projectUpdates).where(eq(projectUpdates.userId, userId)),
       db.select().from(activities).where(eq(activities.userId, userId)),
       db.select().from(achievements).where(eq(achievements.userId, userId)),
       db.select().from(opportunities).where(eq(opportunities.userId, userId)),
+      db.select().from(applications).where(eq(applications.userId, userId)),
       db.select().from(communicationSessions).where(eq(communicationSessions.userId, userId)),
       db.select().from(contacts).where(eq(contacts.userId, userId)),
+      db.select().from(outreachRecords).where(eq(outreachRecords.userId, userId)),
       db.select().from(knowledgeItems).where(eq(knowledgeItems.userId, userId)),
       db.select().from(resumeVersions).where(eq(resumeVersions.userId, userId)),
       db.select().from(evidenceItems).where(eq(evidenceItems.userId, userId)),
       db.select().from(hourlyCheckIns).where(eq(hourlyCheckIns.userId, userId)),
       db.select().from(dailyReviews).where(eq(dailyReviews.userId, userId)),
+      db.select().from(accountabilityReports).where(eq(accountabilityReports.userId, userId)),
+      db
+        .select({
+          id: uploadedFiles.id,
+          entityType: uploadedFiles.entityType,
+          entityId: uploadedFiles.entityId,
+          fileName: uploadedFiles.fileName,
+          mimeType: uploadedFiles.mimeType,
+          sizeBytes: uploadedFiles.sizeBytes,
+          createdAt: uploadedFiles.createdAt,
+        })
+        .from(uploadedFiles)
+        .where(eq(uploadedFiles.userId, userId)),
     ]);
 
     const dataset = {
+      schemaVersion: '3.0',
       exportedAt: new Date().toISOString(),
       accountEmail: req.user?.email || '',
       profile: prof[0] || null,
       education: edu,
       goals: goalsRows,
+      goalMilestones: goalMilestoneRows,
       goalStages: stageRows,
       goalConcepts: conceptRows,
       goalDailyLogs: dailyLogRows,
@@ -725,18 +838,26 @@ securityRouter.post('/security/export-encrypted', async (req: AuthRequest, res) 
       mobileUsageRecords: mobileRows,
       mobileUsageSettings: mobilePrefRows[0] || null,
       skills: skillRows,
+      skillAssessments: skillAssessRows,
       learningRecords: learnRows,
+      learningSessions: learnSessRows,
       projects: projRows,
+      projectMilestones: projMileRows,
+      projectUpdates: projUpdRows,
       activities: actRows,
       achievements: achRows,
       opportunities: oppRows,
+      applications: appRows,
       communicationSessions: commRows,
       contacts: contactRows,
+      outreachRecords: outreachRows,
       knowledgeItems: knowledgeRows,
       resumeVersions: resumeRows,
       evidenceItems: evidenceRows,
       hourlyCheckIns: checkInRows,
       dailyReviews: reviewRows,
+      accountabilityReports: accReportRows,
+      uploadedFilesMetadata: filesMetaRows,
     };
 
     const envelope = encryptBackupPayload(JSON.stringify(dataset), passphrase);
@@ -746,9 +867,15 @@ securityRouter.post('/security/export-encrypted', async (req: AuthRequest, res) 
     });
 
     res.setHeader('Content-Type', 'application/json');
+    const istToday = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="careeros-encrypted-backup-${new Date().toISOString().slice(0, 10)}.json"`,
+      `attachment; filename="careeros-encrypted-backup-${istToday}.json"`,
     );
     res.send(JSON.stringify(envelope, null, 2));
   } catch (err) {

@@ -14,6 +14,7 @@ import {
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { handleLocalApiRequest } from './localApi.ts';
+import { getOrCreateDeviceSessionKey } from './securityClient.ts';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -195,15 +196,29 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
     return runLocalFallback();
   }
 
+  const getRequestTimeoutMs = (url: string): number => {
+    const isSlowEndpoint =
+      url.includes('/ai/') ||
+      url.includes('/github-sync/') ||
+      url.includes('/files') ||
+      url.includes('/security/export-encrypted') ||
+      url.includes('/export');
+    if (isSlowEndpoint) return 30_000;
+    return isNativeApp() ? 5_000 : 8_000;
+  };
+
   const doRequest = async (forceRefresh: boolean): Promise<Response> => {
     const token = await user.getIdToken(forceRefresh);
     const headers = new Headers(init.headers);
     headers.set('Authorization', `Bearer ${token}`);
+    if (!headers.has('X-CareerOS-Session')) {
+      headers.set('X-CareerOS-Session', getOrCreateDeviceSessionKey());
+    }
     if (typeof init.body === 'string' && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
     const controller = new AbortController();
-    const timeoutMs = isNativeApp() ? 3500 : 5000;
+    const timeoutMs = getRequestTimeoutMs(input);
     const timeoutId = localEligible ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
       return await fetch(resolveApiUrl(input), {
@@ -226,25 +241,23 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
       const contentType = res.headers.get('content-type') || '';
       const isJson = contentType.includes('application/json');
       const isContentRoute = input.includes('/content');
-      const isMissingApi = res.status === 404 || res.status === 405;
-      const isServerDown = res.status >= 500 || res.status === 0;
+      const isGatewayOutage = res.status === 502 || res.status === 503 || res.status === 504 || res.status === 0;
+      const isMissingApiProxy = res.status === 405 || (!isJson && (res.status === 404 || res.status === 200) && !isContentRoute);
       const isNonJsonResponse = !isContentRoute && !isJson;
 
-      if (isMissingApi || isServerDown || isNonJsonResponse) {
-        backendDownUntil = Date.now() + 120_000;
+      if (isGatewayOutage || isMissingApiProxy || isNonJsonResponse) {
+        backendDownUntil = Date.now() + 30_000;
         return runLocalFallback();
       }
 
-      // Live backend responded normally with JSON
-      if (res.ok) {
-        backendDownUntil = 0;
-      }
+      // Live backend responded normally with JSON (including 4xx/500 API errors)
+      backendDownUntil = 0;
     }
 
     return res;
   } catch {
     if (localEligible) {
-      backendDownUntil = Date.now() + 120_000;
+      backendDownUntil = Date.now() + 30_000;
       return runLocalFallback();
     }
     throw new Error('Unable to reach server. Please try again.');

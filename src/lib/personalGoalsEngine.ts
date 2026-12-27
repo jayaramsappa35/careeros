@@ -10,6 +10,7 @@ import type {
   PersonalGoalRecord,
 } from '../types/personalGoals.ts';
 import type { HourlyCheckIn, ReminderPreferences } from '../types/career.ts';
+import { getLocalIsoDate } from './dateUtils.ts';
 
 export function getTodayInTimezone(timeZone = 'Asia/Kolkata', now = new Date()): string {
   try {
@@ -20,7 +21,7 @@ export function getTodayInTimezone(timeZone = 'Asia/Kolkata', now = new Date()):
       day: '2-digit',
     }).format(now);
   } catch {
-    return now.toISOString().slice(0, 10);
+    return getLocalIsoDate(now);
   }
 }
 
@@ -105,7 +106,7 @@ function getLocalClock(now: Date, timeZone: string): { date: string; hour: numbe
     const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
     return { date, hour, minute };
   } catch {
-    return { date: now.toISOString().slice(0, 10), hour: now.getHours(), minute: now.getMinutes() };
+    return { date: getLocalIsoDate(now), hour: now.getHours(), minute: now.getMinutes() };
   }
 }
 

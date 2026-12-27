@@ -1,6 +1,7 @@
 import { authFetch } from './firebase.ts';
 import { offlineDb } from './offlineDb.ts';
 import { getLocalKV } from './syncEngine.ts';
+import { getLocalIsoDate } from './dateUtils.ts';
 import type {
   AccountabilityRollup,
   AccountabilityRollupItem,
@@ -439,7 +440,7 @@ export async function exportBackupOnline(): Promise<{ fileName: string; recordCo
   const res = await authFetch('/api/v1/export');
   if (!res.ok) throw new Error('Could not export online backup.');
   const data = (await res.json()) as Record<string, unknown>;
-  const fileName = `careeros-online-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const fileName = `careeros-online-backup-${getLocalIsoDate()}.json`;
   triggerFileDownload(JSON.stringify(data, null, 2), fileName, 'application/json');
   const count = Object.values(data).reduce<number>((sum, val) => (Array.isArray(val) ? sum + val.length : sum), 0);
   return { fileName, recordCount: count };
@@ -505,7 +506,7 @@ export async function exportBackupOffline(userId: string): Promise<{ fileName: s
     })),
   };
 
-  const fileName = `careeros-offline-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const fileName = `careeros-offline-backup-${getLocalIsoDate()}.json`;
   triggerFileDownload(JSON.stringify(payload, null, 2), fileName, 'application/json');
   const recordCount = Object.values(payload).reduce<number>(
     (sum, val) => (Array.isArray(val) ? sum + val.length : sum),

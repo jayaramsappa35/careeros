@@ -169,7 +169,10 @@ export function parseUsageImportText(text: string, fallbackDate: string): Parsed
 
     if (!appName || !Number.isFinite(mins) || mins <= 0 || mins > 1440) return;
     const inferred = inferAppCategory(appName, packageName);
-    const category = rawCategory && !/^\d{4}-\d{2}-\d{2}$/.test(rawCategory) ? rawCategory : inferred.category;
+    const explicitCategory = rawCategory && !/^\d{4}-\d{2}-\d{2}$/.test(rawCategory) ? rawCategory.trim() : '';
+    const category = explicitCategory || inferred.category;
+    const isLearningFromCategory = !/^(others?|social|entertainment|gaming|distraction|reels|shorts)$/i.test(category);
+    const isLearning = explicitCategory ? isLearningFromCategory : inferred.isLearning;
     const rawHour = rawHourStr !== undefined && rawHourStr !== '' ? Number(rawHourStr) : null;
     const hourSlot = rawHour !== null && Number.isInteger(rawHour) && rawHour >= 0 && rawHour <= 23 ? rawHour : null;
     results.push({
@@ -178,7 +181,7 @@ export function parseUsageImportText(text: string, fallbackDate: string): Parsed
       packageName,
       appName,
       category,
-      isLearning: category.toLowerCase() !== 'others' && inferred.isLearning,
+      isLearning,
       durationMinutes: mins,
       source: 'automatic',
       clientMutationId: `csv-${usageDate}-${appName.toLowerCase().replace(/[^a-z0-9]/g, '')}-${hourSlot ?? 'day'}-${mins}-${idx}`,

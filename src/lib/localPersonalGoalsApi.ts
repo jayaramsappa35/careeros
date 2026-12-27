@@ -13,6 +13,7 @@ import {
   getTodayInTimezone,
   mergeLearningNotesSnapshot,
 } from './personalGoalsEngine.ts';
+import { getLocalIsoDate } from './dateUtils.ts';
 import type {
   ConceptAssessmentEntry,
   ConceptLearningNotes,
@@ -478,14 +479,14 @@ export async function handleLocalPersonalGoalsRequest(
     };
 
     const tomorrow = new Date();
-    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    tomorrow.setDate(tomorrow.getDate() + 1);
     const updatedConcept: GoalConceptRecord = {
       ...concept,
       status: resultingStatus,
       actualMinutes: concept.actualMinutes + minutesSpent,
       lastStudiedAt: nowIso,
       lastVerifiedAt: nowIso,
-      revisionDueDate: resultingStatus === 'Revision Due' ? tomorrow.toISOString().slice(0, 10) : '',
+      revisionDueDate: resultingStatus === 'Revision Due' ? getLocalIsoDate(tomorrow) : '',
     };
     state.concepts[idx] = updatedConcept;
     state.verifications.unshift(verification);

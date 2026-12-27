@@ -22,6 +22,7 @@ import {
   checkForLiveUpdate,
   downloadAndApplyLiveUpdate,
   getCurrentBundleInfo,
+  getLastOtaCheckError,
   getSavedCustomManifestUrl,
   isNativeLiveUpdateSupported,
   resetToBuiltinBundle,
@@ -72,6 +73,7 @@ export function GitHubSyncSettingsCard() {
   const [resettingOta, setResettingOta] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<LiveUpdateManifest | null>(null);
   const [otaMessage, setOtaMessage] = useState('');
+  const [lastOtaError, setLastOtaError] = useState(() => getLastOtaCheckError());
 
   const applyResponse = useCallback((data: GithubSyncStatusResponse) => {
     setStatusData(data);
@@ -104,6 +106,7 @@ export function GitHubSyncSettingsCard() {
   useEffect(() => {
     loadStatus();
     getCurrentBundleInfo().then(setBundleInfo).catch(() => {});
+    setLastOtaError(getLastOtaCheckError());
   }, [loadStatus]);
 
   const effectiveManifestUrl =
@@ -120,6 +123,7 @@ export function GitHubSyncSettingsCard() {
         repoSlug: repository.trim() || statusData?.suggestedRepository,
       });
       setBundleInfo(res.current);
+      setLastOtaError('');
       if (res.hasUpdate && res.latest) {
         setAvailableUpdate(res.latest);
         setOtaMessage(
@@ -133,6 +137,7 @@ export function GitHubSyncSettingsCard() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to check for updates.';
       setOtaMessage(msg);
+      setLastOtaError(msg);
       toast.error(msg);
     } finally {
       setCheckingOta(false);
@@ -640,6 +645,11 @@ export function GitHubSyncSettingsCard() {
         {otaMessage && (
           <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] px-3.5 py-2.5 text-xs text-[#3F4A41] dark:text-[#C5CFC7]">
             {otaMessage}
+          </div>
+        )}
+        {lastOtaError && lastOtaError !== otaMessage && (
+          <div className="rounded-xl bg-[#FFF4EE] dark:bg-[#231510] border border-[#F5C7B0] dark:border-[#5C2C18] px-3.5 py-2.5 text-xs text-[#A63D0E] dark:text-[#FF9D70]">
+            Last update check error: {lastOtaError}
           </div>
         )}
       </div>

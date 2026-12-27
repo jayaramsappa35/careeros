@@ -1,8 +1,9 @@
 import React, { useEffect } from 'react';
 import { X, AlertCircle, CloudOff } from 'lucide-react';
+import { getLocalIsoDate } from '../../lib/dateUtils.ts';
 
 export function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return getLocalIsoDate();
 }
 
 export function formatShortDate(iso: string): string {

@@ -142,27 +142,41 @@ export function DistractionRescueOverlay() {
   const remaining = Math.max(0, budget - distractionUsed);
   const overBudget = distractionUsed > budget;
 
-  const persistGuardianPatch = async (patch: Partial<FocusGuardianConfig>) => {
-    const today = getIstNowParts().date;
-    const base = guardian || normalizeGuardianConfig(null, today);
-    const next = normalizeGuardianConfig({ ...base, ...patch, statsDate: today }, today);
-    await authFetch('/api/v1/mobile-usage/settings', {
-      method: 'PUT',
-      body: JSON.stringify({ guardianConfig: next }),
-    }).catch(() => {});
-    setGuardian(next);
+  const isLockdown = payload.mode === 'lockdown' || guardian?.mode === 'lockdown';
+  const canDismiss = secondsLeft === 0 && !isLockdown;
+
+  const recordGuardianEvent = async (body: {
+    type: 'rescue' | 'pass';
+    minutesSaved?: number;
+    appName?: string;
+    passReason?: string;
+    activePassUntilMs?: number | null;
+  }) => {
+    try {
+      const res = await authFetch('/api/v1/mobile-usage/guardian/event', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { guardianConfig?: FocusGuardianConfig };
+        if (data.guardianConfig) {
+          setGuardian(normalizeGuardianConfig(data.guardianConfig, getIstNowParts().date));
+        }
+      }
+    } catch {
+      // Keep rescue flow smooth even if offline
+    }
     window.dispatchEvent(new CustomEvent('careeros-mobile-usage-updated'));
   };
 
   const handleRescueToGoal = async (sprintMinutes: number) => {
     setSaving(true);
     try {
-      const today = getIstNowParts().date;
-      const base = guardian || normalizeGuardianConfig(null, today);
-      await persistGuardianPatch({
-        rescuesCount: (base.rescuesCount || 0) + 1,
-        minutesSaved: (base.minutesSaved || 0) + Math.max(10, sprintMinutes),
-        lastRescueApp: payload.appName || 'Distraction',
+      const savedMinutes = Math.max(10, sprintMinutes);
+      await recordGuardianEvent({
+        type: 'rescue',
+        minutesSaved: savedMinutes,
+        appName: payload.appName || 'Distraction',
       });
 
       timer.setMode('pomodoro');
@@ -173,7 +187,7 @@ export function DistractionRescueOverlay() {
       timer.start();
       timer.openPanel();
 
-      toast.success(`Saved! +${Math.max(10, sprintMinutes)}m protected — focus sprint started.`);
+      toast.success(`Saved! +${savedMinutes}m protected — focus sprint started.`);
       setPayload(null);
       if (sprintMinutes === 15) {
         navigate('/goals');
@@ -193,12 +207,10 @@ export function DistractionRescueOverlay() {
     try {
       const nativeUntil = await grantNativeTemporaryPass(5, passReason.trim());
       const untilMs = nativeUntil ?? Date.now() + 5 * 60 * 1000;
-      const today = getIstNowParts().date;
-      const base = guardian || normalizeGuardianConfig(null, today);
-      await persistGuardianPatch({
-        passesCount: (base.passesCount || 0) + 1,
-        lastPassReason: passReason.trim().slice(0, 160),
-        lastRescueApp: payload.appName || 'Distraction',
+      await recordGuardianEvent({
+        type: 'pass',
+        passReason: passReason.trim().slice(0, 160),
+        appName: payload.appName || 'Distraction',
         activePassUntilMs: untilMs,
       });
       toast.info('5-minute intentional pass unlocked. Shield resumes automatically after.');
@@ -216,14 +228,16 @@ export function DistractionRescueOverlay() {
       className="fixed inset-0 z-[100] bg-[#070908]/95 backdrop-blur-xl text-[#F4F6F4] flex items-center justify-center p-4 overflow-y-auto"
     >
       <div className="w-full max-w-md rounded-3xl border border-[#B9FF62]/30 bg-[#101412] shadow-2xl p-6 space-y-5 relative my-auto">
-        <button
-          type="button"
-          onClick={() => setPayload(null)}
-          aria-label="Close rescue shield"
-          className="absolute top-4 right-4 min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[#8E9890] hover:text-white hover:bg-white/5 cursor-pointer"
-        >
-          <X className="w-5 h-5" />
-        </button>
+        {canDismiss && (
+          <button
+            type="button"
+            onClick={() => setPayload(null)}
+            aria-label="Close rescue shield"
+            className="absolute top-4 right-4 min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[#8E9890] hover:text-white hover:bg-white/5 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        )}
 
         {/* Header */}
         <div className="flex items-center gap-3 pr-10">

@@ -1,6 +1,7 @@
 import { Router, type Response } from 'express';
 import { and, desc, eq, ilike, or } from 'drizzle-orm';
 import { db } from '../db/index.ts';
+import { getIstIsoDate } from '../lib/dateUtils.ts';
 import {
   accountabilityReports,
   achievements,
@@ -14,12 +15,19 @@ import {
   dailyReviews,
   education,
   evidenceItems,
+  goalConcepts,
+  goalDailyLogs,
+  goalDailyPlans,
   goalMilestones,
+  goalRoadmapStages,
   hourlyCheckIns,
+  hourlyTimeEntries,
   knowledgeItems,
   learningRecords,
   learningSessions,
   learningSkills,
+  mobileUsageRecords,
+  mobileUsageSettings,
   opportunities,
   outreachRecords,
   profiles,
@@ -134,7 +142,7 @@ function parseUuid(raw: string): string | null {
 }
 
 function toIsoDate(d: Date): string {
-  return d.toISOString().slice(0, 10);
+  return getIstIsoDate(d);
 }
 
 // ---------- Profile & Account ----------
@@ -2082,6 +2090,13 @@ apiRouter.get('/export', async (req: AuthRequest, res) => {
       dReviews,
       accReports,
       filesMeta,
+      gStages,
+      gConcepts,
+      gDailyLogs,
+      gDailyPlans,
+      hTimeEntries,
+      mUsageRecords,
+      mUsageSettings,
     ] = await Promise.all([
       db.select().from(profiles).where(eq(profiles.userId, userId)),
       db.select().from(education).where(eq(education.userId, userId)),
@@ -2120,19 +2135,33 @@ apiRouter.get('/export', async (req: AuthRequest, res) => {
         })
         .from(uploadedFiles)
         .where(eq(uploadedFiles.userId, userId)),
+      db.select().from(goalRoadmapStages).where(eq(goalRoadmapStages.userId, userId)),
+      db.select().from(goalConcepts).where(eq(goalConcepts.userId, userId)),
+      db.select().from(goalDailyLogs).where(eq(goalDailyLogs.userId, userId)),
+      db.select().from(goalDailyPlans).where(eq(goalDailyPlans.userId, userId)),
+      db.select().from(hourlyTimeEntries).where(eq(hourlyTimeEntries.userId, userId)),
+      db.select().from(mobileUsageRecords).where(eq(mobileUsageRecords.userId, userId)),
+      db.select().from(mobileUsageSettings).where(eq(mobileUsageSettings.userId, userId)),
     ]);
 
     await recordAudit(userId, 'EXPORT', 'account', userId);
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Content-Disposition', `attachment; filename="careeros-export-${toIsoDate(new Date())}.json"`);
     res.json({
-      schemaVersion: '2.0',
+      schemaVersion: '3.0',
       source: 'online-postgresql',
       exportedAt: new Date().toISOString(),
       profile: prof[0] ?? null,
       education: edu,
       careerGoals: goals,
       goalMilestones: milestones,
+      goalRoadmapStages: gStages,
+      goalConcepts: gConcepts,
+      goalDailyLogs: gDailyLogs,
+      goalDailyPlans: gDailyPlans,
+      hourlyTimeEntries: hTimeEntries,
+      mobileUsageRecords: mUsageRecords,
+      mobileUsageSettings: mUsageSettings[0] ?? null,
       skills: sk,
       skillAssessments: assess,
       learningRecords: learn,

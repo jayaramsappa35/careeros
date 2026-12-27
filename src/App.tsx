@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeProvider } from './context/ThemeContext.tsx';
@@ -11,30 +11,6 @@ import { Layout } from './components/Layout.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { AuthGate } from './pages/AuthGate.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
-import { TimelinePage } from './pages/TimelinePage.tsx';
-import { AnalyticsPage } from './pages/AnalyticsPage.tsx';
-import { LearningPage } from './pages/LearningPage.tsx';
-import { SkillsPage } from './pages/SkillsPage.tsx';
-import { ProjectsPage } from './pages/ProjectsPage.tsx';
-import { ActivitiesPage } from './pages/ActivitiesPage.tsx';
-import { AchievementsPage } from './pages/AchievementsPage.tsx';
-import { OpportunitiesPage } from './pages/OpportunitiesPage.tsx';
-import { CommunicationPage } from './pages/CommunicationPage.tsx';
-import { NetworkingPage } from './pages/NetworkingPage.tsx';
-import { GoalsPage } from './pages/GoalsPage.tsx';
-import { KnowledgePage } from './pages/KnowledgePage.tsx';
-import { ResumesPage } from './pages/ResumesPage.tsx';
-import { AIAssistantPage } from './pages/AIAssistantPage.tsx';
-import { ProfilePage } from './pages/ProfilePage.tsx';
-import { DailyReviewPage } from './pages/DailyReviewPage.tsx';
-import { AccountabilityPage } from './pages/AccountabilityPage.tsx';
-import { ReportsPage } from './pages/ReportsPage.tsx';
-import { EvidencePage } from './pages/EvidencePage.tsx';
-import { TimeTrackerPage } from './pages/TimeTrackerPage.tsx';
-import { MobileUsagePage } from './pages/MobileUsagePage.tsx';
-import { MyDayPage } from './pages/MyDayPage.tsx';
-import { ProgressPage } from './pages/ProgressPage.tsx';
-import { PrivacySecurityPage } from './pages/PrivacySecurityPage.tsx';
 import {
   applyNativeSystemBars,
   attachNativeBackButton,
@@ -56,6 +32,31 @@ import { triggerInAppRescue } from './lib/nativeGuardian.ts';
 import { runThrottledNativeUsageAutoSync } from './lib/mobileUsage.ts';
 import { getIstNowParts } from './lib/timeTrackerUtils.ts';
 import { authFetch } from './lib/firebase.ts';
+
+const TimelinePage = lazy(() => import('./pages/TimelinePage.tsx').then((m) => ({ default: m.TimelinePage })));
+const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage.tsx').then((m) => ({ default: m.AnalyticsPage })));
+const LearningPage = lazy(() => import('./pages/LearningPage.tsx').then((m) => ({ default: m.LearningPage })));
+const SkillsPage = lazy(() => import('./pages/SkillsPage.tsx').then((m) => ({ default: m.SkillsPage })));
+const ProjectsPage = lazy(() => import('./pages/ProjectsPage.tsx').then((m) => ({ default: m.ProjectsPage })));
+const ActivitiesPage = lazy(() => import('./pages/ActivitiesPage.tsx').then((m) => ({ default: m.ActivitiesPage })));
+const AchievementsPage = lazy(() => import('./pages/AchievementsPage.tsx').then((m) => ({ default: m.AchievementsPage })));
+const OpportunitiesPage = lazy(() => import('./pages/OpportunitiesPage.tsx').then((m) => ({ default: m.OpportunitiesPage })));
+const CommunicationPage = lazy(() => import('./pages/CommunicationPage.tsx').then((m) => ({ default: m.CommunicationPage })));
+const NetworkingPage = lazy(() => import('./pages/NetworkingPage.tsx').then((m) => ({ default: m.NetworkingPage })));
+const GoalsPage = lazy(() => import('./pages/GoalsPage.tsx').then((m) => ({ default: m.GoalsPage })));
+const KnowledgePage = lazy(() => import('./pages/KnowledgePage.tsx').then((m) => ({ default: m.KnowledgePage })));
+const ResumesPage = lazy(() => import('./pages/ResumesPage.tsx').then((m) => ({ default: m.ResumesPage })));
+const AIAssistantPage = lazy(() => import('./pages/AIAssistantPage.tsx').then((m) => ({ default: m.AIAssistantPage })));
+const ProfilePage = lazy(() => import('./pages/ProfilePage.tsx').then((m) => ({ default: m.ProfilePage })));
+const DailyReviewPage = lazy(() => import('./pages/DailyReviewPage.tsx').then((m) => ({ default: m.DailyReviewPage })));
+const AccountabilityPage = lazy(() => import('./pages/AccountabilityPage.tsx').then((m) => ({ default: m.AccountabilityPage })));
+const ReportsPage = lazy(() => import('./pages/ReportsPage.tsx').then((m) => ({ default: m.ReportsPage })));
+const EvidencePage = lazy(() => import('./pages/EvidencePage.tsx').then((m) => ({ default: m.EvidencePage })));
+const TimeTrackerPage = lazy(() => import('./pages/TimeTrackerPage.tsx').then((m) => ({ default: m.TimeTrackerPage })));
+const MobileUsagePage = lazy(() => import('./pages/MobileUsagePage.tsx').then((m) => ({ default: m.MobileUsagePage })));
+const MyDayPage = lazy(() => import('./pages/MyDayPage.tsx').then((m) => ({ default: m.MyDayPage })));
+const ProgressPage = lazy(() => import('./pages/ProgressPage.tsx').then((m) => ({ default: m.ProgressPage })));
+const PrivacySecurityPage = lazy(() => import('./pages/PrivacySecurityPage.tsx').then((m) => ({ default: m.PrivacySecurityPage })));
 
 function NativeShellBridge() {
   const navigate = useNavigate();
@@ -200,6 +201,25 @@ function AppShell() {
       // Confirm this bundle rendered cleanly so the rollback guard keeps it active
       markLiveBundleHealthy().catch(() => {});
     }
+    const preloadKey = 'careeros_preload_reloaded';
+    try {
+      sessionStorage.removeItem(preloadKey);
+    } catch {
+      // ignore storage failure
+    }
+    const onPreloadError = () => {
+      try {
+        if (sessionStorage.getItem(preloadKey) === '1') return;
+        sessionStorage.setItem(preloadKey, '1');
+      } catch {
+        // ignore storage failure
+      }
+      window.location.reload();
+    };
+    window.addEventListener('vite:preloadError', onPreloadError);
+    return () => {
+      window.removeEventListener('vite:preloadError', onPreloadError);
+    };
   }, []);
 
   useEffect(() => {
@@ -273,9 +293,8 @@ function AppShell() {
       <div className="min-h-screen bg-[#0B0D0C] text-[#F4F6F4] flex items-center justify-center">
         <div className="flex flex-col items-center gap-3">
           <img
-            src="/src/assets/images/careeros_app_icon_1798127087840.jpg"
+            src="/pwa-192x192.png"
             alt="CareerOS"
-            referrerPolicy="no-referrer"
             className="w-12 h-12 rounded-2xl object-cover"
           />
           <span className="font-display text-sm font-semibold tracking-tight text-[#A4AEA6]">
@@ -296,37 +315,45 @@ function AppShell() {
         resetKey={`${location.pathname}${location.search}`}
         fallbackTitle="Unable to render this page"
       >
-        <Routes>
-          <Route path="/" element={<DashboardPage refreshKey={refreshKey} />} />
-          <Route path="/my-day" element={<MyDayPage onDataChanged={bump} />} />
-          <Route path="/goals" element={<GoalsPage onDataChanged={bump} />} />
-          <Route path="/progress" element={<ProgressPage refreshKey={refreshKey} onDataChanged={bump} />} />
-          <Route path="/privacy-security" element={<PrivacySecurityPage />} />
-          <Route path="/settings" element={<ProfilePage />} />
-          <Route path="/timeline" element={<TimelinePage refreshKey={refreshKey} />} />
-          <Route path="/analytics" element={<AnalyticsPage refreshKey={refreshKey} />} />
-          <Route path="/learning" element={<LearningPage onDataChanged={bump} />} />
-          <Route path="/curriculum" element={<Navigate to="/goals" replace />} />
-          <Route path="/lms" element={<Navigate to="/goals" replace />} />
-          <Route path="/skills" element={<SkillsPage onDataChanged={bump} />} />
-          <Route path="/projects" element={<ProjectsPage onDataChanged={bump} />} />
-          <Route path="/activities" element={<ActivitiesPage onDataChanged={bump} />} />
-          <Route path="/achievements" element={<AchievementsPage onDataChanged={bump} />} />
-          <Route path="/opportunities" element={<OpportunitiesPage onDataChanged={bump} />} />
-          <Route path="/communication" element={<CommunicationPage onDataChanged={bump} />} />
-          <Route path="/networking" element={<NetworkingPage onDataChanged={bump} />} />
-          <Route path="/time-tracker" element={<TimeTrackerPage onDataChanged={bump} />} />
-          <Route path="/mobile-usage" element={<MobileUsagePage onDataChanged={bump} />} />
-          <Route path="/knowledge" element={<KnowledgePage />} />
-          <Route path="/resumes" element={<ResumesPage />} />
-          <Route path="/daily-review" element={<DailyReviewPage onDataChanged={bump} />} />
-          <Route path="/accountability" element={<AccountabilityPage onDataChanged={bump} />} />
-          <Route path="/reports" element={<ReportsPage />} />
-          <Route path="/evidence" element={<EvidencePage onDataChanged={bump} />} />
-          <Route path="/ai-assistant" element={<AIAssistantPage />} />
-          <Route path="/profile" element={<ProfilePage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <Suspense
+          fallback={
+            <div className="min-h-[45vh] flex items-center justify-center">
+              <div className="text-xs font-medium text-[#8E9890]">Loading view…</div>
+            </div>
+          }
+        >
+          <Routes>
+            <Route path="/" element={<DashboardPage refreshKey={refreshKey} />} />
+            <Route path="/my-day" element={<MyDayPage onDataChanged={bump} />} />
+            <Route path="/goals" element={<GoalsPage onDataChanged={bump} />} />
+            <Route path="/progress" element={<ProgressPage refreshKey={refreshKey} onDataChanged={bump} />} />
+            <Route path="/privacy-security" element={<PrivacySecurityPage />} />
+            <Route path="/settings" element={<ProfilePage />} />
+            <Route path="/timeline" element={<TimelinePage refreshKey={refreshKey} />} />
+            <Route path="/analytics" element={<AnalyticsPage refreshKey={refreshKey} />} />
+            <Route path="/learning" element={<LearningPage onDataChanged={bump} />} />
+            <Route path="/curriculum" element={<Navigate to="/goals" replace />} />
+            <Route path="/lms" element={<Navigate to="/goals" replace />} />
+            <Route path="/skills" element={<SkillsPage onDataChanged={bump} />} />
+            <Route path="/projects" element={<ProjectsPage onDataChanged={bump} />} />
+            <Route path="/activities" element={<ActivitiesPage onDataChanged={bump} />} />
+            <Route path="/achievements" element={<AchievementsPage onDataChanged={bump} />} />
+            <Route path="/opportunities" element={<OpportunitiesPage onDataChanged={bump} />} />
+            <Route path="/communication" element={<CommunicationPage onDataChanged={bump} />} />
+            <Route path="/networking" element={<NetworkingPage onDataChanged={bump} />} />
+            <Route path="/time-tracker" element={<TimeTrackerPage onDataChanged={bump} />} />
+            <Route path="/mobile-usage" element={<MobileUsagePage onDataChanged={bump} />} />
+            <Route path="/knowledge" element={<KnowledgePage />} />
+            <Route path="/resumes" element={<ResumesPage />} />
+            <Route path="/daily-review" element={<DailyReviewPage onDataChanged={bump} />} />
+            <Route path="/accountability" element={<AccountabilityPage onDataChanged={bump} />} />
+            <Route path="/reports" element={<ReportsPage />} />
+            <Route path="/evidence" element={<EvidencePage onDataChanged={bump} />} />
+            <Route path="/ai-assistant" element={<AIAssistantPage />} />
+            <Route path="/profile" element={<ProfilePage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </ErrorBoundary>
       {otaReady && (
         <div className="fixed bottom-20 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-sm z-50 rounded-2xl bg-[#101412] text-[#F4F6F4] border border-[#B9FF62]/45 shadow-2xl px-4 py-3 flex items-center justify-between gap-3">

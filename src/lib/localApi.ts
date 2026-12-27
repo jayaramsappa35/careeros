@@ -1,6 +1,7 @@
 import { offlineDb } from './offlineDb.ts';
 import { handleLocalPersonalGoalsRequest } from './localPersonalGoalsApi.ts';
 import { handleLocalFeatureRoutes } from './localFeatureFallbacks.ts';
+import { getLocalIsoDate } from './dateUtils.ts';
 import type {
   AccountabilityRollup,
   AccountabilityRollupItem,
@@ -103,7 +104,7 @@ function nowIso(): string {
 }
 
 function todayStr(): string {
-  return new Date().toISOString().slice(0, 10);
+  return getLocalIsoDate();
 }
 
 function addDays(dateStr: string, delta: number): string {

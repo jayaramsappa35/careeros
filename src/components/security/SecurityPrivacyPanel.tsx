@@ -14,6 +14,7 @@ import { authFetch } from '../../lib/firebase.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useToast } from '../../context/ToastContext.tsx';
 import { getOrCreateDeviceSessionKey } from '../../lib/securityClient.ts';
+import { getLocalIsoDate } from '../../lib/dateUtils.ts';
 import {
   ConfirmModal,
   DangerButton,
@@ -225,7 +226,7 @@ export function SecurityPrivacyPanel() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `careeros-encrypted-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `careeros-encrypted-backup-${getLocalIsoDate()}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();

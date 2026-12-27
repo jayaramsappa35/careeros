@@ -931,7 +931,7 @@ personalGoalsRouter.post('/personal-goals/concepts/:id/verify', async (req: Auth
       practiceNote: d.practiceNote,
     });
 
-    const tomorrow = new Date();
+    const tomorrow = new Date(`${getTodayInTimezone('Asia/Kolkata')}T12:00:00Z`);
     tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
     const revDate = resultingStatus === 'Revision Due' ? tomorrow.toISOString().slice(0, 10) : '';
 

@@ -1,8 +1,10 @@
+import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
+import { and, eq } from 'drizzle-orm';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
-import { users, profiles } from '../db/schema.ts';
+import { users, profiles, userSessions } from '../db/schema.ts';
 
 export interface AuthRequest extends Request {
   user?: DecodedIdToken;
@@ -53,6 +55,30 @@ export const requireAuth = async (
         fullName: decoded.name ?? '',
       })
       .onConflictDoNothing({ target: profiles.userId });
+
+    const rawSessionHeader = req.headers['x-careeros-session'];
+    const sessionKey = typeof rawSessionHeader === 'string' ? rawSessionHeader.trim() : '';
+    if (sessionKey.length >= 16) {
+      const sessionKeyHash = crypto.createHash('sha256').update(sessionKey).digest('hex');
+      const [sessionRow] = await db
+        .select({ isRevoked: userSessions.isRevoked })
+        .from(userSessions)
+        .where(
+          and(
+            eq(userSessions.userId, userRow.id),
+            eq(userSessions.sessionKeyHash, sessionKeyHash),
+          ),
+        )
+        .limit(1);
+
+      if (sessionRow?.isRevoked) {
+        res.status(401).json({
+          revoked: true,
+          error: 'This device session has been revoked.',
+        });
+        return;
+      }
+    }
 
     req.user = decoded;
     req.dbUserId = userRow.id;
