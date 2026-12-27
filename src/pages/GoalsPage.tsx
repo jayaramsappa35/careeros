@@ -9,6 +9,7 @@ import {
   BarChart3,
   BookOpen,
   CalendarClock,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -77,6 +78,13 @@ import {
   GoalReviewsTab,
 } from '../components/goals/GoalDailyViews.tsx';
 import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
+import { RoadmapSkillBreakdown } from '../components/goals/RoadmapSkillBreakdown.tsx';
+import {
+  getConceptSkillStats,
+  getStageSkillBreakdown,
+  subtopicCheckKey,
+} from '../lib/skillProgress.ts';
+import { getDeepPracticeGuide } from '../data/personalGoals/deepPractice.ts';
 import { handleLocalPersonalGoalsRequest } from '../lib/localPersonalGoalsApi.ts';
 
 function normalizePgState(raw: Partial<PersonalGoalsState> | null | undefined): PersonalGoalsState {
@@ -134,6 +142,7 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const [selectedGoalId, setSelectedGoalId] = useState<string>('');
   const [expandedStageId, setExpandedStageId] = useState<string>('');
   const [selectedConceptId, setSelectedConceptId] = useState<string | null>(null);
+  const [expandedSkillConceptIds, setExpandedSkillConceptIds] = useState<Record<string, boolean>>({});
 
   // Add / edit stage & concept modals
   const [addStageOpen, setAddStageOpen] = useState(false);
@@ -434,6 +443,58 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
       toast.success('Concept updated.');
     }
     await loadAll();
+    onDataChanged();
+  };
+
+  const handleToggleSubtopicSkill = async (concept: GoalConceptRecord, idx: number) => {
+    const key = subtopicCheckKey(idx);
+    const prevChecks =
+      concept.dsaStats?.milestoneChecks && typeof concept.dsaStats.milestoneChecks === 'object'
+        ? concept.dsaStats.milestoneChecks
+        : {};
+    const nextVal = !prevChecks[key];
+    const nextChecks = { ...prevChecks, [key]: nextVal };
+    const nextStatus: ConceptStatus =
+      nextVal && concept.status === 'Not Started' ? 'In Progress' : concept.status;
+
+    setPgState((prev) =>
+      prev
+        ? {
+            ...prev,
+            concepts: prev.concepts.map((item) =>
+              item.id === concept.id
+                ? {
+                    ...item,
+                    status: nextStatus,
+                    dsaStats: { ...(item.dsaStats || {}), milestoneChecks: nextChecks },
+                  }
+                : item,
+            ),
+          }
+        : prev,
+    );
+
+    const patch: Record<string, unknown> = {
+      dsaStats: { ...(concept.dsaStats || {}), milestoneChecks: nextChecks },
+    };
+    if (nextStatus !== concept.status) {
+      patch.status = nextStatus;
+    }
+
+    const path = `/api/v1/personal-goals/concepts/${encodeURIComponent(concept.id)}`;
+    const res = await authFetch(path, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) {
+      toast.error('Could not save skill progress.');
+      await loadAll();
+      return;
+    }
+    if (res.headers.get('x-careeros-source') === 'local-db') {
+      await enqueuePgMutation(userId, { method: 'PATCH', path, body: patch, label: 'Skill check' });
+    }
     onDataChanged();
   };
 
@@ -1502,6 +1563,27 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                 </SurfaceCard>
               )}
 
+              {activeRoadmapGoal && (
+                <RoadmapSkillBreakdown
+                  goal={activeRoadmapGoal}
+                  stages={selectedGoalStages}
+                  concepts={concepts}
+                  activeStatusFilter={roadmapStatusFilter}
+                  onSelectStatusFilter={(nextStatus) => setRoadmapStatusFilter(nextStatus)}
+                  expandedStageId={expandedStageId}
+                  onJumpToStage={(stageId) => {
+                    setExpandAllStages(false);
+                    setExpandedStageId(stageId);
+                    setTimeout(() => {
+                      document.getElementById(`roadmap-stage-${stageId}`)?.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'start',
+                      });
+                    }, 60);
+                  }}
+                />
+              )}
+
               {activeRoadmapGoal && (() => {
                 const isFiltering =
                   Boolean(roadmapQuery.trim()) ||
@@ -1689,11 +1771,9 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                     }
 
                     return visibleStages.map(({ stage, stageIdx, allStageConcepts, stConcepts }) => {
-                    const doneCount = allStageConcepts.filter((c) => c.status === 'Completed').length;
-                    const stagePct =
-                      allStageConcepts.length > 0
-                        ? Math.round((doneCount / allStageConcepts.length) * 100)
-                        : 0;
+                    const stStats = getStageSkillBreakdown(stage, allStageConcepts);
+                    const doneCount = stStats.conceptsDone;
+                    const stagePct = stStats.conceptsPct;
                     const isOpen =
                       expandAllStages ||
                       expandedStageId === stage.id ||
@@ -1744,9 +1824,16 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                             </div>
                           </button>
                           <div className="flex items-center justify-between sm:justify-end gap-1 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#EAEEE9] dark:border-[#202621]">
-                            <span className="text-sm font-semibold tabular-nums text-[#556157] dark:text-[#A4AEA6] mr-2">
-                              {doneCount}/{allStageConcepts.length} done
-                            </span>
+                            <div className="text-right mr-2">
+                              <div className="text-sm font-semibold tabular-nums text-[#556157] dark:text-[#A4AEA6]">
+                                {doneCount}/{allStageConcepts.length} done
+                              </div>
+                              {stStats.skillsTotal > 0 && (
+                                <div className="text-[11px] font-medium tabular-nums text-[#1D4ED8] dark:text-[#93C5FD]">
+                                  {stStats.skillsChecked}/{stStats.skillsTotal} skills
+                                </div>
+                              )}
+                            </div>
                             <div className="flex items-center gap-0.5">
                               <button
                                 type="button"
@@ -1795,98 +1882,212 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                             {stConcepts.map((c) => {
                               const fullIdx = allStageConcepts.findIndex((item) => item.id === c.id);
                               const canReorder = !q && roadmapStatusFilter === 'All' && roadmapTypeFilter === 'all';
+                              const skStats = getConceptSkillStats(c);
+                              const skillsOpen = Boolean(expandedSkillConceptIds[c.id]);
+                              const subtopics = Array.isArray(c.smallerConcepts) ? c.smallerConcepts : [];
                               return (
                                 <div
                                   key={c.id}
-                                  className="rounded-xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                                  className="rounded-xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] p-5 sm:p-6 space-y-4"
                                 >
-                                  <div className="space-y-2 min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-2.5">
-                                      <span className="text-[17px] sm:text-lg font-semibold leading-snug">{c.title}</span>
-                                      <span className="inline-flex items-center gap-1.5 text-sm font-semibold">
-                                        <span className={`w-2.5 h-2.5 rounded-full ${conceptDotClass(c.status)}`} />
-                                        <span className={conceptStatusClass(c.status)}>{c.status}</span>
-                                      </span>
-                                    </div>
-                                    <p className="text-[15px] leading-relaxed text-[#556157] dark:text-[#A4AEA6]">
-                                      Outcome: {c.expectedOutcome}
-                                    </p>
-                                    {(c.conceptKey.startsWith('ai-p-') ||
-                                      c.conceptKey.startsWith('fs-cp-') ||
-                                      c.conceptKey.startsWith('ai-rp-') ||
-                                      (c.prerequisites && c.prerequisites.length > 0) ||
-                                      c.evidenceUrl ||
-                                      c.learningNotes?.whatILearned?.trim()) && (
-                                      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs font-medium text-[#58635A] dark:text-[#9AA39C] pt-0.5">
-                                        {(c.conceptKey.startsWith('ai-p-') || c.conceptKey.startsWith('fs-cp-')) && (() => {
-                                          const totalM = Math.max(1, (c.exercises || []).length);
-                                          const doneM = Object.values(c.dsaStats?.milestoneChecks || {}).filter(Boolean).length;
-                                          return (
-                                            <span className="text-[#3E6E00] dark:text-[#B9FF62] font-semibold">
-                                              {c.conceptKey.startsWith('fs-cp-') ? 'Checkpoint' : 'Project'} Milestones: {doneM}/{totalM}
-                                            </span>
-                                          );
-                                        })()}
-                                        {c.conceptKey.startsWith('ai-rp-') && (() => {
-                                          const pt = c.dsaStats?.paperTracking;
-                                          const phases = [pt?.read, pt?.understood, pt?.implemented].filter(Boolean).length;
-                                          return (
-                                            <span className="text-[#3E6E00] dark:text-[#B9FF62] font-semibold">
-                                              Paper Study: {phases}/3 phases
-                                            </span>
-                                          );
-                                        })()}
-                                        {c.evidenceUrl && (
-                                          <span className="inline-flex items-center gap-1 text-[#3E6E00] dark:text-[#B9FF62]">
-                                            <GitBranch className="w-3.5 h-3.5" />
-                                            <span>Repo/Link attached</span>
-                                          </span>
-                                        )}
-                                        {Array.isArray(c.prerequisites) && c.prerequisites.length > 0 && (
-                                          <span>Prereqs: {c.prerequisites.slice(0, 2).join(', ')}{c.prerequisites.length > 2 ? ` +${c.prerequisites.length - 2}` : ''}</span>
-                                        )}
-                                        {c.learningNotes?.whatILearned?.trim() && (
-                                          <span>Notes saved</span>
-                                        )}
+                                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                    <div className="space-y-2 min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-center gap-2.5">
+                                        <span className="text-[17px] sm:text-lg font-semibold leading-snug">{c.title}</span>
+                                        <span className="inline-flex items-center gap-1.5 text-sm font-semibold">
+                                          <span className={`w-2.5 h-2.5 rounded-full ${conceptDotClass(c.status)}`} />
+                                          <span className={conceptStatusClass(c.status)}>{c.status}</span>
+                                        </span>
                                       </div>
-                                    )}
-                                  </div>
-                                  <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-2.5 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#EAEEE9] dark:border-[#202621]">
-                                    <div className="flex items-center gap-1.5">
-                                      {canReorder && (
-                                        <div className="flex items-center gap-0.5">
+                                      <p className="text-[15px] leading-relaxed text-[#556157] dark:text-[#A4AEA6]">
+                                        Outcome: {c.expectedOutcome}
+                                      </p>
+                                      {skStats.total > 0 && (
+                                        <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
                                           <button
                                             type="button"
-                                            disabled={fullIdx <= 0}
-                                            onClick={() => handleMoveConcept(allStageConcepts, fullIdx, -1)}
-                                            aria-label={`Move ${c.title} up`}
-                                            className="min-w-[42px] min-h-[42px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] hover:text-[#4B8200] dark:hover:text-[#B9FF62] disabled:opacity-30 cursor-pointer"
+                                            onClick={() =>
+                                              setExpandedSkillConceptIds((prev) => ({
+                                                ...prev,
+                                                [c.id]: !prev[c.id],
+                                              }))
+                                            }
+                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#D7E2D3] dark:border-[#2A332B] bg-[#F4F6F3] dark:bg-[#0E110F] text-xs font-semibold text-[#1D4ED8] dark:text-[#93C5FD] hover:border-[#3B82F6]/60 cursor-pointer tabular-nums"
                                           >
-                                            <ArrowUp className="w-4 h-4" />
+                                            {skillsOpen ? (
+                                              <ChevronDown className="w-3.5 h-3.5" />
+                                            ) : (
+                                              <ChevronRight className="w-3.5 h-3.5" />
+                                            )}
+                                            <span>
+                                              Skills: {skStats.checked}/{skStats.total} ({skStats.pct}%)
+                                            </span>
                                           </button>
-                                          <button
-                                            type="button"
-                                            disabled={fullIdx >= allStageConcepts.length - 1}
-                                            onClick={() => handleMoveConcept(allStageConcepts, fullIdx, 1)}
-                                            aria-label={`Move ${c.title} down`}
-                                            className="min-w-[42px] min-h-[42px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] hover:text-[#4B8200] dark:hover:text-[#B9FF62] disabled:opacity-30 cursor-pointer"
-                                          >
-                                            <ArrowDown className="w-4 h-4" />
-                                          </button>
+                                          <div className="w-28 h-1.5 rounded-full bg-[#EAEEE9] dark:bg-[#232924] overflow-hidden">
+                                            <div
+                                              className="h-full rounded-full bg-[#3B82F6] transition-all duration-300"
+                                              style={{ width: `${skStats.pct}%` }}
+                                            />
+                                          </div>
                                         </div>
                                       )}
-                                      <span className="text-sm font-semibold text-[#58635A] dark:text-[#9AA39C] tabular-nums px-1">
-                                        {c.actualMinutes}m
-                                      </span>
+                                      {(c.conceptKey.startsWith('ai-p-') ||
+                                        c.conceptKey.startsWith('fs-cp-') ||
+                                        c.conceptKey.startsWith('ai-rp-') ||
+                                        (c.prerequisites && c.prerequisites.length > 0) ||
+                                        c.evidenceUrl ||
+                                        c.learningNotes?.whatILearned?.trim()) && (
+                                        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs font-medium text-[#58635A] dark:text-[#9AA39C] pt-0.5">
+                                          {(c.conceptKey.startsWith('ai-p-') || c.conceptKey.startsWith('fs-cp-')) && (() => {
+                                            const totalM = Math.max(1, (c.exercises || []).length);
+                                            const doneM = Object.entries(c.dsaStats?.milestoneChecks || {}).filter(
+                                              ([k, v]) => !k.startsWith('sub:') && Boolean(v),
+                                            ).length;
+                                            return (
+                                              <span className="text-[#3E6E00] dark:text-[#B9FF62] font-semibold">
+                                                {c.conceptKey.startsWith('fs-cp-') ? 'Checkpoint' : 'Project'} Milestones: {doneM}/{totalM}
+                                              </span>
+                                            );
+                                          })()}
+                                          {c.conceptKey.startsWith('ai-rp-') && (() => {
+                                            const pt = c.dsaStats?.paperTracking;
+                                            const phases = [pt?.read, pt?.understood, pt?.implemented].filter(Boolean).length;
+                                            return (
+                                              <span className="text-[#3E6E00] dark:text-[#B9FF62] font-semibold">
+                                                Paper Study: {phases}/3 phases
+                                              </span>
+                                            );
+                                          })()}
+                                          {c.evidenceUrl && (
+                                            <span className="inline-flex items-center gap-1 text-[#3E6E00] dark:text-[#B9FF62]">
+                                              <GitBranch className="w-3.5 h-3.5" />
+                                              <span>Repo/Link attached</span>
+                                            </span>
+                                          )}
+                                          {Array.isArray(c.prerequisites) && c.prerequisites.length > 0 && (
+                                            <span>Prereqs: {c.prerequisites.slice(0, 2).join(', ')}{c.prerequisites.length > 2 ? ` +${c.prerequisites.length - 2}` : ''}</span>
+                                          )}
+                                          {c.learningNotes?.whatILearned?.trim() && (
+                                            <span>Notes saved</span>
+                                          )}
+                                        </div>
+                                      )}
                                     </div>
-                                    <PrimaryButton
-                                      type="button"
-                                      onClick={() => setSelectedConceptId(c.id)}
-                                      className="w-full sm:w-auto min-h-[46px]"
-                                    >
-                                      Open / Done
-                                    </PrimaryButton>
+                                    <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-2.5 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#EAEEE9] dark:border-[#202621]">
+                                      <div className="flex items-center gap-1.5">
+                                        {canReorder && (
+                                          <div className="flex items-center gap-0.5">
+                                            <button
+                                              type="button"
+                                              disabled={fullIdx <= 0}
+                                              onClick={() => handleMoveConcept(allStageConcepts, fullIdx, -1)}
+                                              aria-label={`Move ${c.title} up`}
+                                              className="min-w-[42px] min-h-[42px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] hover:text-[#4B8200] dark:hover:text-[#B9FF62] disabled:opacity-30 cursor-pointer"
+                                            >
+                                              <ArrowUp className="w-4 h-4" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={fullIdx >= allStageConcepts.length - 1}
+                                              onClick={() => handleMoveConcept(allStageConcepts, fullIdx, 1)}
+                                              aria-label={`Move ${c.title} down`}
+                                              className="min-w-[42px] min-h-[42px] inline-flex items-center justify-center rounded-xl text-[#6E7A70] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] hover:text-[#4B8200] dark:hover:text-[#B9FF62] disabled:opacity-30 cursor-pointer"
+                                            >
+                                              <ArrowDown className="w-4 h-4" />
+                                            </button>
+                                          </div>
+                                        )}
+                                        <span className="text-sm font-semibold text-[#58635A] dark:text-[#9AA39C] tabular-nums px-1">
+                                          {c.actualMinutes}m
+                                        </span>
+                                      </div>
+                                      <PrimaryButton
+                                        type="button"
+                                        onClick={() => setSelectedConceptId(c.id)}
+                                        className="w-full sm:w-auto min-h-[46px]"
+                                      >
+                                        Open / Done
+                                      </PrimaryButton>
+                                    </div>
                                   </div>
+
+                                  {skillsOpen && subtopics.length > 0 && (() => {
+                                    const guide = getDeepPracticeGuide(
+                                      c.conceptKey,
+                                      activeRoadmapGoal?.goalKey || '',
+                                      c.title,
+                                    );
+                                    return (
+                                      <div className="pt-3 border-t border-[#EAEEE9] dark:border-[#202621] space-y-3.5">
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                          {subtopics.map((topic, tIdx) => {
+                                            const checked = Boolean(skStats.checkedMap[subtopicCheckKey(tIdx)]);
+                                            return (
+                                              <button
+                                                key={tIdx}
+                                                type="button"
+                                                onClick={() => handleToggleSubtopicSkill(c, tIdx)}
+                                                className={`text-left flex items-start gap-2.5 px-3 py-2 rounded-lg border text-xs sm:text-sm transition cursor-pointer ${
+                                                  checked
+                                                    ? 'border-[#6EA900]/50 bg-[#B9FF62]/10 text-[#2F5700] dark:text-[#D9FFAD]'
+                                                    : 'border-[#E2E7E1] dark:border-[#232924] bg-[#FAFBF9] dark:bg-[#0E110F] text-[#2C352E] dark:text-[#DCE4DD] hover:border-[#6EA900]/50'
+                                                }`}
+                                              >
+                                                <span
+                                                  className={`mt-0.5 w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
+                                                    checked
+                                                      ? 'bg-[#B9FF62] border-[#6EA900] text-[#0B0D0C]'
+                                                      : 'border-[#C9D2C8] dark:border-[#343E36]'
+                                                  }`}
+                                                >
+                                                  {checked && <Check className="w-3 h-3" />}
+                                                </span>
+                                                <span className={checked ? 'line-through opacity-80' : ''}>{topic}</span>
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+
+                                        {guide.keyParts && guide.keyParts.length > 0 && (
+                                          <div className="rounded-xl border border-[#E2E7E1] dark:border-[#232924] bg-[#FAFBF9] dark:bg-[#0E110F] p-3.5 space-y-2.5">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                              <span className="text-[11px] font-bold uppercase tracking-wider text-[#3E6E00] dark:text-[#B9FF62]">
+                                                Important Parts Breakdown ({guide.keyParts.length})
+                                              </span>
+                                              <button
+                                                type="button"
+                                                onClick={() => setSelectedConceptId(c.id)}
+                                                className="text-xs font-semibold text-[#1D4ED8] dark:text-[#93C5FD] hover:underline cursor-pointer"
+                                              >
+                                                View full code, cheat sheet &amp; interview Qs →
+                                              </button>
+                                            </div>
+                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                              {guide.keyParts.map((kp, kIdx) => (
+                                                <div
+                                                  key={kIdx}
+                                                  className="rounded-lg bg-white dark:bg-[#141715] border border-[#EAEEE9] dark:border-[#202621] p-2.5 text-xs leading-relaxed"
+                                                >
+                                                  <div className="font-bold text-[#1F2721] dark:text-[#E8EDE9]">
+                                                    {kp.label}
+                                                  </div>
+                                                  <div className="text-[#4D584F] dark:text-[#B8C2BA] mt-0.5">
+                                                    {kp.detail}
+                                                  </div>
+                                                </div>
+                                              ))}
+                                            </div>
+                                            {guide.cheatSheet && guide.cheatSheet.length > 0 && (
+                                              <div className="text-xs text-[#2F5700] dark:text-[#D9FFAD] bg-[#B9FF62]/10 border border-[#6EA900]/30 rounded-lg px-3 py-2">
+                                                <span className="font-bold">Key rule: </span>
+                                                {guide.cheatSheet[0]}
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                                 </div>
                               );
                             })}

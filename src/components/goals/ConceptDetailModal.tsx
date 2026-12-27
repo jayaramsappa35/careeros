@@ -30,6 +30,7 @@ import type {
 } from '../../types/personalGoals.ts';
 import { getDeepPracticeGuide } from '../../data/personalGoals/deepPractice.ts';
 import { getGoalAssessmentProfile } from '../../lib/personalGoalsEngine.ts';
+import { subtopicCheckKey } from '../../lib/skillProgress.ts';
 import { getLocalIsoDate } from '../../lib/dateUtils.ts';
 import {
   Field,
@@ -990,23 +991,103 @@ export function ConceptDetailModal({
             </div>
           )}
 
-          {concept.smallerConcepts.length > 0 && (
-            <div className="space-y-2.5">
-              <div className="text-sm font-semibold uppercase tracking-wide text-[#556157] dark:text-[#96A198]">
-                What I Need to Learn
+          {concept.smallerConcepts.length > 0 && (() => {
+            const subCheckedCount = concept.smallerConcepts.filter((_, i) =>
+              Boolean(milestoneChecks[subtopicCheckKey(i)]),
+            ).length;
+            const subPct = Math.round((subCheckedCount / concept.smallerConcepts.length) * 100);
+            const saveSubChecks = (nextChecks: Record<string, boolean>, advanceStatus = false) => {
+              setMilestoneChecks(nextChecks);
+              run(() =>
+                onPatchConcept(concept.id, {
+                  dsaStats: { ...(concept.dsaStats || {}), milestoneChecks: nextChecks },
+                  ...(advanceStatus && concept.status === 'Not Started'
+                    ? { status: 'In Progress' }
+                    : {}),
+                }),
+              );
+            };
+            return (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-semibold uppercase tracking-wide text-[#556157] dark:text-[#96A198]">
+                    Interactive Skill Checklist · {subCheckedCount}/{concept.smallerConcepts.length} ({subPct}%)
+                  </div>
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    <button
+                      type="button"
+                      disabled={busy || subCheckedCount === concept.smallerConcepts.length}
+                      onClick={() => {
+                        const nextChecks = { ...milestoneChecks };
+                        concept.smallerConcepts.forEach((_, idx) => {
+                          nextChecks[subtopicCheckKey(idx)] = true;
+                        });
+                        saveSubChecks(nextChecks, true);
+                      }}
+                      className="text-[#3E6E00] dark:text-[#B9FF62] hover:underline disabled:opacity-40 cursor-pointer"
+                    >
+                      Mark all
+                    </button>
+                    <span className="opacity-40">·</span>
+                    <button
+                      type="button"
+                      disabled={busy || subCheckedCount === 0}
+                      onClick={() => {
+                        const nextChecks = { ...milestoneChecks };
+                        concept.smallerConcepts.forEach((_, idx) => {
+                          nextChecks[subtopicCheckKey(idx)] = false;
+                        });
+                        saveSubChecks(nextChecks, false);
+                      }}
+                      className="text-[#58635A] dark:text-[#9AA39C] hover:underline disabled:opacity-40 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <div className="h-2 rounded-full bg-[#EAEEE9] dark:bg-[#232924] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#3B82F6] transition-all duration-300"
+                    style={{ width: `${subPct}%` }}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {concept.smallerConcepts.map((sc, i) => {
+                    const key = subtopicCheckKey(i);
+                    const checked = Boolean(milestoneChecks[key]);
+                    return (
+                      <button
+                        key={i}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          const nextVal = !checked;
+                          const nextChecks = { ...milestoneChecks, [key]: nextVal };
+                          saveSubChecks(nextChecks, nextVal);
+                        }}
+                        className={`text-left flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl border text-[15px] transition cursor-pointer ${
+                          checked
+                            ? 'border-[#6EA900]/50 bg-[#B9FF62]/10 text-[#2F5700] dark:text-[#D9FFAD]'
+                            : 'border-[#E2E7E1] dark:border-[#232924] bg-[#EEF2ED]/70 dark:bg-[#1B201C] text-[#2C352E] dark:text-[#DCE4DD] hover:border-[#6EA900]/50'
+                        }`}
+                      >
+                        <span
+                          className={`mt-0.5 w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
+                            checked
+                              ? 'bg-[#B9FF62] border-[#6EA900] text-[#0B0D0C]'
+                              : 'border-[#C9D2C8] dark:border-[#343E36]'
+                          }`}
+                        >
+                          {checked && <Check className="w-3 h-3" />}
+                        </span>
+                        <span className={checked ? 'line-through opacity-80' : ''}>{sc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {concept.smallerConcepts.map((sc, i) => (
-                  <span
-                    key={i}
-                    className="px-3.5 py-2 rounded-lg text-[15px] bg-[#EEF2ED] dark:bg-[#1B201C] text-[#2C352E] dark:text-[#DCE4DD]"
-                  >
-                    {sc}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* ── FROM-SCRATCH PROJECT MILESTONE & GITHUB TRACKER ────────── */}
           {isProjectConcept && (
@@ -1266,18 +1347,54 @@ export function ConceptDetailModal({
             </div>
           )}
 
-          {/* ── DEEP PRACTICE GUIDE (C++ Code, Dry Run, Edge Cases, Speaking Drill) ── */}
+          {/* ── DEEP PRACTICE GUIDE (All Important Parts, Cheat Sheet, Code, Walkthrough, Interview, Mini-Build) ── */}
           {(() => {
             const guide = getDeepPracticeGuide(concept.conceptKey, goalKey, concept.title);
             return (
-              <div className="rounded-xl border border-[#E2E7E1] dark:border-[#232924] bg-[#FAFBF9] dark:bg-[#101311] p-5 space-y-4">
+              <div className="rounded-xl border border-[#E2E7E1] dark:border-[#232924] bg-[#FAFBF9] dark:bg-[#101311] p-5 space-y-5">
                 <div className="text-sm font-bold uppercase tracking-wide text-[#4B8200] dark:text-[#B9FF62]">
                   {isComm
                     ? 'Speaking Drill & Delivery Cue'
                     : isDsa
                     ? 'Reference C++ Code, Dry Run & Edge Cases'
-                    : 'Code Pattern, Walkthrough & Edge Cases'}
+                    : 'All Important Parts · Reference Guide & Walkthrough'}
                 </div>
+
+                {guide.keyParts && guide.keyParts.length > 0 && (
+                  <div className="space-y-2.5">
+                    <div className="font-semibold text-sm uppercase tracking-wide text-[#556157] dark:text-[#96A198]">
+                      Important Parts &amp; Key Breakdown ({guide.keyParts.length})
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {guide.keyParts.map((kp, i) => (
+                        <div
+                          key={i}
+                          className="rounded-xl border border-[#E2E7E1] dark:border-[#232924] bg-white dark:bg-[#141715] p-3.5 space-y-1"
+                        >
+                          <div className="text-sm font-bold text-[#1F2721] dark:text-[#E8EDE9]">
+                            {kp.label}
+                          </div>
+                          <p className="text-sm leading-relaxed text-[#4D584F] dark:text-[#B8C2BA]">
+                            {kp.detail}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {guide.cheatSheet && guide.cheatSheet.length > 0 && (
+                  <div className="rounded-xl border border-[#6EA900]/35 bg-[#B9FF62]/8 p-4 space-y-2">
+                    <div className="font-semibold text-xs uppercase tracking-wider text-[#3E6E00] dark:text-[#B9FF62]">
+                      Key Rules, Formulas &amp; Commands Cheat Sheet
+                    </div>
+                    <ul className="space-y-1.5 text-sm leading-relaxed text-[#2C352E] dark:text-[#DCE4DD]">
+                      {guide.cheatSheet.map((item, i) => (
+                        <li key={i}>• {item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 {guide.speakingPrompt && (
                   <div className="space-y-3">
@@ -1352,6 +1469,33 @@ export function ConceptDetailModal({
                     </div>
                   )}
                 </div>
+
+                {(guide.interviewPoints?.length || guide.miniProjectIdea) && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-[#E2E7E1] dark:border-[#232924]">
+                    {guide.interviewPoints && guide.interviewPoints.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="font-semibold text-sm uppercase tracking-wide text-[#1D4ED8] dark:text-[#93C5FD]">
+                          Interview Questions &amp; Checks
+                        </div>
+                        <ul className="space-y-1.5 text-sm leading-relaxed text-[#4D584F] dark:text-[#B8C2BA]">
+                          {guide.interviewPoints.map((ip, i) => (
+                            <li key={i}>• {ip}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {guide.miniProjectIdea && (
+                      <div className="rounded-xl border border-[#E2E7E1] dark:border-[#232924] bg-white dark:bg-[#141715] p-3.5 space-y-1.5">
+                        <div className="font-semibold text-xs uppercase tracking-wider text-[#3E6E00] dark:text-[#B9FF62]">
+                          Proof-of-Work Mini-Build
+                        </div>
+                        <p className="text-sm leading-relaxed text-[#2C352E] dark:text-[#DCE4DD]">
+                          {guide.miniProjectIdea}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })()}

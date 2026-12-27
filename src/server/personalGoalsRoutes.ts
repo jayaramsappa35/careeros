@@ -95,7 +95,7 @@ function serializeConcept(row: typeof goalConcepts.$inferSelect): GoalConceptRec
   };
 }
 
-const CURRENT_GOAL_SEED_VERSION = 4;
+const CURRENT_GOAL_SEED_VERSION = 5;
 
 const STATUS_RANK: Record<string, number> = {
   'Not Started': 0,
@@ -504,19 +504,20 @@ async function ensurePersonalGoalsSeeded(userId: string): Promise<void> {
 
   const prevSeedVersion = profileRow?.goalSeedVersion ?? 0;
   const aiGoalRow = byKey.get('goal-ai-engineer');
-  if (aiGoalRow && prevSeedVersion < 4) {
+  if (aiGoalRow && prevSeedVersion < 5) {
     await syncGoalRoadmapFromTemplatePg(userId, aiGoalRow, GOAL_AI_ENGINEER_ROADMAP, {
       legacyDescriptions: [
         'Develop the knowledge and practical skills needed to build, evaluate, and deploy real AI applications.',
         'Complete 17-stage AI Engineering curriculum covering Python/Data Science, ML/DL math, LLM internals, Transformers, Prompt/Context Engineering, RAG, Fine-tuning & RL alignment, LLM Inference Engineering, Agents, Evals & Security, AI System Design, Tools, From-Scratch Builds, and Research Papers.',
+        'Complete 17-stage AI Engineering curriculum covering Python/Data Science, ML/DL math, LLM internals, Transformers, Pre-trained Models & APIs, Prompt/Context Engineering, RAG & Vector DBs, Fine-tuning & RL alignment, LLM Inference Engineering, Agents, Multimodal AI, Evals/Safety/Security, AI System Design, Tools, From-Scratch Builds, and Research Papers.',
       ],
       legacyKeyMap: LEGACY_AI_CONCEPT_KEY_MAP,
-      pruneUntouched: prevSeedVersion < 2,
+      pruneUntouched: prevSeedVersion < 5,
     });
   }
 
   const fsGoalRow = byKey.get('goal-fullstack-dev');
-  if (fsGoalRow && prevSeedVersion < 4) {
+  if (fsGoalRow && prevSeedVersion < 5) {
     await syncGoalRoadmapFromTemplatePg(userId, fsGoalRow, GOAL_FULLSTACK_ROADMAP, {
       legacyDescriptions: [
         'Independently build complete, professional web applications using the MERN stack and essential web technologies.',

@@ -1,10 +1,26 @@
+import { AI_GUIDES_PART1 } from './guides/aiGuidesPart1.ts';
+import { AI_GUIDES_PART2 } from './guides/aiGuidesPart2.ts';
+import { AI_GUIDES_PART3 } from './guides/aiGuidesPart3.ts';
+import { AI_GUIDES_PART4 } from './guides/aiGuidesPart4.ts';
+import { FS_GUIDES_PART1 } from './guides/fsGuidesPart1.ts';
+import { FS_GUIDES_PART2 } from './guides/fsGuidesPart2.ts';
+
+export interface GuideKeyPart {
+  label: string;
+  detail: string;
+}
+
 export interface DeepPracticeGuide {
+  keyParts?: GuideKeyPart[];
+  cheatSheet?: string[];
   codeLabel?: string;
   codeSnippet?: string;
   timeComplexity?: string;
   spaceComplexity?: string;
   dryRunSteps?: string[];
   edgeCases?: string[];
+  interviewPoints?: string[];
+  miniProjectIdea?: string;
   speakingPrompt?: string;
   targetVocab?: string[];
   deliveryCue?: string;
@@ -12,6 +28,12 @@ export interface DeepPracticeGuide {
 }
 
 const SPECIFIC_GUIDES: Record<string, DeepPracticeGuide> = {
+  ...AI_GUIDES_PART1,
+  ...AI_GUIDES_PART2,
+  ...AI_GUIDES_PART3,
+  ...AI_GUIDES_PART4,
+  ...FS_GUIDES_PART1,
+  ...FS_GUIDES_PART2,
   // ── DSA C++ Code, Dry Runs & Edge Cases ────────────────────────────────────
   'dsa-c-cpp-stl': {
     codeLabel: 'C++ STL Frequency Sort Pattern',
@@ -253,44 +275,6 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
       'Opposite direction -> -1.0',
     ],
     edgeCases: ['Zero-length vector guard avoids NaN', 'Verify both arrays share identical dimension'],
-  },
-  'fs-c-js-async': {
-    codeLabel: 'Parallel Fetch with Error Handling & res.ok Check',
-    codeSnippet: `async function loadDashboard(signal: AbortSignal) {
-  const [userRes, goalsRes] = await Promise.all([
-    fetch('/api/v1/profile', { signal }),
-    fetch('/api/v1/personal-goals/state', { signal }),
-  ]);
-  if (!userRes.ok || !goalsRes.ok) {
-    throw new Error(\`Load failed: \${userRes.status}/\${goalsRes.status}\`);
-  }
-  return Promise.all([userRes.json(), goalsRes.json()]);
-}`,
-    dryRunSteps: [
-      'Fire independent calls together with Promise.all instead of waiting sequentially',
-      'Check res.ok because fetch() resolves normally on 404/500',
-      'Pass AbortSignal so unmounted pages cancel stale requests cleanly',
-    ],
-    edgeCases: ['HTTP 401/404/500', 'Network offline rejection', 'Race condition on fast route switches'],
-  },
-  'fs-c-express-rest': {
-    codeLabel: 'Validated Express Handler Pattern',
-    codeSnippet: `router.patch('/items/:id', requireAuth, async (req: AuthRequest, res) => {
-  const parsed = PatchSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message });
-  const [row] = await db.update(items)
-    .set({ ...parsed.data, updatedAt: new Date() })
-    .where(and(eq(items.id, req.params.id), eq(items.userId, req.dbUserId!)))
-    .returning();
-  if (!row) return res.status(404).json({ error: 'Not found' });
-  return res.json({ item: row });
-});`,
-    dryRunSteps: [
-      '1. Verify auth token and derive req.dbUserId server-side',
-      '2. Validate body with Zod safeParse()',
-      '3. Scope UPDATE strictly by both id AND req.dbUserId',
-    ],
-    edgeCases: ['Invalid body -> 400', 'Missing or another user’s ID -> 404', 'Never trust req.body.userId'],
   },
 
   // ── Communication Speaking Prompts ─────────────────────────────────────────

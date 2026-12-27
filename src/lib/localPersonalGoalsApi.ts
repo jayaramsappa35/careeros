@@ -45,7 +45,7 @@ function jsonResp(data: unknown, status = 200): Response {
   });
 }
 
-const LOCAL_AI_ROADMAP_SEED_VERSION = 4;
+const LOCAL_AI_ROADMAP_SEED_VERSION = 5;
 
 const LOCAL_STATUS_RANK: Record<string, number> = {
   'Not Started': 0,
@@ -270,9 +270,10 @@ function syncAiEngineerRoadmapLocal(state: PersonalGoalsState): boolean {
     legacyDescriptions: [
       'Develop the knowledge and practical skills needed to build, evaluate, and deploy real AI applications.',
       'Complete 17-stage AI Engineering curriculum covering Python/Data Science, ML/DL math, LLM internals, Transformers, Prompt/Context Engineering, RAG, Fine-tuning & RL alignment, LLM Inference Engineering, Agents, Evals & Security, AI System Design, Tools, From-Scratch Builds, and Research Papers.',
+      'Complete 17-stage AI Engineering curriculum covering Python/Data Science, ML/DL math, LLM internals, Transformers, Pre-trained Models & APIs, Prompt/Context Engineering, RAG & Vector DBs, Fine-tuning & RL alignment, LLM Inference Engineering, Agents, Multimodal AI, Evals/Safety/Security, AI System Design, Tools, From-Scratch Builds, and Research Papers.',
     ],
     legacyKeyMap: LEGACY_AI_CONCEPT_KEY_MAP,
-    pruneUntouched: prevVersion < 2,
+    pruneUntouched: prevVersion < 5,
   });
 
   syncGoalRoadmapLocal(state, GOAL_FULLSTACK_ROADMAP, {
