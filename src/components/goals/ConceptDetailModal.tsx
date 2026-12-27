@@ -5,6 +5,8 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Code2,
   ExternalLink,
@@ -94,6 +96,10 @@ interface ConceptDetailModalProps {
     explanation?: string;
     error?: string;
   }>;
+  prevConcept?: { id: string; title: string } | null;
+  nextConcept?: { id: string; title: string } | null;
+  conceptPositionLabel?: string;
+  onNavigateConcept?: (id: string) => void;
 }
 
 export function ConceptDetailModal({
@@ -105,6 +111,10 @@ export function ConceptDetailModal({
   onPatchConcept,
   onDeleteConcept,
   onVerifyConcept,
+  prevConcept = null,
+  nextConcept = null,
+  conceptPositionLabel = '',
+  onNavigateConcept,
 }: ConceptDetailModalProps) {
   const [mode, setMode] = useState<'learn' | 'notes' | 'verify' | 'edit'>('learn');
   const [busy, setBusy] = useState(false);
@@ -288,6 +298,24 @@ export function ConceptDetailModal({
     });
   }, [concept]);
 
+  useEffect(() => {
+    if (!concept || !onNavigateConcept) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.key === 'ArrowLeft' && prevConcept) {
+        e.preventDefault();
+        onNavigateConcept(prevConcept.id);
+      } else if (e.key === 'ArrowRight' && nextConcept) {
+        e.preventDefault();
+        onNavigateConcept(nextConcept.id);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [concept, prevConcept, nextConcept, onNavigateConcept]);
+
   // Auto-save unsaved learning notes draft locally so returning never loses typing
   useEffect(() => {
     if (!concept || mode !== 'notes') return;
@@ -389,6 +417,43 @@ export function ConceptDetailModal({
       subtitle={`${goalTitle} · Status: ${concept.status} · Est. ${concept.estimatedMinutes}m`}
       wide
     >
+      {/* ── Sequential Roadmap Navigation (Prev / Next Concept) ───── */}
+      {onNavigateConcept && (prevConcept || nextConcept || conceptPositionLabel) && (
+        <div className="flex items-center justify-between gap-2 pb-3.5 mb-4 border-b border-[#EAEEE9] dark:border-[#202621]">
+          <button
+            type="button"
+            disabled={!prevConcept}
+            onClick={() => prevConcept && onNavigateConcept(prevConcept.id)}
+            title={prevConcept ? `Previous: ${prevConcept.title} (Alt + ←)` : undefined}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-semibold text-[#3F4A41] dark:text-[#DCE4DD] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer max-w-[40%] min-w-0"
+          >
+            <ChevronLeft className="w-4 h-4 shrink-0" />
+            <span className="truncate whitespace-nowrap">
+              {prevConcept ? prevConcept.title : 'Start'}
+            </span>
+          </button>
+
+          {conceptPositionLabel && (
+            <span className="text-xs font-medium text-[#58635A] dark:text-[#9AA39C] tabular-nums whitespace-nowrap shrink-0 hidden sm:inline">
+              {conceptPositionLabel}
+            </span>
+          )}
+
+          <button
+            type="button"
+            disabled={!nextConcept}
+            onClick={() => nextConcept && onNavigateConcept(nextConcept.id)}
+            title={nextConcept ? `Next: ${nextConcept.title} (Alt + →)` : undefined}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:bg-[#B9FF62]/15 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer max-w-[40%] min-w-0"
+          >
+            <span className="truncate whitespace-nowrap">
+              {nextConcept ? nextConcept.title : 'End'}
+            </span>
+            <ChevronRight className="w-4 h-4 shrink-0" />
+          </button>
+        </div>
+      )}
+
       {/* ── VERIFICATION SCREEN ("DONE" FLOW) ───────────────────────── */}
       {mode === 'verify' && (
         <form onSubmit={handleSubmitVerify} className="space-y-6 text-[15px] sm:text-base leading-relaxed">
@@ -1493,6 +1558,25 @@ export function ConceptDetailModal({
                   +Min
                 </SecondaryButton>
               </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E2E7E1] dark:border-[#232924]">
+              <span className="text-xs font-medium text-[#58635A] dark:text-[#9AA39C] mr-1">
+                Quick log time:
+              </span>
+              {[15, 30, 60].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => run(() => onPatchConcept(concept.id, { addMinutes: m }))}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-xs font-semibold tabular-nums text-[#2A332C] dark:text-[#DCE4DD] hover:border-[#6EA900] hover:text-[#3E6E00] dark:hover:text-[#B9FF62] disabled:opacity-40 transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  +{m}m
+                </button>
+              ))}
+              <span className="ml-auto text-xs font-medium tabular-nums text-[#58635A] dark:text-[#9AA39C]">
+                Total logged: {concept.actualMinutes}m
+              </span>
             </div>
           </div>
 

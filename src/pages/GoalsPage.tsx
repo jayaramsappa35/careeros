@@ -47,6 +47,7 @@ import {
 import type { CareerGoal } from '../types/career.ts';
 import type {
   ConceptStatus,
+  GoalConceptRecord,
   GoalDailyLogRecord,
   GoalDailyPlanRecord,
   PersonalGoalsState,
@@ -145,6 +146,8 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   // Roadmap search & filter
   const [roadmapQuery, setRoadmapQuery] = useState('');
   const [roadmapStatusFilter, setRoadmapStatusFilter] = useState<'All' | ConceptStatus>('All');
+  const [roadmapTypeFilter, setRoadmapTypeFilter] = useState<'all' | 'concepts' | 'projects' | 'papers'>('all');
+  const [expandAllStages, setExpandAllStages] = useState(false);
   const [notesQuery, setNotesQuery] = useState('');
   const [notesGoalFilter, setNotesGoalFilter] = useState<string>('ALL');
   const [notesOnlyWithContent, setNotesOnlyWithContent] = useState(false);
@@ -347,6 +350,49 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const selectedConceptGoal = selectedConcept
     ? goals.find((g) => g.id === selectedConcept.goalId) || null
     : null;
+
+  const selectedConceptOrderedList = useMemo(() => {
+    if (!selectedConcept) return [];
+    const goalStages = stages
+      .filter((s) => s.goalId === selectedConcept.goalId)
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.stageNumber - b.stageNumber);
+    const list: GoalConceptRecord[] = [];
+    for (const st of goalStages) {
+      const stItems = concepts
+        .filter((c) => c.stageId === st.id)
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      list.push(...stItems);
+    }
+    return list;
+  }, [selectedConcept, stages, concepts]);
+
+  const selectedConceptIdx = selectedConcept
+    ? selectedConceptOrderedList.findIndex((c) => c.id === selectedConcept.id)
+    : -1;
+  const prevConceptItem =
+    selectedConceptIdx > 0 ? selectedConceptOrderedList[selectedConceptIdx - 1] : null;
+  const nextConceptItem =
+    selectedConceptIdx >= 0 && selectedConceptIdx < selectedConceptOrderedList.length - 1
+      ? selectedConceptOrderedList[selectedConceptIdx + 1]
+      : null;
+  const selectedConceptStage = selectedConcept
+    ? stages.find((s) => s.id === selectedConcept.stageId) || null
+    : null;
+  const conceptPositionLabel =
+    selectedConceptIdx >= 0
+      ? `${selectedConceptStage ? `Stage ${selectedConceptStage.stageNumber} · ` : ''}${selectedConceptIdx + 1} of ${selectedConceptOrderedList.length}`
+      : '';
+
+  const handleNavigateConcept = useCallback(
+    (targetId: string) => {
+      setSelectedConceptId(targetId);
+      const target = concepts.find((c) => c.id === targetId);
+      if (target) {
+        setExpandedStageId(target.stageId);
+      }
+    },
+    [concepts],
+  );
 
   const openGoalRoadmap = (goalId: string) => {
     setSelectedGoalId(goalId);
@@ -1456,63 +1502,218 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                 </SurfaceCard>
               )}
 
-              {activeRoadmapGoal && (
-                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                  <div className="relative flex-1 min-w-[220px]">
-                    <Search className="w-[18px] h-[18px] text-[#6E7A70] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      className={`${inputClass} pl-11 min-h-[48px] text-base sm:text-sm`}
-                      value={roadmapQuery}
-                      onChange={(e) => setRoadmapQuery(e.target.value)}
-                      placeholder="Search stages, concepts, or outcomes..."
-                    />
+              {activeRoadmapGoal && (() => {
+                const isFiltering =
+                  Boolean(roadmapQuery.trim()) ||
+                  roadmapStatusFilter !== 'All' ||
+                  roadmapTypeFilter !== 'all';
+                const totalGoalConcepts = concepts.filter((c) => c.goalId === activeRoadmapGoal.id);
+                const qLower = roadmapQuery.trim().toLowerCase();
+                const stageMapById = new Map(selectedGoalStages.map((s) => [s.id, s]));
+                const matchCount = totalGoalConcepts.filter((c) => {
+                  const isProj = c.conceptKey.startsWith('ai-p-') || c.conceptKey.startsWith('fs-cp-');
+                  const isPaper = c.conceptKey.startsWith('ai-rp-');
+                  if (roadmapTypeFilter === 'projects' && !isProj) return false;
+                  if (roadmapTypeFilter === 'papers' && !isPaper) return false;
+                  if (roadmapTypeFilter === 'concepts' && (isProj || isPaper)) return false;
+                  if (roadmapStatusFilter !== 'All' && c.status !== roadmapStatusFilter) return false;
+                  if (!qLower) return true;
+                  const st = stageMapById.get(c.stageId);
+                  return (
+                    (st?.title || '').toLowerCase().includes(qLower) ||
+                    (c.title || '').toLowerCase().includes(qLower) ||
+                    (c.expectedOutcome || '').toLowerCase().includes(qLower) ||
+                    (Array.isArray(c.smallerConcepts) ? c.smallerConcepts : []).some((sc) =>
+                      (sc || '').toLowerCase().includes(qLower),
+                    )
+                  );
+                }).length;
+
+                return (
+                  <div className="space-y-3">
+                    <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+                      <div className="relative flex-1 min-w-[220px]">
+                        <Search className="w-[18px] h-[18px] text-[#6E7A70] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          className={`${inputClass} pl-11 min-h-[46px] text-base sm:text-sm`}
+                          value={roadmapQuery}
+                          onChange={(e) => setRoadmapQuery(e.target.value)}
+                          placeholder="Search stages, concepts, or outcomes..."
+                        />
+                      </div>
+                      <select
+                        aria-label="Filter by status"
+                        className={`${inputClass} w-full sm:w-auto min-h-[46px] text-base sm:text-sm`}
+                        value={roadmapStatusFilter}
+                        onChange={(e) => setRoadmapStatusFilter(e.target.value as 'All' | ConceptStatus)}
+                      >
+                        {['All', 'Not Started', 'In Progress', 'Practice Required', 'Assessment Pending', 'Completed', 'Revision Due'].map((s) => (
+                          <option key={s} value={s}>
+                            {s === 'All' ? 'All statuses' : s}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="Jump to stage"
+                        className={`${inputClass} w-full sm:w-auto min-h-[46px] text-base sm:text-sm max-w-full lg:max-w-[240px]`}
+                        value=""
+                        onChange={(e) => {
+                          const stageId = e.target.value;
+                          if (!stageId) return;
+                          setExpandAllStages(false);
+                          setExpandedStageId(stageId);
+                          window.setTimeout(() => {
+                            document
+                              .getElementById(`roadmap-stage-${stageId}`)
+                              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }, 60);
+                        }}
+                      >
+                        <option value="">Jump to stage…</option>
+                        {selectedGoalStages.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            Stage {s.stageNumber}: {s.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-1 p-1 rounded-xl bg-[#EAEEE9] dark:bg-[#171B18] overflow-x-auto flex-nowrap">
+                        {(
+                          [
+                            { id: 'all', label: 'All items' },
+                            { id: 'concepts', label: 'Concepts' },
+                            { id: 'projects', label: 'Projects & Checkpoints' },
+                            { id: 'papers', label: 'Research Papers' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setRoadmapTypeFilter(opt.id)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                              roadmapTypeFilter === opt.id
+                                ? 'bg-white dark:bg-[#0B0D0C] text-[#151A16] dark:text-[#F4F6F4] shadow-sm'
+                                : 'text-[#556157] dark:text-[#9AA39C] hover:text-[#151A16] dark:hover:text-[#F4F6F4]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-between sm:justify-end gap-3 text-xs font-medium text-[#58635A] dark:text-[#9AA39C] tabular-nums">
+                        <span>
+                          {isFiltering
+                            ? `Showing ${matchCount} of ${totalGoalConcepts.length}`
+                            : `${selectedGoalStages.length} stages · ${totalGoalConcepts.length} items`}
+                        </span>
+                        {isFiltering && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRoadmapQuery('');
+                              setRoadmapStatusFilter('All');
+                              setRoadmapTypeFilter('all');
+                            }}
+                            className="font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Clear filters
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setExpandAllStages((v) => !v)}
+                          className="font-semibold text-[#3F4A41] dark:text-[#DCE4DD] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {expandAllStages ? 'Collapse all' : 'Expand all'}
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                  <select
-                    className={`${inputClass} w-full sm:w-auto min-h-[48px] text-base sm:text-sm`}
-                    value={roadmapStatusFilter}
-                    onChange={(e) => setRoadmapStatusFilter(e.target.value as 'All' | ConceptStatus)}
-                  >
-                    {['All', 'Not Started', 'In Progress', 'Practice Required', 'Assessment Pending', 'Completed', 'Revision Due'].map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+                );
+              })()}
 
               {activeRoadmapGoal && (
                 <div className="space-y-4">
-                  {selectedGoalStages.map((stage, stageIdx) => {
+                  {(() => {
                     const q = roadmapQuery.trim().toLowerCase();
-                    const allStageConcepts = concepts
-                      .filter((c) => c.stageId === stage.id)
-                      .sort((a, b) => a.sortOrder - b.sortOrder);
-                    const stConcepts = allStageConcepts.filter((c) => {
-                      const matchesStatus = roadmapStatusFilter === 'All' || c.status === roadmapStatusFilter;
-                      const matchesQ =
-                        !q ||
-                        (stage.title || '').toLowerCase().includes(q) ||
-                        (c.title || '').toLowerCase().includes(q) ||
-                        (c.expectedOutcome || '').toLowerCase().includes(q) ||
-                        (Array.isArray(c.smallerConcepts) ? c.smallerConcepts : []).some((sc) =>
-                          (sc || '').toLowerCase().includes(q),
-                        );
-                      return matchesStatus && matchesQ;
-                    });
-                    if ((q || roadmapStatusFilter !== 'All') && stConcepts.length === 0) return null;
+                    const isFiltering =
+                      Boolean(q) || roadmapStatusFilter !== 'All' || roadmapTypeFilter !== 'all';
+                    const visibleStages = selectedGoalStages.map((stage, stageIdx) => {
+                      const allStageConcepts = concepts
+                        .filter((c) => c.stageId === stage.id)
+                        .sort((a, b) => a.sortOrder - b.sortOrder);
+                      const stConcepts = allStageConcepts.filter((c) => {
+                        const isProj = c.conceptKey.startsWith('ai-p-') || c.conceptKey.startsWith('fs-cp-');
+                        const isPaper = c.conceptKey.startsWith('ai-rp-');
+                        if (roadmapTypeFilter === 'projects' && !isProj) return false;
+                        if (roadmapTypeFilter === 'papers' && !isPaper) return false;
+                        if (roadmapTypeFilter === 'concepts' && (isProj || isPaper)) return false;
+                        const matchesStatus = roadmapStatusFilter === 'All' || c.status === roadmapStatusFilter;
+                        const matchesQ =
+                          !q ||
+                          (stage.title || '').toLowerCase().includes(q) ||
+                          (c.title || '').toLowerCase().includes(q) ||
+                          (c.expectedOutcome || '').toLowerCase().includes(q) ||
+                          (Array.isArray(c.smallerConcepts) ? c.smallerConcepts : []).some((sc) =>
+                            (sc || '').toLowerCase().includes(q),
+                          );
+                        return matchesStatus && matchesQ;
+                      });
+                      return { stage, stageIdx, allStageConcepts, stConcepts };
+                    }).filter((entry) => !isFiltering || entry.stConcepts.length > 0);
+
+                    if (visibleStages.length === 0) {
+                      return (
+                        <SurfaceCard className="p-8 text-center space-y-3">
+                          <div className="text-base font-semibold">No matching items found</div>
+                          <p className="text-sm text-[#58635A] dark:text-[#9AA39C]">
+                            Try clearing your search or switching status/type filters to view all roadmap items.
+                          </p>
+                          <div className="pt-1">
+                            <SecondaryButton
+                              type="button"
+                              onClick={() => {
+                                setRoadmapQuery('');
+                                setRoadmapStatusFilter('All');
+                                setRoadmapTypeFilter('all');
+                              }}
+                            >
+                              Reset filters
+                            </SecondaryButton>
+                          </div>
+                        </SurfaceCard>
+                      );
+                    }
+
+                    return visibleStages.map(({ stage, stageIdx, allStageConcepts, stConcepts }) => {
                     const doneCount = allStageConcepts.filter((c) => c.status === 'Completed').length;
-                    const isOpen = expandedStageId === stage.id || Boolean(q) || roadmapStatusFilter !== 'All';
+                    const stagePct =
+                      allStageConcepts.length > 0
+                        ? Math.round((doneCount / allStageConcepts.length) * 100)
+                        : 0;
+                    const isOpen =
+                      expandAllStages ||
+                      expandedStageId === stage.id ||
+                      Boolean(q) ||
+                      roadmapStatusFilter !== 'All' ||
+                      roadmapTypeFilter !== 'all';
 
                     return (
                       <div
                         key={stage.id}
-                        className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] overflow-hidden"
+                        id={`roadmap-stage-${stage.id}`}
+                        className="rounded-2xl bg-white dark:bg-[#141715] border border-[#E2E7E1] dark:border-[#232924] overflow-hidden scroll-mt-24"
                       >
                         <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F8FAF7] dark:hover:bg-[#181C19] transition">
                           <button
                             type="button"
-                            onClick={() => setExpandedStageId(isOpen ? '' : stage.id)}
+                            onClick={() => {
+                              if (expandAllStages) setExpandAllStages(false);
+                              setExpandedStageId(isOpen ? '' : stage.id);
+                            }}
                             className="flex-1 text-left flex items-start gap-3 min-w-0 cursor-pointer"
                           >
                             {isOpen ? (
@@ -1520,12 +1721,25 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                             ) : (
                               <ChevronRight className="w-5 h-5 mt-1 shrink-0 text-[#6E7A70]" />
                             )}
-                            <div className="min-w-0 flex-1">
-                              <div className="text-lg sm:text-xl font-bold leading-snug">
-                                Stage {stage.stageNumber}: {stage.title}
+                            <div className="min-w-0 flex-1 space-y-2">
+                              <div>
+                                <div className="text-lg sm:text-xl font-bold leading-snug">
+                                  Stage {stage.stageNumber}: {stage.title}
+                                </div>
+                                <div className="text-[15px] text-[#58635A] dark:text-[#9AA39C] mt-1 leading-relaxed">
+                                  {stage.summary}
+                                </div>
                               </div>
-                              <div className="text-[15px] text-[#58635A] dark:text-[#9AA39C] mt-1 leading-relaxed">
-                                {stage.summary}
+                              <div className="flex items-center gap-3 max-w-sm">
+                                <div className="flex-1 h-1.5 rounded-full bg-[#EAEEE9] dark:bg-[#232924] overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-[#63B000] dark:bg-[#B9FF62] transition-all duration-300"
+                                    style={{ width: `${stagePct}%` }}
+                                  />
+                                </div>
+                                <span className="text-xs font-semibold tabular-nums text-[#58635A] dark:text-[#9AA39C] whitespace-nowrap shrink-0">
+                                  {stagePct}%
+                                </span>
                               </div>
                             </div>
                           </button>
@@ -1580,7 +1794,7 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                           <div className="border-t border-[#EAEEE9] dark:border-[#202621] p-4 sm:p-5 space-y-3.5 bg-[#FAFBF9] dark:bg-[#101311]">
                             {stConcepts.map((c) => {
                               const fullIdx = allStageConcepts.findIndex((item) => item.id === c.id);
-                              const canReorder = !q && roadmapStatusFilter === 'All';
+                              const canReorder = !q && roadmapStatusFilter === 'All' && roadmapTypeFilter === 'all';
                               return (
                                 <div
                                   key={c.id}
@@ -1687,7 +1901,8 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
                         )}
                       </div>
                     );
-                  })}
+                  });
+                  })()}
                 </div>
               )}
             </div>
@@ -1981,6 +2196,10 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
           onPatchConcept={handlePatchConcept}
           onDeleteConcept={handleDeleteConcept}
           onVerifyConcept={handleVerifyConcept}
+          prevConcept={prevConceptItem ? { id: prevConceptItem.id, title: prevConceptItem.title } : null}
+          nextConcept={nextConceptItem ? { id: nextConceptItem.id, title: nextConceptItem.title } : null}
+          conceptPositionLabel={conceptPositionLabel}
+          onNavigateConcept={handleNavigateConcept}
         />
       </ErrorBoundary>
 
