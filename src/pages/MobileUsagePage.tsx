@@ -212,6 +212,14 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
     load();
   }, [load]);
 
+  useEffect(() => {
+    const onRefresh = () => {
+      load();
+    };
+    window.addEventListener('careeros-mobile-usage-updated', onRefresh);
+    return () => window.removeEventListener('careeros-mobile-usage-updated', onRefresh);
+  }, [load]);
+
   const toggleTracking = async (next: boolean) => {
     let permissionStatus: 'granted' | 'not-granted' | 'unavailable-web' = onAndroid
       ? await checkNativeUsagePermission()
@@ -389,10 +397,39 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
             ? `Focus Guardian armed (${nextGuardian.mode} mode)`
             : 'Focus Guardian rules saved.',
       );
+      window.dispatchEvent(new CustomEvent('careeros-mobile-usage-updated'));
       await load();
     } finally {
       setSavingGuardian(false);
     }
+  };
+
+  const quickGuardApp = async (targetAppName: string, targetPkg: string) => {
+    const keyPkg = (targetPkg || '').trim().toLowerCase();
+    const keyName = targetAppName.trim().toLowerCase();
+    const existing = guardianDraft.guardedApps.find(
+      (g) => (keyPkg && g.packageName.toLowerCase() === keyPkg) || g.appName.toLowerCase() === keyName,
+    );
+    let nextApps = guardianDraft.guardedApps;
+    if (existing) {
+      if (existing.enabled) {
+        toast.info(`${targetAppName} is already guarded.`);
+        return;
+      }
+      nextApps = guardianDraft.guardedApps.map((g) => (g.id === existing.id ? { ...g, enabled: true } : g));
+    } else {
+      nextApps = [
+        ...guardianDraft.guardedApps,
+        {
+          id: `quick-${Date.now().toString(36)}-${keyName.replace(/[^a-z0-9]/g, '').slice(0, 12)}`,
+          appName: targetAppName.slice(0, 60),
+          packageName: targetPkg.slice(0, 140),
+          enabled: true,
+        },
+      ];
+    }
+    const nextMode: GuardianMode = guardianDraft.mode === 'off' ? 'shield' : guardianDraft.mode;
+    await saveGuardianRules({ guardedApps: nextApps, mode: nextMode });
   };
 
   const toggleGuardedApp = (id: string) => {
@@ -921,8 +958,14 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
               {(data?.byApp || []).map((a) => {
                 const totalMins = data?.totals?.totalMinutes || 0;
                 const pct = totalMins ? Math.round((a.minutes / totalMins) * 100) : 0;
+                const isGuarded = guardianDraft.guardedApps.some(
+                  (g) =>
+                    g.enabled &&
+                    ((a.packageName && g.packageName.toLowerCase() === a.packageName.toLowerCase()) ||
+                      g.appName.toLowerCase() === a.appName.toLowerCase()),
+                );
                 return (
-                  <div key={`${a.appName}-${a.packageName}`} className="space-y-1">
+                  <div key={`${a.appName}-${a.packageName}`} className="space-y-1.5">
                     <div className="flex items-center justify-between text-sm gap-2">
                       <span className="font-medium truncate">
                         {a.appName}{' '}
@@ -930,9 +973,25 @@ export function MobileUsagePage({ onDataChanged, embedded = false }: { onDataCha
                           · {a.category} · {a.isLearning ? 'Learning' : 'Non-Learning'}
                         </span>
                       </span>
-                      <span className="font-mono tabular-nums shrink-0">
-                        {formatMinutes(a.minutes)} ({pct}%)
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!a.isLearning && (
+                          <button
+                            type="button"
+                            onClick={() => quickGuardApp(a.appName, a.packageName)}
+                            disabled={isGuarded || savingGuardian}
+                            className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                              isGuarded
+                                ? 'bg-[#B9FF62]/15 text-[#3B6B00] dark:text-[#B9FF62] cursor-default'
+                                : 'bg-[#FF7A3D]/15 text-[#C24A10] dark:text-[#FF7A3D] hover:bg-[#FF7A3D]/25'
+                            }`}
+                          >
+                            {isGuarded ? 'Guarded' : 'Guard'}
+                          </button>
+                        )}
+                        <span className="font-mono tabular-nums">
+                          {formatMinutes(a.minutes)} ({pct}%)
+                        </span>
+                      </div>
                     </div>
                     <div className="h-2 rounded-full bg-[#E8EDE7] dark:bg-[#232924] overflow-hidden">
                       <div

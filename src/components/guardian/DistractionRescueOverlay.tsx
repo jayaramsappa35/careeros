@@ -151,6 +151,7 @@ export function DistractionRescueOverlay() {
       body: JSON.stringify({ guardianConfig: next }),
     }).catch(() => {});
     setGuardian(next);
+    window.dispatchEvent(new CustomEvent('careeros-mobile-usage-updated'));
   };
 
   const handleRescueToGoal = async (sprintMinutes: number) => {

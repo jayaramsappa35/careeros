@@ -33,6 +33,7 @@ import {
   CloudOff,
   AlertTriangle,
   CheckCircle2,
+  ShieldAlert,
   ShieldCheck,
   RefreshCw,
   LogOut,
@@ -48,6 +49,7 @@ import { useReminders } from '../context/ReminderContext.tsx';
 import { formatClock, useFocusTimer, type QuickAddPrefill } from '../context/FocusTimerContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { usePWAInstall } from '../lib/usePWAInstall.ts';
+import { triggerInAppRescue } from '../lib/nativeGuardian.ts';
 import { FocusTimerDrawer } from './FocusTimerDrawer.tsx';
 import { QuickAddModal } from './QuickAddModal.tsx';
 import { SyncCenterModal } from './SyncCenterModal.tsx';
@@ -705,6 +707,22 @@ export function Layout({
                   {formatClock(focusTimer.displaySeconds)}
                 </span>
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                triggerInAppRescue({
+                  appName: 'Distraction impulse',
+                  mode: 'shield',
+                  reason: 'topbar_rescue',
+                })
+              }
+              aria-label="Open Focus Rescue Shield"
+              title="Focus Rescue — Save Me"
+              className="min-w-[44px] sm:min-w-[40px] min-h-[44px] sm:min-h-[40px] rounded-xl flex items-center justify-center text-[#C24A10] dark:text-[#FF7A3D] hover:bg-[#FF7A3D]/12 transition cursor-pointer shrink-0"
+            >
+              <ShieldAlert className="w-4 h-4 shrink-0" />
             </button>
 
             <button
