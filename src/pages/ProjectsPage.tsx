@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { FolderKanban, Pencil, Plus, Trash2, ExternalLink, CheckCircle2, Circle, Code2, Sparkles } from 'lucide-react';
+import { FolderKanban, Pencil, Plus, Trash2, ExternalLink, CheckCircle2, Circle, Code2, Sparkles, ChevronDown, ChevronUp } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
@@ -68,6 +68,7 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const [challenges, setChallenges] = useState('');
   const [outcomes, setOutcomes] = useState('');
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
+  const [showAdvancedDetails, setShowAdvancedDetails] = useState(false);
 
   const [milestoneTitle, setMilestoneTitle] = useState('');
   const [updateTitle, setUpdateTitle] = useState('');
@@ -117,6 +118,14 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
     load();
   }, [userId]);
 
+  useEffect(() => {
+    const onUpdated = () => {
+      void load();
+    };
+    window.addEventListener('careeros-projects-updated', onUpdated);
+    return () => window.removeEventListener('careeros-projects-updated', onUpdated);
+  }, [userId]);
+
   const resetForm = () => {
     setEditingId(null);
     setEditingUpdatedAt(null);
@@ -135,6 +144,7 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
 
   const openCreate = () => {
     resetForm();
+    setShowAdvancedDetails(false);
     setOpenAdd(true);
   };
 
@@ -152,6 +162,7 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
     setChallenges(p.challenges || '');
     setOutcomes(p.outcomes || '');
     setSelectedSkillIds(p.skillIds || []);
+    setShowAdvancedDetails(true);
     setOpenAdd(true);
   };
 
@@ -452,60 +463,75 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
               </select>
             </Field>
           </div>
-          <Field label="Short Summary">
-            <input className={inputClass} value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="One-line description for portfolio lists" />
+          <Field label="Short Summary (optional)">
+            <input className={inputClass} value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="One-line goal for this project" />
           </Field>
-          <Field label="Detailed Description">
-            <textarea className={textareaClass} value={description} onChange={(e) => setDescription(e.target.value)} />
-          </Field>
-          <Field label="Technologies (comma-separated)">
+          <Field label="Technologies (optional, comma-separated)">
             <input className={inputClass} value={techInput} onChange={(e) => setTechInput(e.target.value)} placeholder="TypeScript, React, PostgreSQL, Express" />
           </Field>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="GitHub URL">
-              <input type="url" className={inputClass} value={githubUrl} onChange={(e) => setGithubUrl(e.target.value)} placeholder="https://github.com/..." />
-            </Field>
-            <Field label="Live Deployment URL">
-              <input type="url" className={inputClass} value={liveUrl} onChange={(e) => setLiveUrl(e.target.value)} placeholder="https://..." />
-            </Field>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Testing Notes">
-              <textarea className={textareaClass} value={testingNotes} onChange={(e) => setTestingNotes(e.target.value)} />
-            </Field>
-            <Field label="Challenges">
-              <textarea className={textareaClass} value={challenges} onChange={(e) => setChallenges(e.target.value)} />
-            </Field>
-          </div>
-          <Field label="Verified Outcomes">
-            <textarea className={textareaClass} value={outcomes} onChange={(e) => setOutcomes(e.target.value)} />
-          </Field>
-          {skills.length > 0 && (
-            <Field label="Link Skills">
-              <div className="flex flex-wrap gap-1.5">
-                {skills.map((sk) => {
-                  const active = selectedSkillIds.includes(sk.id);
-                  return (
-                    <button
-                      type="button"
-                      key={sk.id}
-                      onClick={() =>
-                        setSelectedSkillIds((prev) =>
-                          prev.includes(sk.id) ? prev.filter((x) => x !== sk.id) : [...prev, sk.id],
-                        )
-                      }
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                        active ? 'bg-[#B9FF62] text-[#0B0D0C]' : 'bg-[#EEF2ED] dark:bg-[#1E241F]'
-                      }`}
-                    >
-                      {sk.name}
-                    </button>
-                  );
-                })}
+
+          <button
+            type="button"
+            onClick={() => setShowAdvancedDetails((v) => !v)}
+            className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-[#DCE2DB] dark:border-[#272E28] bg-[#F5F7F4] dark:bg-[#0E110F] text-xs font-semibold text-[#4D584F] dark:text-[#B4BEB6] hover:border-[#B9FF62] transition cursor-pointer"
+          >
+            <span>{showAdvancedDetails ? 'Hide Extra Details' : 'More Details (Description, Links, Testing, Skills)'}</span>
+            {showAdvancedDetails ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+
+          {showAdvancedDetails && (
+            <div className="space-y-4 pt-1">
+              <Field label="Detailed Description">
+                <textarea className={textareaClass} value={description} onChange={(e) => setDescription(e.target.value)} />
+              </Field>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="GitHub URL">
+                  <input type="url" className={inputClass} value={githubUrl} onChange={(e) => setGithubUrl(e.target.value)} placeholder="https://github.com/..." />
+                </Field>
+                <Field label="Live Deployment URL">
+                  <input type="url" className={inputClass} value={liveUrl} onChange={(e) => setLiveUrl(e.target.value)} placeholder="https://..." />
+                </Field>
               </div>
-            </Field>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="Testing Notes">
+                  <textarea className={textareaClass} value={testingNotes} onChange={(e) => setTestingNotes(e.target.value)} />
+                </Field>
+                <Field label="Challenges">
+                  <textarea className={textareaClass} value={challenges} onChange={(e) => setChallenges(e.target.value)} />
+                </Field>
+              </div>
+              <Field label="Verified Outcomes">
+                <textarea className={textareaClass} value={outcomes} onChange={(e) => setOutcomes(e.target.value)} />
+              </Field>
+              {skills.length > 0 && (
+                <Field label="Link Skills">
+                  <div className="flex flex-wrap gap-1.5">
+                    {skills.map((sk) => {
+                      const active = selectedSkillIds.includes(sk.id);
+                      return (
+                        <button
+                          type="button"
+                          key={sk.id}
+                          onClick={() =>
+                            setSelectedSkillIds((prev) =>
+                              prev.includes(sk.id) ? prev.filter((x) => x !== sk.id) : [...prev, sk.id],
+                            )
+                          }
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                            active ? 'bg-[#B9FF62] text-[#0B0D0C]' : 'bg-[#EEF2ED] dark:bg-[#1E241F]'
+                          }`}
+                        >
+                          {sk.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </Field>
+              )}
+            </div>
           )}
-          <div className="flex justify-end gap-2">
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#EAEEE9] dark:border-[#202621]">
             <SecondaryButton type="button" onClick={() => { setOpenAdd(false); resetForm(); }}>Cancel</SecondaryButton>
             <PrimaryButton type="submit">{editingId ? 'Save Changes' : 'Save Project'}</PrimaryButton>
           </div>

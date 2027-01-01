@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Clock, Pause, Play, Plus, RotateCcw, Target, Volume2, VolumeX } from 'lucide-react';
+import { CheckCircle2, Clock, Pause, Play, Plus, RotateCcw, Smartphone, Target, Volume2, VolumeX } from 'lucide-react';
 import {
   formatClock,
   useFocusTimer,
@@ -48,11 +48,15 @@ export function FocusTimerDrawer({
     status,
     panelOpen,
     elapsedSeconds,
+    screenOffSeconds,
     displaySeconds,
     progressPct,
     suggestedMinutes,
     soundEnabled,
+    autoPauseOnScreenOff,
+    pausedByScreenOff,
     setSoundEnabled,
+    setAutoPauseOnScreenOff,
     setMode,
     setPreset,
     setTargetTab,
@@ -62,6 +66,7 @@ export function FocusTimerDrawer({
     pause,
     reset,
     closePanel,
+    finishAndPrompt,
     buildPrefillAndReset,
   } = useFocusTimer();
 
@@ -298,24 +303,73 @@ export function FocusTimerDrawer({
           </div>
 
           {elapsedSeconds > 0 && (
-            <div className="mt-2 text-xs text-[#647066] dark:text-[#8E9890] tabular-nums">
-              {formatClock(elapsedSeconds)} elapsed · logs as {suggestedMinutes} min
+            <div className="mt-2 text-xs text-[#647066] dark:text-[#8E9890] tabular-nums text-center">
+              {formatClock(elapsedSeconds)} active · logs as {suggestedMinutes} min
+              {screenOffSeconds >= 30 && (
+                <span className="ml-1.5 text-[#C2410C] dark:text-[#FF7A3D]">
+                  · {formatClock(screenOffSeconds)} screen-off excluded
+                </span>
+              )}
+              {pausedByScreenOff && (
+                <div className="text-[11px] font-semibold text-[#C2410C] dark:text-[#FF7A3D] mt-0.5">
+                  Paused automatically when screen turned off
+                </div>
+              )}
             </div>
           )}
         </div>
 
+        {/* Screen-on Auto-Pause Toggle */}
+        <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] px-3.5 py-2.5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-[#101411] dark:text-[#F4F6F4]">
+              Auto-pause when screen turns off
+            </div>
+            <div className="text-[11px] text-[#647066] dark:text-[#8E9890]">
+              Tracks active screen-on time only and prompts for details when you return.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoPauseOnScreenOff}
+            onClick={() => setAutoPauseOnScreenOff(!autoPauseOnScreenOff)}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition cursor-pointer ${
+              autoPauseOnScreenOff
+                ? 'bg-[#B9FF62] border-[#6EA900]'
+                : 'bg-[#DCE2DB] dark:bg-[#242A25] border-[#C5CCC4] dark:border-[#343C36]'
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 rounded-full bg-[#0B0D0C] dark:bg-[#F4F6F4] transition-transform ${
+                autoPauseOnScreenOff ? 'translate-x-5' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
         {/* Main Controls */}
-        <div className="flex items-center justify-center gap-2.5">
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
           {status === 'running' ? (
-            <PrimaryButton type="button" onClick={pause} className="min-w-[132px]">
+            <PrimaryButton type="button" onClick={pause} className="min-w-[120px]">
               <Pause className="w-4 h-4" />
               <span>Pause</span>
             </PrimaryButton>
           ) : (
-            <PrimaryButton type="button" onClick={start} className="min-w-[132px]">
+            <PrimaryButton type="button" onClick={start} className="min-w-[120px]">
               <Play className="w-4 h-4" />
               <span>{status === 'paused' ? 'Resume' : status === 'completed' ? 'Restart' : 'Start'}</span>
             </PrimaryButton>
+          )}
+          {elapsedSeconds > 0 && (
+            <SecondaryButton
+              type="button"
+              onClick={finishAndPrompt}
+              className="border-[#6EA900]/60 text-[#3B6B00] dark:text-[#B9FF62]"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>Finish &amp; Log Details</span>
+            </SecondaryButton>
           )}
           <SecondaryButton
             type="button"
@@ -326,6 +380,14 @@ export function FocusTimerDrawer({
             <RotateCcw className="w-4 h-4" />
             <span>Reset</span>
           </SecondaryButton>
+        </div>
+
+        {/* Shortcut Info */}
+        <div className="rounded-xl bg-[#F4F6F3]/70 dark:bg-[#0E110F]/70 border border-[#E2E7E1] dark:border-[#242A25] px-3 py-2 flex items-start gap-2 text-[11px] text-[#58635A] dark:text-[#9AA39C]">
+          <Smartphone className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#4B8200] dark:text-[#B9FF62]" />
+          <span>
+            Keep the mini timer floating on every CareerOS page. Add CareerOS to your phone home screen to launch directly into this timer (<code className="font-mono text-[10px]">?action=timer</code>).
+          </span>
         </div>
 
         {/* Session Details & Fast Log */}

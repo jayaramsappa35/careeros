@@ -257,6 +257,19 @@ export function GoalsPage({ onDataChanged }: { onDataChanged: () => void }) {
     loadAll();
   }, [loadAll]);
 
+  // Live refresh when timer prompt, Focus Timer, or 24h timeline updates goals/minutes
+  useEffect(() => {
+    const refresh = () => {
+      void loadAll();
+    };
+    window.addEventListener('careeros-goals-updated', refresh);
+    window.addEventListener('careeros-time-tracker-updated', refresh);
+    return () => {
+      window.removeEventListener('careeros-goals-updated', refresh);
+      window.removeEventListener('careeros-time-tracker-updated', refresh);
+    };
+  }, [loadAll]);
+
   // Sync URL ?tab=... changes (e.g. clicking sidebar sub-items)
   useEffect(() => {
     const nextTab = normalizeGoalsTab(searchParams.get('tab'));

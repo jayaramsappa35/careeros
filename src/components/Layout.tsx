@@ -52,6 +52,8 @@ import { authFetch } from '../lib/firebase.ts';
 import { usePWAInstall } from '../lib/usePWAInstall.ts';
 import { triggerInAppRescue } from '../lib/nativeGuardian.ts';
 import { FocusTimerDrawer } from './FocusTimerDrawer.tsx';
+import { FloatingScreenTimerDock } from './FloatingScreenTimerDock.tsx';
+import { PendingSessionPromptModal } from './PendingSessionPromptModal.tsx';
 import { QuickAddModal } from './QuickAddModal.tsx';
 import { SyncCenterModal } from './SyncCenterModal.tsx';
 import { HourlyCheckInModal } from './HourlyCheckInModal.tsx';
@@ -1209,6 +1211,15 @@ export function Layout({
         }}
         onSyncedTimeline={() => onDataChanged?.()}
       />
+
+      {!moreOpen &&
+        !quickAddOpen &&
+        !mobileSearchOpen &&
+        !notifOpen &&
+        !focusTimer.panelOpen &&
+        !focusTimer.pendingReturnPrompt && <FloatingScreenTimerDock />}
+
+      <PendingSessionPromptModal onLogged={() => onDataChanged?.()} />
 
       <SyncCenterModal />
       <HourlyCheckInModal onLogged={() => onDataChanged?.()} />

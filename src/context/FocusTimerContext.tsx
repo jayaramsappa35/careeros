@@ -1,4 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapApp } from '@capacitor/app';
+import { isNativeCapacitorPlatform } from '../lib/nativeShell.ts';
 import { normalizeToFixedCategory } from '../lib/timeTrackerSync.ts';
 
 export type TimerMode = 'pomodoro' | 'stopwatch';
@@ -21,12 +23,18 @@ interface PersistedTimerState {
   status: 'idle' | 'running' | 'paused' | 'completed';
   startedAtMs: number | null;
   accumulatedMs: number;
+  autoPauseOnScreenOff: boolean;
+  pausedByScreenOff: boolean;
+  lastScreenOffAtMs: number | null;
+  screenOffTotalMs: number;
+  sessionStartedAtMs: number | null;
+  pendingReturnPrompt: boolean;
 }
 
 const STORAGE_KEY = 'careeros_focus_timer_v1';
 
 const DEFAULT_STATE: PersistedTimerState = {
-  mode: 'pomodoro',
+  mode: 'stopwatch',
   presetMinutes: 25,
   isBreak: false,
   targetTab: 'activity',
@@ -35,6 +43,12 @@ const DEFAULT_STATE: PersistedTimerState = {
   status: 'idle',
   startedAtMs: null,
   accumulatedMs: 0,
+  autoPauseOnScreenOff: true,
+  pausedByScreenOff: false,
+  lastScreenOffAtMs: null,
+  screenOffTotalMs: 0,
+  sessionStartedAtMs: null,
+  pendingReturnPrompt: false,
 };
 
 function loadInitialState(): PersistedTimerState {
@@ -45,6 +59,32 @@ function loadInitialState(): PersistedTimerState {
     if (!parsed || (parsed.mode !== 'pomodoro' && parsed.mode !== 'stopwatch')) {
       return DEFAULT_STATE;
     }
+    const autoPause = parsed.autoPauseOnScreenOff !== false;
+    const wasRunning = parsed.status === 'running' && typeof parsed.startedAtMs === 'number';
+    let accumulatedMs =
+      typeof parsed.accumulatedMs === 'number' && parsed.accumulatedMs >= 0 ? parsed.accumulatedMs : 0;
+    let status: PersistedTimerState['status'] =
+      parsed.status === 'running' || parsed.status === 'paused' || parsed.status === 'completed'
+        ? parsed.status
+        : 'idle';
+    let startedAtMs = typeof parsed.startedAtMs === 'number' ? parsed.startedAtMs : null;
+    let pausedByScreenOff = Boolean(parsed.pausedByScreenOff);
+    let pendingReturnPrompt = Boolean(parsed.pendingReturnPrompt);
+    let screenOffTotalMs =
+      typeof parsed.screenOffTotalMs === 'number' && parsed.screenOffTotalMs >= 0 ? parsed.screenOffTotalMs : 0;
+
+    // If the app was closed/killed while running with auto-pause enabled, freeze cleanly at last known screen-off or now
+    if (wasRunning && autoPause && typeof parsed.lastScreenOffAtMs === 'number') {
+      accumulatedMs += Math.max(0, parsed.lastScreenOffAtMs - (startedAtMs as number));
+      screenOffTotalMs += Math.max(0, Date.now() - parsed.lastScreenOffAtMs);
+      status = 'paused';
+      startedAtMs = null;
+      pausedByScreenOff = true;
+      if (accumulatedMs >= 60_000) {
+        pendingReturnPrompt = true;
+      }
+    }
+
     return {
       mode: parsed.mode,
       presetMinutes: Math.max(1, Math.min(180, Number(parsed.presetMinutes) || 25)),
@@ -54,13 +94,18 @@ function loadInitialState(): PersistedTimerState {
           ? parsed.targetTab
           : 'activity',
       label: typeof parsed.label === 'string' ? parsed.label.slice(0, 140) : '',
-      category: normalizeToFixedCategory(typeof parsed.category === 'string' ? parsed.category : 'Full-Stack Development'),
-      status:
-        parsed.status === 'running' || parsed.status === 'paused' || parsed.status === 'completed'
-          ? parsed.status
-          : 'idle',
-      startedAtMs: typeof parsed.startedAtMs === 'number' ? parsed.startedAtMs : null,
-      accumulatedMs: typeof parsed.accumulatedMs === 'number' && parsed.accumulatedMs >= 0 ? parsed.accumulatedMs : 0,
+      category: normalizeToFixedCategory(
+        typeof parsed.category === 'string' ? parsed.category : 'Full-Stack Development',
+      ),
+      status,
+      startedAtMs,
+      accumulatedMs,
+      autoPauseOnScreenOff: autoPause,
+      pausedByScreenOff,
+      lastScreenOffAtMs: typeof parsed.lastScreenOffAtMs === 'number' ? parsed.lastScreenOffAtMs : null,
+      screenOffTotalMs,
+      sessionStartedAtMs: typeof parsed.sessionStartedAtMs === 'number' ? parsed.sessionStartedAtMs : null,
+      pendingReturnPrompt,
     };
   } catch {
     return DEFAULT_STATE;
@@ -69,15 +114,17 @@ function loadInitialState(): PersistedTimerState {
 
 function playGentleChime() {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(523.25, now); // C5
-    osc.frequency.setValueAtTime(659.25, now + 0.16); // E5
+    osc.frequency.setValueAtTime(523.25, now);
+    osc.frequency.setValueAtTime(659.25, now + 0.16);
     gain.gain.setValueAtTime(0.001, now);
     gain.gain.exponentialRampToValueAtTime(0.12, now + 0.04);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
@@ -89,7 +136,7 @@ function playGentleChime() {
       ctx.close().catch(() => {});
     }, 900);
   } catch {
-    // Audio playback may be blocked in headless or restricted contexts; ignore safely.
+    // Audio playback may be blocked; ignore safely.
   }
 }
 
@@ -117,8 +164,14 @@ interface FocusTimerContextValue {
   displaySeconds: number;
   progressPct: number;
   suggestedMinutes: number;
+  screenOffSeconds: number;
+  sessionStartedAtMs: number | null;
+  autoPauseOnScreenOff: boolean;
+  pausedByScreenOff: boolean;
+  pendingReturnPrompt: boolean;
   soundEnabled: boolean;
   setSoundEnabled: (v: boolean) => void;
+  setAutoPauseOnScreenOff: (v: boolean) => void;
   setMode: (mode: TimerMode) => void;
   setPreset: (minutes: number, isBreak?: boolean) => void;
   setTargetTab: (tab: TimerTargetTab) => void;
@@ -129,6 +182,8 @@ interface FocusTimerContextValue {
   reset: () => void;
   openPanel: () => void;
   closePanel: () => void;
+  finishAndPrompt: () => void;
+  dismissReturnPrompt: () => void;
   buildPrefillAndReset: () => QuickAddPrefill;
 }
 
@@ -145,7 +200,7 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
     soundEnabledRef.current = soundEnabled;
   }, [soundEnabled]);
 
-  // Persist timer state cleanly across refreshes & navigation
+  // Persist timer state across refreshes, screen locks, and navigation
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -153,6 +208,79 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       // Ignore storage quota errors
     }
   }, [state]);
+
+  // Screen-On / Screen-Off automatic pause & return-to-app details prompt
+  useEffect(() => {
+    const handleScreenOff = () => {
+      const now = Date.now();
+      setState((prev) => {
+        if (prev.status !== 'running' || prev.startedAtMs === null) {
+          return prev;
+        }
+        if (!prev.autoPauseOnScreenOff) {
+          return { ...prev, lastScreenOffAtMs: now };
+        }
+        const added = Math.max(0, now - prev.startedAtMs);
+        return {
+          ...prev,
+          status: 'paused',
+          startedAtMs: null,
+          accumulatedMs: prev.accumulatedMs + added,
+          pausedByScreenOff: true,
+          lastScreenOffAtMs: now,
+        };
+      });
+    };
+
+    const handleScreenOn = () => {
+      const now = Date.now();
+      setNowMs(now);
+      setState((prev) => {
+        if (prev.lastScreenOffAtMs === null) return prev;
+        const offDelta = Math.max(0, now - prev.lastScreenOffAtMs);
+        const shouldPrompt =
+          prev.pausedByScreenOff && prev.status === 'paused' && prev.accumulatedMs >= 60_000;
+        return {
+          ...prev,
+          lastScreenOffAtMs: null,
+          screenOffTotalMs: prev.screenOffTotalMs + offDelta,
+          pendingReturnPrompt: shouldPrompt ? true : prev.pendingReturnPrompt,
+        };
+      });
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) handleScreenOff();
+      else handleScreenOn();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', handleScreenOff);
+    window.addEventListener('pageshow', handleScreenOn);
+
+    let capHandle: { remove: () => Promise<void> } | null = null;
+    let cancelled = false;
+    if (isNativeCapacitorPlatform()) {
+      CapApp.addListener('appStateChange', ({ isActive }) => {
+        if (cancelled) return;
+        if (!isActive) handleScreenOff();
+        else handleScreenOn();
+      })
+        .then((h) => {
+          if (cancelled) h.remove().catch(() => {});
+          else capHandle = h;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', handleScreenOff);
+      window.removeEventListener('pageshow', handleScreenOn);
+      capHandle?.remove().catch(() => {});
+    };
+  }, []);
 
   // Accurate clock tick anchored to Date.now()
   useEffect(() => {
@@ -176,6 +304,7 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
             status: 'completed',
             startedAtMs: null,
             accumulatedMs: targetMs,
+            pendingReturnPrompt: true,
           };
         }
         return prev;
@@ -192,6 +321,7 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
   }, [state.status, state.startedAtMs, state.accumulatedMs, nowMs]);
 
   const elapsedSeconds = Math.floor(elapsedMs / 1000);
+  const screenOffSeconds = Math.floor(state.screenOffTotalMs / 1000);
   const targetSeconds = state.presetMinutes * 60;
 
   const displaySeconds =
@@ -209,6 +339,10 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
     return Math.max(1, Math.min(1440, Math.ceil(elapsedSeconds / 60)));
   }, [elapsedSeconds, state.mode, state.isBreak, state.presetMinutes]);
 
+  const setAutoPauseOnScreenOff = useCallback((v: boolean) => {
+    setState((prev) => ({ ...prev, autoPauseOnScreenOff: v }));
+  }, []);
+
   const setMode = useCallback((mode: TimerMode) => {
     setState((prev) => ({
       ...prev,
@@ -217,6 +351,11 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       status: 'idle',
       startedAtMs: null,
       accumulatedMs: 0,
+      pausedByScreenOff: false,
+      lastScreenOffAtMs: null,
+      screenOffTotalMs: 0,
+      sessionStartedAtMs: null,
+      pendingReturnPrompt: false,
     }));
   }, []);
 
@@ -230,6 +369,11 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       status: 'idle',
       startedAtMs: null,
       accumulatedMs: 0,
+      pausedByScreenOff: false,
+      lastScreenOffAtMs: null,
+      screenOffTotalMs: 0,
+      sessionStartedAtMs: null,
+      pendingReturnPrompt: false,
     }));
   }, []);
 
@@ -250,12 +394,17 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
     setNowMs(now);
     setState((prev) => {
       if (prev.status === 'running') return prev;
-      const resetAccum = prev.status === 'completed' ? 0 : prev.accumulatedMs;
+      const isFresh = prev.status === 'idle' || prev.status === 'completed';
       return {
         ...prev,
         status: 'running',
         startedAtMs: now,
-        accumulatedMs: resetAccum,
+        accumulatedMs: isFresh ? 0 : prev.accumulatedMs,
+        pausedByScreenOff: false,
+        lastScreenOffAtMs: null,
+        screenOffTotalMs: isFresh ? 0 : prev.screenOffTotalMs,
+        sessionStartedAtMs: isFresh || !prev.sessionStartedAtMs ? now : prev.sessionStartedAtMs,
+        pendingReturnPrompt: false,
       };
     });
   }, []);
@@ -270,8 +419,37 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
         status: 'paused',
         startedAtMs: null,
         accumulatedMs: prev.accumulatedMs + Math.max(0, now - prev.startedAtMs),
+        pausedByScreenOff: false,
       };
     });
+  }, []);
+
+  const finishAndPrompt = useCallback(() => {
+    const now = Date.now();
+    setNowMs(now);
+    setPanelOpen(false);
+    setState((prev) => {
+      const added =
+        prev.status === 'running' && prev.startedAtMs !== null
+          ? Math.max(0, now - prev.startedAtMs)
+          : 0;
+      const total = prev.accumulatedMs + added;
+      if (total < 1000 && prev.status === 'idle') {
+        return { ...prev, pendingReturnPrompt: true };
+      }
+      return {
+        ...prev,
+        status: 'paused',
+        startedAtMs: null,
+        accumulatedMs: total,
+        pausedByScreenOff: false,
+        pendingReturnPrompt: true,
+      };
+    });
+  }, []);
+
+  const dismissReturnPrompt = useCallback(() => {
+    setState((prev) => ({ ...prev, pendingReturnPrompt: false }));
   }, []);
 
   const reset = useCallback(() => {
@@ -280,6 +458,11 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       status: 'idle',
       startedAtMs: null,
       accumulatedMs: 0,
+      pausedByScreenOff: false,
+      lastScreenOffAtMs: null,
+      screenOffTotalMs: 0,
+      sessionStartedAtMs: null,
+      pendingReturnPrompt: false,
     }));
   }, []);
 
@@ -307,12 +490,16 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       category: state.category,
     };
 
-    // Pause/reset timer cleanly once moved into Quick Add
     setState((prev) => ({
       ...prev,
       status: 'idle',
       startedAtMs: null,
       accumulatedMs: 0,
+      pausedByScreenOff: false,
+      lastScreenOffAtMs: null,
+      screenOffTotalMs: 0,
+      sessionStartedAtMs: null,
+      pendingReturnPrompt: false,
     }));
     setPanelOpen(false);
     return prefill;
@@ -333,8 +520,14 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
         displaySeconds,
         progressPct,
         suggestedMinutes,
+        screenOffSeconds,
+        sessionStartedAtMs: state.sessionStartedAtMs,
+        autoPauseOnScreenOff: state.autoPauseOnScreenOff,
+        pausedByScreenOff: state.pausedByScreenOff,
+        pendingReturnPrompt: state.pendingReturnPrompt,
         soundEnabled,
         setSoundEnabled,
+        setAutoPauseOnScreenOff,
         setMode,
         setPreset,
         setTargetTab,
@@ -345,6 +538,8 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
         reset,
         openPanel,
         closePanel,
+        finishAndPrompt,
+        dismissReturnPrompt,
         buildPrefillAndReset,
       }}
     >
