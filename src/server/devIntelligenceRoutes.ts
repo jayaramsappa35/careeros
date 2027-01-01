@@ -33,6 +33,8 @@ import { getIstIsoDate } from '../lib/dateUtils.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import { recordAudit } from './audit.ts';
 import { runCareerAIJson } from './gemini.ts';
+import { runLocalCodeAnalysis } from '../lib/offlineAiEngine.ts';
+import { buildLaptopWatcherScript } from './watcherScript.ts';
 import {
   computeProjectProgress,
   deriveScoresFromStatus,
@@ -574,7 +576,7 @@ PROJECT CONTEXT:
 ${JSON.stringify(analysisContext)}`;
 
   try {
-    const aiResult = await runCareerAIJson<{
+    let aiResult: {
       summary: string;
       detectedStack?: string[];
       detectedConcepts?: string[];
@@ -591,11 +593,37 @@ ${JSON.stringify(analysisContext)}`;
       }>;
       identifiedIssues: Array<{ title: string; severity: 'Low' | 'Medium' | 'High' | 'Critical'; description: string }>;
       nextActions: string[];
-    }>(
-      prompt,
-      schema,
-      'You are CareerOS Code Intelligence Engine. Evaluate real code/evidence conservatively. Never fabricate test passes, file contents, or completion percentages.',
-    );
+    };
+    let aiModelUsed = 'local-offline-engine';
+
+    if (process.env.GEMINI_API_KEY) {
+      try {
+        aiResult = await runCareerAIJson<typeof aiResult>(
+          prompt,
+          schema,
+          'You are CareerOS Code Intelligence Engine. Evaluate real code/evidence conservatively. Never fabricate test passes, file contents, or completion percentages.',
+        );
+        aiModelUsed = 'gemini-helium';
+      } catch {
+        aiResult = runLocalCodeAnalysis({
+          projectTitle: proj.title,
+          technologies: proj.technologies || [],
+          fileTree: safeTree,
+          codeSnippets: safeSnippets,
+          features: fRows.map((f) => ({ id: f.id, title: f.title, description: f.description, status: f.status })),
+        });
+        aiModelUsed = 'local-offline-engine';
+      }
+    } else {
+      aiResult = runLocalCodeAnalysis({
+        projectTitle: proj.title,
+        technologies: proj.technologies || [],
+        fileTree: safeTree,
+        codeSnippets: safeSnippets,
+        features: fRows.map((f) => ({ id: f.id, title: f.title, description: f.description, status: f.status })),
+      });
+      aiModelUsed = 'local-offline-engine';
+    }
 
     const [runRow] = await db
       .insert(codeAnalysisRuns)
@@ -605,7 +633,7 @@ ${JSON.stringify(analysisContext)}`;
         triggerSource: rawPayload.triggerSource,
         commitSha: rawPayload.commitSha,
         status: 'completed',
-        aiModelUsed: 'gemini-helium',
+        aiModelUsed,
         filesAnalyzedCount: safeTree.length + safeSnippets.length,
         secretsRedactedCount: secretsRedacted,
         summary: aiResult.summary.slice(0, 3000),
@@ -1346,6 +1374,16 @@ devTrackerIngestRouter.post('/dev-tracker/analyze', requireTrackerAuth, async (r
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Tracker Tokens (for VS Code extension setup)
+devIntelligenceRouter.get('/dev-tracker/watcher-script', (req: AuthRequest, res: Response) => {
+  const host = req.get('x-forwarded-host') || req.get('host') || 'localhost:3000';
+  const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
+  const defaultOrigin = `${proto}://${host}`;
+  const script = buildLaptopWatcherScript(defaultOrigin);
+  res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="careeros-watcher.mjs"');
+  res.send(script);
+});
+
 devIntelligenceRouter.get('/dev-tracker/tokens', async (req: AuthRequest, res) => {
   try {
     const rows = await db

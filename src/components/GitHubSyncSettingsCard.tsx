@@ -663,6 +663,41 @@ export function GitHubSyncSettingsCard() {
               <span>{resettingOta ? 'Resetting…' : 'Reset to Built-in'}</span>
             </SecondaryButton>
           )}
+
+          {(repository.trim() || statusData?.suggestedRepository) && (() => {
+            const cleaned = (repository.trim() || statusData?.suggestedRepository || '')
+              .replace(/^https?:\/\/github\.com\//i, '')
+              .replace(/\.git$/i, '')
+              .replace(/^\/+|\/+$/g, '');
+            const parts = cleaned.split('/');
+            if (parts.length < 2) return null;
+            const slug = `${parts[0]}/${parts[1]}`;
+            const apkUrl = safeGithubExternalUrl(`https://github.com/${slug}/releases/tag/apk-latest`);
+            const actionsUrl = safeGithubExternalUrl(`https://github.com/${slug}/actions/workflows/build-apk.yml`);
+            if (!apkUrl || !actionsUrl) return null;
+            return (
+              <>
+                <a
+                  href={apkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl bg-[#B9FF62] text-[#0B0D0C] text-xs font-bold hover:bg-[#a9f24e] transition"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download APK (apk-latest)</span>
+                </a>
+                <a
+                  href={actionsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-[#DCE1DB] dark:border-[#2A312C] text-xs font-semibold hover:border-[#B9FF62] transition"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Build APK on GitHub</span>
+                </a>
+              </>
+            );
+          })()}
         </div>
 
         {otaMessage && (

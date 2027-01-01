@@ -46,6 +46,7 @@ import {
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import { recordAudit } from './audit.ts';
 import { runCareerAI } from './gemini.ts';
+import { runOfflineCareerAI, type OfflineAiContext } from '../lib/offlineAiEngine.ts';
 import { monitoringRouter } from './monitoringRoutes.ts';
 import { reportsRouter } from './reportsRoutes.ts';
 import { personalGoalsRouter } from './personalGoalsRoutes.ts';
@@ -2283,63 +2284,117 @@ apiRouter.post('/ai/assist', async (req: AuthRequest, res) => {
       return;
     }
     const userId = req.dbUserId!;
-    const { mode, targetRole, projectId, jobDescription, question, notes } = parsed.data;
+    const { mode, targetRole, projectId, jobDescription, question, notes, engine } = parsed.data;
 
-    const [prof, sk, proj, achs, acts, learn, goals, comms, concepts, devIntel] = await Promise.all([
+    const [prof, sk, proj, achs, acts, learn, goals, comms, concepts, ttRows, devIntel] = await Promise.all([
       db.select().from(profiles).where(eq(profiles.userId, userId)),
       db.select().from(skills).where(eq(skills.userId, userId)),
       db.select().from(projects).where(eq(projects.userId, userId)),
       db.select().from(achievements).where(eq(achievements.userId, userId)),
-      db.select().from(activities).where(eq(activities.userId, userId)).orderBy(desc(activities.activityDate)).limit(25),
+      db.select().from(activities).where(eq(activities.userId, userId)).orderBy(desc(activities.activityDate)).limit(40),
       db.select().from(learningRecords).where(eq(learningRecords.userId, userId)),
       db.select().from(careerGoals).where(eq(careerGoals.userId, userId)),
       db.select().from(communicationSessions).where(eq(communicationSessions.userId, userId)).orderBy(desc(communicationSessions.sessionDate)).limit(10),
-      db.select().from(goalConcepts).where(eq(goalConcepts.userId, userId)).limit(80),
+      db.select().from(goalConcepts).where(eq(goalConcepts.userId, userId)).limit(120),
+      db.select().from(hourlyTimeEntries).where(eq(hourlyTimeEntries.userId, userId)).orderBy(desc(hourlyTimeEntries.entryDate)).limit(200),
       getDevIntelligenceContextForAI(userId),
     ]);
 
     const selectedProject = projectId ? proj.find((p) => p.id === projectId) : undefined;
-    const context = JSON.stringify(
-      {
-        profile: prof[0] ? { fullName: prof[0].fullName, headline: prof[0].headline, targetRole: targetRole || prof[0].targetRole, bio: prof[0].bio } : null,
-        skills: sk.map((s) => ({ name: s.name, category: s.category, stage: s.stage, targetStage: s.targetStage })),
-        projects: (selectedProject ? [selectedProject] : proj.slice(0, 12)).map((p) => ({
-          title: p.title,
-          status: p.status,
-          technologies: p.technologies,
-          summary: p.summary,
-          description: p.description,
-          challenges: p.challenges,
-          outcomes: p.outcomes,
-          testingNotes: p.testingNotes,
-        })),
-        achievements: achs.slice(0, 15).map((a) => ({ title: a.title, type: a.type, issuer: a.issuer, date: a.achievedDate })),
-        recentActivities: acts.map((a) => ({ date: a.activityDate, category: a.category, title: a.title, minutes: a.durationMinutes, isSelfReported: a.isSelfReported, accomplishments: a.accomplishments })),
-        learningRecords: learn.slice(0, 15).map((l) => ({ title: l.title, category: l.category, status: l.status })),
-        roadmapConceptsSummary: {
-          totalLoaded: concepts.length,
-          completed: concepts.filter((c) => c.status === 'Completed').map((c) => c.title).slice(0, 20),
-          inProgress: concepts.filter((c) => c.status !== 'Not Started' && c.status !== 'Completed').map((c) => ({ title: c.title, status: c.status })).slice(0, 20),
-        },
-        goals: goals.filter((g) => g.status === 'Active').map((g) => ({ title: g.title, priority: g.priority, progressPct: g.progressPct, targetDate: g.targetDate })),
-        communicationPractice: comms.map((c) => ({ date: c.sessionDate, type: c.type, topic: c.topic, confidence: c.confidenceRating })),
-        developmentIntelligence: devIntel,
+    const projTitleMap = new Map(proj.map((p) => [p.id, p.title]));
+    const devRaw = devIntel as Record<string, unknown> | null;
+    const offlineCtx: OfflineAiContext = {
+      todayDate: getIstIsoDate(new Date()),
+      profile: prof[0]
+        ? { fullName: prof[0].fullName, headline: prof[0].headline, targetRole: targetRole || prof[0].targetRole, bio: prof[0].bio }
+        : null,
+      skills: sk.map((s) => ({ name: s.name, category: s.category, stage: s.stage, targetStage: s.targetStage })),
+      projects: (selectedProject ? [selectedProject] : proj.slice(0, 20)).map((p) => ({
+        id: p.id,
+        title: p.title,
+        status: p.status,
+        technologies: p.technologies,
+        summary: p.summary,
+        description: p.description,
+        challenges: p.challenges,
+        outcomes: p.outcomes,
+        testingNotes: p.testingNotes,
+      })),
+      achievements: achs.slice(0, 20).map((a) => ({ title: a.title, type: a.type, issuer: a.issuer, date: a.achievedDate })),
+      recentActivities: acts.map((a) => ({
+        date: a.activityDate,
+        category: a.category,
+        title: a.title,
+        minutes: a.durationMinutes,
+        isSelfReported: a.isSelfReported,
+        accomplishments: a.accomplishments,
+      })),
+      learningRecords: learn.slice(0, 20).map((l) => ({ title: l.title, category: l.category, status: l.status })),
+      roadmapConceptsSummary: {
+        totalLoaded: concepts.length,
+        completed: concepts.filter((c) => c.status === 'Completed').map((c) => c.title).slice(0, 30),
+        inProgress: concepts
+          .filter((c) => c.status !== 'Not Started' && c.status !== 'Completed')
+          .map((c) => ({ title: c.title, status: c.status }))
+          .slice(0, 30),
       },
-      null,
-      2,
-    );
-
-    const taskPrompts: Record<string, string> = {
-      career_coach: `Answer the user's specific question strictly using their real CareerOS learning goals, roadmap concepts, project features, coding sessions, daily dev reports, and practical skill mappings. Separate learning from software development progress, cite concrete records, and suggest practical next exercises where concepts were applied in code but not yet verified.\n\nUSER QUESTION:\n${question || notes || 'What did I accomplish recently and what should I focus on next?'}`,
-      progress_summary: `Provide an honest, evidence-backed career progress summary using ONLY the user's persisted records below. Separate completed achievements from daily activities, learning progress from software development progress, and learning completion from demonstrated skill proficiency. Highlight momentum, incomplete features, and 3 concrete next actions.`,
-      skill_gap: `Analyze the user's recorded skills, projects, feature evidence, and learning records against the target role "${targetRole || prof[0]?.targetRole || 'Software Engineer'}". Identify demonstrated strengths, concepts applied in projects, skills currently in progress, and concrete skill gaps to prioritize. Do not fabricate proficiency.`,
-      project_docs: `Draft crisp, structured portfolio documentation (Overview, Technical Stack, Modules & Feature Status, Key Architecture/Challenges, Testing Notes, Measured Outcomes — flagging any missing metrics as "[Add verified metric]") strictly from the selected project record(s) and evidence.`,
-      resume_bullets: `Draft concise, impact-oriented resume bullet points strictly grounded in the user's recorded projects, verified features, and achievements. Where metrics are missing, insert explicit "[add metric]" placeholders instead of inventing numbers.`,
-      jd_compare: `Compare the user's recorded skills, projects, and achievements against the provided Job Description. Return: (1) Verified Matches, (2) Partial / Unproven Matches, (3) Missing Requirements, and (4) Tailored Preparation Plan.\n\nJOB DESCRIPTION:\n${jobDescription || 'Not provided'}`,
+      goals: goals
+        .filter((g) => g.status === 'Active')
+        .map((g) => ({ title: g.title, priority: g.priority, progressPct: g.progressPct, targetDate: g.targetDate, status: g.status })),
+      communicationPractice: comms.map((c) => ({
+        date: c.sessionDate,
+        type: c.type,
+        topic: c.topic,
+        confidence: c.confidenceRating,
+      })),
+      timeEntries: ttRows.map((e) => ({
+        entryDate: e.entryDate,
+        category: e.category,
+        activityName: e.activityName,
+        durationMinutes: e.durationMinutes,
+        entryStatus: e.entryStatus,
+        linkedProjectTitle: e.linkedProjectId ? projTitleMap.get(e.linkedProjectId) : undefined,
+      })),
+      developmentIntelligence: {
+        todayCodingMinutes: typeof devRaw?.todayCodingMinutes === 'number' ? devRaw.todayCodingMinutes : 0,
+        totalCodingMinutes: typeof devRaw?.totalCodingMinutes === 'number' ? devRaw.totalCodingMinutes : 0,
+        commitsCount: Array.isArray(devRaw?.recentCommits) ? devRaw.recentCommits.length : 0,
+        connectedWorkspaces: Array.isArray(devRaw?.connectedWorkspaces) ? devRaw.connectedWorkspaces.length : 0,
+        incompleteFeatures: Array.isArray(devRaw?.incompleteFeatures)
+          ? (devRaw.incompleteFeatures as Array<{ projectTitle?: string; title?: string; status?: string }>).map((f) => ({
+              projectTitle: f.projectTitle || 'Project',
+              title: f.title || 'Feature',
+              status: f.status || 'Needs review',
+            }))
+          : [],
+      },
     };
 
-    const fullPrompt = `${taskPrompts[mode]}\n${notes ? `\nUSER NOTES:\n${notes}\n` : ''}\nPERSISTED CAREEROS RECORDS:\n${context}`;
-    const outputText = await runCareerAI(fullPrompt);
+    const wantsCloud = engine === 'cloud' && Boolean(process.env.GEMINI_API_KEY);
+    let outputText = '';
+    let engineUsed: 'offline' | 'cloud' = 'offline';
+
+    if (wantsCloud) {
+      try {
+        const context = JSON.stringify(offlineCtx, null, 2);
+        const taskPrompts: Record<string, string> = {
+          career_coach: `Answer the user's specific question strictly using their real CareerOS learning goals, roadmap concepts, project features, coding sessions, daily dev reports, and practical skill mappings.\n\nUSER QUESTION:\n${question || notes || 'What did I accomplish recently and what should I focus on next?'}`,
+          progress_summary: `Provide an honest, evidence-backed career progress summary using ONLY the user's persisted records below.`,
+          skill_gap: `Analyze the user's recorded skills, projects, feature evidence, and learning records against the target role "${targetRole || prof[0]?.targetRole || 'Software Engineer'}".`,
+          project_docs: `Draft crisp, structured portfolio documentation strictly from the selected project record(s).`,
+          resume_bullets: `Draft concise, impact-oriented resume bullet points strictly grounded in the user's recorded projects and achievements.`,
+          jd_compare: `Compare the user's recorded skills, projects, and achievements against the provided Job Description.\n\nJOB DESCRIPTION:\n${jobDescription || 'Not provided'}`,
+        };
+        outputText = await runCareerAI(`${taskPrompts[mode]}\n${notes ? `\nUSER NOTES:\n${notes}\n` : ''}\nPERSISTED CAREEROS RECORDS:\n${context}`);
+        engineUsed = 'cloud';
+      } catch {
+        outputText = runOfflineCareerAI({ mode, question, targetRole, projectId, jobDescription, notes, context: offlineCtx });
+        engineUsed = 'offline';
+      }
+    } else {
+      outputText = runOfflineCareerAI({ mode, question, targetRole, projectId, jobDescription, notes, context: offlineCtx });
+      engineUsed = 'offline';
+    }
 
     const [saved] = await db
       .insert(aiGenerations)
@@ -2351,11 +2406,11 @@ apiRouter.post('/ai/assist', async (req: AuthRequest, res) => {
       })
       .returning();
 
-    await recordAudit(userId, 'AI_GENERATE', 'ai_generation', saved.id, { mode });
-    res.json({ item: saved });
+    await recordAudit(userId, 'AI_GENERATE', 'ai_generation', saved.id, { mode, engineUsed });
+    res.json({ item: saved, engineUsed, offlineReady: true });
   } catch (error) {
     console.error('AI assist error:', error);
     const msg = error instanceof Error ? error.message : 'Failed to generate AI insight.';
-    res.status(502).json({ error: msg });
+    res.status(500).json({ error: msg });
   }
 });

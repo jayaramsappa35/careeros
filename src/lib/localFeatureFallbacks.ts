@@ -14,10 +14,14 @@ import {
 import { getCachedTimeTrackerDay, rebuildDaySnapshotWithEntries } from './timeTrackerOffline.ts';
 import type {
   ActivityCategory,
+  DailyPlan24hRecord,
+  DayPlanBlockItem,
+  DayTemplate,
   HourlyTimeEntry,
   HourEntryStatus,
   TimeTrackerDayResponse,
   TimeTrackerReportResponse,
+  WrapUpSummary,
 } from '../types/timeTracker.ts';
 import type { PersonalGoalsState } from '../types/personalGoals.ts';
 import type { GithubBuildEvent, GithubSyncConfig, GithubSyncStatusResponse } from '../types/githubSync.ts';
@@ -317,6 +321,7 @@ export async function handleLocalFeatureRoutes(params: {
         source: body.source === 'automatic' ? 'automatic' : 'manual',
         linkedGoalId,
         linkedConceptId: category === 'Others' || typeof body.linkedConceptId !== 'string' ? null : body.linkedConceptId,
+        linkedProjectId: typeof body.linkedProjectId === 'string' && body.linkedProjectId ? body.linkedProjectId : null,
         changeHistory: [{ at: nowIso, action: 'created', note: 'Saved locally' }],
         clientMutationId: typeof body.clientMutationId === 'string' ? body.clientMutationId : null,
         createdAt: nowIso,
@@ -333,7 +338,120 @@ export async function handleLocalFeatureRoutes(params: {
       );
       filtered.push(created);
       await writeKV(userId, 'tt_entries', filtered);
-      return jsonResp({ entry: created }, 201);
+      return jsonResp({ id: created.id, entry: created }, 201);
+    }
+
+    if (pathname === '/api/v1/time-tracker/entries/bulk' && method === 'POST') {
+      const entryDate = typeof body.entryDate === 'string' && body.entryDate ? body.entryDate : todayIst;
+      const rawSlots = Array.isArray(body.hourSlots) ? body.hourSlots : [];
+      const uniqueSlots = Array.from(
+        new Set(rawSlots.map((s) => Math.max(0, Math.min(23, Number(s) || 0)))),
+      ).sort((a, b) => a - b);
+      if (uniqueSlots.length === 0) {
+        return jsonResp({ error: 'Select at least one hour slot.' }, 400);
+      }
+      const rawCat = typeof body.category === 'string' ? body.category : 'Others';
+      const category: ActivityCategory = isValidActivityCategory(rawCat) ? rawCat : 'Others';
+      const requestedMins = Math.max(1, Math.min(60, Number(body.durationMinutes) || 30));
+      const fillRemainingOnly = Boolean(body.fillRemainingOnly);
+      const baseMutId = typeof body.clientMutationId === 'string' && body.clientMutationId.trim() ? body.clientMutationId.trim() : '';
+      const goalKey = CATEGORY_TO_GOAL_KEY[category];
+      const linkedGoalId =
+        typeof body.linkedGoalId === 'string' && body.linkedGoalId
+          ? body.linkedGoalId
+          : goalKey
+            ? pgState?.goals.find((g) => g.goalKey === goalKey)?.id || null
+            : null;
+      const linkedProjectId =
+        typeof body.linkedProjectId === 'string' && body.linkedProjectId ? body.linkedProjectId : null;
+
+      let working = [...entries];
+      const createdRows: HourlyTimeEntry[] = [];
+      const skipped: Array<{ hourSlot: number; reason: string }> = [];
+      let duplicateCount = 0;
+      let totalMinutesAdded = 0;
+
+      for (const slot of uniqueSlots) {
+        const scopedMutId = baseMutId ? `${baseMutId}:h${slot}` : null;
+        if (scopedMutId) {
+          const dup = working.find((e) => e.clientMutationId === scopedMutId);
+          if (dup) {
+            duplicateCount++;
+            createdRows.push(dup);
+            continue;
+          }
+        }
+        const existingInSlot = working.filter((e) => e.entryDate === entryDate && e.hourSlot === slot);
+        const usedMins = existingInSlot
+          .filter((e) => e.entryStatus === 'logged')
+          .reduce((s, e) => s + Math.max(0, e.durationMinutes), 0);
+        const remaining = Math.max(0, 60 - usedMins);
+        if (remaining <= 0) {
+          skipped.push({ hourSlot: slot, reason: `${String(slot).padStart(2, '0')}:00 is already full (60/60m).` });
+          continue;
+        }
+        let minsToLog = requestedMins;
+        if (minsToLog > remaining) {
+          if (!fillRemainingOnly) {
+            skipped.push({ hourSlot: slot, reason: `Only ${remaining}m left in ${String(slot).padStart(2, '0')}:00.` });
+            continue;
+          }
+          minsToLog = remaining;
+        }
+        working = working.filter(
+          (e) =>
+            !(
+              e.entryDate === entryDate &&
+              e.hourSlot === slot &&
+              (e.entryStatus === 'unavailable' || e.entryStatus === 'unrecorded')
+            ),
+        );
+        const row: HourlyTimeEntry = {
+          id: uid('tt'),
+          entryDate,
+          hourSlot: slot,
+          entryStatus: 'logged',
+          category,
+          activityName: typeof body.activityName === 'string' && body.activityName.trim() ? body.activityName.trim() : category,
+          description: typeof body.description === 'string' ? body.description : '',
+          durationMinutes: minsToLog,
+          startTime: typeof body.startTime === 'string' ? body.startTime : '',
+          endTime: typeof body.endTime === 'string' ? body.endTime : '',
+          source: body.source === 'automatic' ? 'automatic' : 'manual',
+          linkedGoalId,
+          linkedConceptId: category === 'Others' || typeof body.linkedConceptId !== 'string' ? null : body.linkedConceptId,
+          linkedProjectId,
+          changeHistory: [{ at: nowIso, action: 'created', note: `Bulk logged locally across ${uniqueSlots.length} hours` }],
+          clientMutationId: scopedMutId,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          pendingSync: true,
+        };
+        working.push(row);
+        createdRows.push(row);
+        totalMinutesAdded += minsToLog;
+      }
+
+      await writeKV(userId, 'tt_entries', working);
+      const createdCount = createdRows.length - duplicateCount;
+      if (createdCount === 0 && duplicateCount === 0 && skipped.length > 0) {
+        return jsonResp(
+          { error: skipped[0].reason, createdCount: 0, duplicateCount: 0, skippedCount: skipped.length, totalMinutesAdded: 0, createdIds: [], entries: [], skipped },
+          400,
+        );
+      }
+      return jsonResp(
+        {
+          createdCount,
+          duplicateCount,
+          skippedCount: skipped.length,
+          totalMinutesAdded,
+          createdIds: createdRows.map((r) => r.id),
+          entries: createdRows,
+          skipped,
+        },
+        createdCount > 0 ? 201 : 200,
+      );
     }
 
     const ttEntryMatch = pathname.match(/^\/api\/v1\/time-tracker\/entries\/([^/]+)$/);
@@ -511,6 +629,120 @@ export async function handleLocalFeatureRoutes(params: {
         recentEntries: loggedEntries.slice(-20).reverse(),
       };
       return jsonResp(report);
+    }
+
+    // Saved Day Templates (local offline fallback)
+    const templates = await readKV<DayTemplate[]>(userId, 'day_templates', []);
+    if (pathname === '/api/v1/time-tracker/templates' && method === 'GET') {
+      return jsonResp({ items: templates });
+    }
+    if (pathname === '/api/v1/time-tracker/templates' && method === 'POST') {
+      const blocks = Array.isArray(body.blocks) ? (body.blocks as DayPlanBlockItem[]) : [];
+      const created: DayTemplate = {
+        id: uid('tpl'),
+        name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Saved Template',
+        description: typeof body.description === 'string' ? body.description.trim() : '',
+        blocks,
+        isDefault: Boolean(body.isDefault),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const next = [created, ...templates];
+      await writeKV(userId, 'day_templates', next);
+      return jsonResp({ id: created.id, template: created }, 201);
+    }
+    const tplMatch = pathname.match(/^\/api\/v1\/time-tracker\/templates\/([^/]+)$/);
+    if (tplMatch && method === 'PATCH') {
+      const id = decodeURIComponent(tplMatch[1]);
+      const idx = templates.findIndex((t) => t.id === id);
+      if (idx === -1) return jsonResp({ error: 'Template not found locally.' }, 404);
+      const updated: DayTemplate = {
+        ...templates[idx],
+        name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : templates[idx].name,
+        description: typeof body.description === 'string' ? body.description : templates[idx].description,
+        blocks: Array.isArray(body.blocks) ? (body.blocks as DayPlanBlockItem[]) : templates[idx].blocks,
+        isDefault: typeof body.isDefault === 'boolean' ? body.isDefault : templates[idx].isDefault,
+        updatedAt: nowIso,
+      };
+      templates[idx] = updated;
+      await writeKV(userId, 'day_templates', templates);
+      return jsonResp({ template: updated });
+    }
+    if (tplMatch && method === 'DELETE') {
+      const id = decodeURIComponent(tplMatch[1]);
+      await writeKV(userId, 'day_templates', templates.filter((t) => t.id !== id));
+      return jsonResp({ deleted: true });
+    }
+
+    // 24-Hour Plans (local offline fallback)
+    const plansMap = await readKV<Record<string, DailyPlan24hRecord>>(userId, 'daily_plan_24h', {});
+    if (pathname === '/api/v1/time-tracker/plan-24h' && method === 'GET') {
+      const dateStr = sp.get('date') || todayIst;
+      return jsonResp({ plan: plansMap[dateStr] || null });
+    }
+    const planPutMatch = pathname.match(/^\/api\/v1\/time-tracker\/plan-24h\/([^/]+)$/);
+    if (planPutMatch && method === 'PUT') {
+      const planDate = decodeURIComponent(planPutMatch[1]);
+      const saved: DailyPlan24hRecord = {
+        id: plansMap[planDate]?.id || uid('plan24'),
+        planDate,
+        templateId: typeof body.templateId === 'string' ? body.templateId : null,
+        templateName: typeof body.templateName === 'string' ? body.templateName : '',
+        blocks: Array.isArray(body.blocks) ? (body.blocks as DayPlanBlockItem[]) : [],
+        notes: typeof body.notes === 'string' ? body.notes : '',
+        updatedAt: nowIso,
+      };
+      plansMap[planDate] = saved;
+      await writeKV(userId, 'daily_plan_24h', plansMap);
+      return jsonResp({ plan: saved });
+    }
+
+    // 5-Minute Evening Wrap-Up (local offline fallback)
+    if (pathname === '/api/v1/time-tracker/wrap-up' && method === 'GET') {
+      const dateStr = sp.get('date') || todayIst;
+      const dObj = new Date(`${dateStr}T00:00:00Z`);
+      dObj.setUTCDate(dObj.getUTCDate() + 1);
+      const tomorrowDate = dObj.toISOString().slice(0, 10);
+      const dayEntries = entries.filter((e) => e.entryDate === dateStr);
+      const snap = rebuildDaySnapshotWithEntries(enrichBase(dateStr, null), dateStr, dayEntries);
+      const pendingHourSlots = snap.slots.filter((s) => s.state === 'pending').map((s) => s.hourSlot);
+      const categoryTotals = computeCategoryTotals(dayEntries);
+      const totalRecordedMinutes = categoryTotals.reduce((s, c) => s + c.minutes, 0);
+      const totalLearningMinutes = categoryTotals.filter((c) => c.isLearning).reduce((s, c) => s + c.minutes, 0);
+      const totalOthersMinutes = categoryTotals.filter((c) => !c.isLearning).reduce((s, c) => s + c.minutes, 0);
+      const { start: weekStart, end: weekEnd } = getDateRangeForPeriod('weekly', dateStr);
+      const weeklyLearningMinutes = entries
+        .filter((e) => e.entryDate >= weekStart && e.entryDate <= weekEnd && e.entryStatus === 'logged' && isLearningCategory(e.category))
+        .reduce((s, e) => s + Math.max(0, e.durationMinutes), 0);
+      const weeklyTargetHours = 10;
+      const wrapSummary: WrapUpSummary = {
+        date: dateStr,
+        tomorrowDate,
+        totalRecordedMinutes,
+        totalLearningMinutes,
+        totalOthersMinutes,
+        accountedHoursCount: snap.accountedHoursCount,
+        pendingHoursCount: snap.pendingHoursCount,
+        pendingHourSlots,
+        categoryTotals,
+        topProjects: [],
+        weeklyTargetHours,
+        weeklyLearningMinutes,
+        weeklyCompletionPct: Math.min(100, Math.round((weeklyLearningMinutes / (weeklyTargetHours * 60)) * 100)),
+        existingReview: null,
+        tomorrowPlanTemplateName: plansMap[tomorrowDate]?.templateName || '',
+        suggestedLearnedText: dayEntries
+          .filter((e) => e.entryStatus === 'logged' && isLearningCategory(e.category) && e.category !== 'Full-Stack Development')
+          .map((e) => e.activityName)
+          .slice(0, 5)
+          .join(', '),
+        suggestedBuiltText: dayEntries
+          .filter((e) => e.entryStatus === 'logged' && (e.category === 'Full-Stack Development' || e.linkedProjectId))
+          .map((e) => e.activityName)
+          .slice(0, 5)
+          .join(', '),
+      };
+      return jsonResp(wrapSummary);
     }
   }
 

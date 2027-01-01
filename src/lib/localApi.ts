@@ -1,6 +1,7 @@
 import { offlineDb } from './offlineDb.ts';
 import { handleLocalPersonalGoalsRequest } from './localPersonalGoalsApi.ts';
 import { handleLocalFeatureRoutes } from './localFeatureFallbacks.ts';
+import { runOfflineCareerAI } from './offlineAiEngine.ts';
 import { getLocalIsoDate } from './dateUtils.ts';
 import type {
   AccountabilityRollup,
@@ -2238,15 +2239,111 @@ export async function handleLocalApiRequest(
     });
   }
 
-  // ── AI History / Assist (graceful standalone behavior) ──────────────
+  // ── AI History / Assist (100% on-device offline engine, zero API) ───
   if (pathname === '/api/v1/ai/history' && method === 'GET') {
     return jsonResponse({ items: await readCollection(userId, 'aiHistory', []) });
   }
   if (pathname === '/api/v1/ai/assist' && method === 'POST') {
+    const [profRows, skRows, projRows, achRows, actRows, learnRows, goalRows, commRows, historyRows] = await Promise.all([
+      readCollection<Profile[]>(userId, 'profile', []),
+      readCollection<Skill[]>(userId, 'skills', []),
+      readCollection<Project[]>(userId, 'projects', []),
+      readCollection<Achievement[]>(userId, 'achievements', []),
+      readCollection<Activity[]>(userId, 'activities', []),
+      readCollection<LearningRecord[]>(userId, 'learningRecords', []),
+      readCollection<CareerGoal[]>(userId, 'goals', []),
+      readCollection<CommunicationSession[]>(userId, 'communicationSessions', []),
+      readCollection<Array<{ id: string; mode: string; promptSummary: string; outputText: string; createdAt: string }>>(userId, 'aiHistory', []),
+    ]);
+
+    const pgKv = await offlineDb.localKV.get(`${userId}:ldb:personal_goals_state`).catch(() => null);
+    const ttKv = await offlineDb.localKV.get(`${userId}:ldb:tt_entries`).catch(() => null);
+    const pgData = (pgKv?.value || null) as {
+      goals?: Array<{ title: string; priority?: string; progressPct?: number; targetDate?: string; status?: string }>;
+      concepts?: Array<{ title: string; status: string }>;
+    } | null;
+    const ttEntries = Array.isArray(ttKv?.value)
+      ? (ttKv!.value as Array<{ entryDate: string; category: string; activityName: string; durationMinutes: number; entryStatus?: string }>)
+      : [];
+
+    const mode = safeStr(body.mode, 'career_coach');
+    const question = safeStr(body.question);
+    const targetRole = safeStr(body.targetRole);
+    const projectId = safeStr(body.projectId);
+    const jobDescription = safeStr(body.jobDescription);
+    const notes = safeStr(body.notes);
+
+    const outputText = runOfflineCareerAI({
+      mode,
+      question,
+      targetRole,
+      projectId,
+      jobDescription,
+      notes,
+      context: {
+        todayDate: todayStr(),
+        profile: profRows[0]
+          ? { fullName: profRows[0].fullName, headline: profRows[0].headline, targetRole: targetRole || profRows[0].targetRole, bio: profRows[0].bio }
+          : null,
+        skills: skRows.map((s) => ({ name: s.name, category: s.category, stage: s.stage, targetStage: s.targetStage })),
+        projects: projRows.map((p) => ({
+          id: p.id,
+          title: p.title,
+          status: p.status,
+          technologies: p.technologies,
+          summary: p.summary,
+          description: p.description,
+          challenges: p.challenges,
+          outcomes: p.outcomes,
+          testingNotes: p.testingNotes,
+          milestones: p.milestones?.map((m) => ({ title: m.title, isCompleted: m.isCompleted })),
+        })),
+        achievements: achRows.map((a) => ({ title: a.title, type: a.type, issuer: a.issuer, date: a.achievedDate })),
+        recentActivities: actRows.map((a) => ({
+          date: a.activityDate,
+          category: a.category,
+          title: a.title,
+          minutes: a.durationMinutes,
+          isSelfReported: a.isSelfReported,
+          accomplishments: a.accomplishments,
+        })),
+        learningRecords: learnRows.map((l) => ({ title: l.title, category: l.category, status: l.status })),
+        goals: [
+          ...goalRows.map((g) => ({ title: g.title, priority: g.priority, progressPct: g.progressPct, targetDate: g.targetDate, status: g.status })),
+          ...(pgData?.goals || []),
+        ],
+        roadmapConceptsSummary: {
+          totalLoaded: pgData?.concepts?.length || 0,
+          completed: (pgData?.concepts || []).filter((c) => c.status === 'Completed').map((c) => c.title).slice(0, 30),
+          inProgress: (pgData?.concepts || [])
+            .filter((c) => c.status !== 'Not Started' && c.status !== 'Completed')
+            .map((c) => ({ title: c.title, status: c.status }))
+            .slice(0, 30),
+        },
+        communicationPractice: commRows.map((c) => ({
+          date: c.sessionDate,
+          type: c.type,
+          topic: c.topic,
+          confidence: c.confidenceRating,
+        })),
+        timeEntries: ttEntries,
+      },
+    });
+
+    const selectedProject = projectId ? projRows.find((p) => p.id === projectId) : undefined;
+    const saved = {
+      id: uid('ai'),
+      mode,
+      promptSummary: (question || targetRole || selectedProject?.title || (jobDescription ? jobDescription.slice(0, 100) : mode)).slice(0, 140),
+      outputText,
+      createdAt: nowIso(),
+    };
+    await writeCollection(userId, 'aiHistory', [saved, ...historyRows].slice(0, 30));
     return jsonResponse({
-      outputText:
-        'CareerOS is currently running in self-contained on-device mode without a live AI server connected. All tracking, check-ins, evidence, reports, and backups continue to work locally.',
-      mode: safeStr(body.mode, 'local'),
+      item: saved,
+      outputText,
+      mode,
+      engineUsed: 'offline',
       offline: true,
     });
   }

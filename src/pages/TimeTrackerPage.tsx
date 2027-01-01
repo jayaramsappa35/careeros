@@ -58,6 +58,7 @@ import {
   inputClass,
 } from '../components/ui/Primitives.tsx';
 import { HourEntryModal } from '../components/time-tracker/HourEntryModal.tsx';
+import { DayTemplatesBar } from '../components/time-tracker/DayTemplatesBar.tsx';
 import { TimeTrackerReportsTab } from '../components/time-tracker/TimeTrackerReportsTab.tsx';
 import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
 
@@ -894,6 +895,19 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                   </div>
                 </SurfaceCard>
               )}
+
+              {/* Reusable Day Templates (Weekday, Sprint, Deep Work & custom) */}
+              <ErrorBoundary compact resetKey={`tpl-${selectedDate}`} fallbackTitle="Could not display day templates">
+                <DayTemplatesBar
+                  date={selectedDate}
+                  slots={dayData.slots || []}
+                  entries={dayData.entries || []}
+                  onApplied={() => {
+                    notifyTrackerUpdated();
+                    setRefreshTick((t) => t + 1);
+                  }}
+                />
+              </ErrorBoundary>
 
               {/* 24-Hour Visual Timeline */}
               <SurfaceCard className="p-5 space-y-3">

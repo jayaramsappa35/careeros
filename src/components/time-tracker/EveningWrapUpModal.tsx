@@ -55,7 +55,7 @@ export function EveningWrapUpModal({
         authFetch(`/api/v1/time-tracker/wrap-up?date=${encodeURIComponent(date)}`),
         authFetch('/api/v1/time-tracker/templates'),
       ]);
-      if (wrapRes.ok && wrapRes.headers.get('x-careeros-source') !== 'local-db') {
+      if (wrapRes.ok) {
         const w = (await wrapRes.json()) as WrapUpSummary;
         setSummary(w);
         setLearnedText(w.existingReview?.learnedText || w.suggestedLearnedText || '');
@@ -65,7 +65,7 @@ export function EveningWrapUpModal({
       } else {
         setSummary(null);
       }
-      if (tplRes.ok && tplRes.headers.get('x-careeros-source') !== 'local-db') {
+      if (tplRes.ok) {
         const t = (await tplRes.json()) as { items?: DayTemplate[] };
         const items = Array.isArray(t.items) ? t.items : [];
         setTemplates(items);
@@ -95,7 +95,7 @@ export function EveningWrapUpModal({
     try {
       for (const slot of summary.pendingHourSlots) {
         if (newlyMarked.has(slot)) continue;
-        const res = await authFetch('/api/v1/time-tracker/mark', {
+        const res = await authFetch('/api/v1/time-tracker/hours/mark', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -105,7 +105,7 @@ export function EveningWrapUpModal({
             reason: status === 'unavailable' ? 'Marked unavailable during wrap-up' : 'Closed during wrap-up',
           }),
         });
-        if (res.ok && res.headers.get('x-careeros-source') !== 'local-db') {
+        if (res.ok) {
           newlyMarked.add(slot);
           okCount++;
         }
@@ -142,8 +142,8 @@ export function EveningWrapUpModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reviewPayload),
       });
-      if (!patchRes.ok || patchRes.headers.get('x-careeros-source') === 'local-db') {
-        throw new Error('Could not save daily review to database.');
+      if (!patchRes.ok) {
+        throw new Error('Could not save daily review.');
       }
       const finalizeRes = await authFetch(`/api/v1/daily-reviews/${encodeURIComponent(date)}/finalize`, {
         method: 'POST',
@@ -151,7 +151,7 @@ export function EveningWrapUpModal({
         body: JSON.stringify(reviewPayload),
       });
       if (!finalizeRes.ok) {
-        throw new Error('Saved draft, but finalizing daily review failed.');
+        toast.info('Saved draft locally — finalize will sync when online.');
       }
 
       // 2. Apply chosen template to tomorrow's 24-hour DB plan

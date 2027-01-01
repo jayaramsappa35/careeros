@@ -240,7 +240,7 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
     if (localEligible) {
       const contentType = res.headers.get('content-type') || '';
       const isJson = contentType.includes('application/json');
-      const isContentRoute = input.includes('/content');
+      const isContentRoute = input.includes('/content') || input.includes('/watcher-script');
       const isGatewayOutage = res.status === 502 || res.status === 503 || res.status === 504 || res.status === 0;
       const isMissingApiProxy = res.status === 405 || (!isJson && (res.status === 404 || res.status === 200) && !isContentRoute);
       const isNonJsonResponse = !isContentRoute && !isJson;

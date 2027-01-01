@@ -6,11 +6,12 @@ import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
 import { DailyReviewPage } from './DailyReviewPage.tsx';
 import { ReportsPage } from './ReportsPage.tsx';
 import { AnalyticsPage } from './AnalyticsPage.tsx';
+import { WeeklyScheduleGoalReview } from '../components/reports/WeeklyScheduleGoalReview.tsx';
 
-export type ProgressTab = 'daily' | 'weekly' | 'monthly' | 'distribution';
+export type ProgressTab = 'daily' | 'weekly-visual' | 'weekly' | 'monthly' | 'distribution';
 
 function normalizeProgressTab(raw: string | null): ProgressTab {
-  if (raw === 'weekly' || raw === 'monthly' || raw === 'distribution') {
+  if (raw === 'weekly-visual' || raw === 'weekly' || raw === 'monthly' || raw === 'distribution') {
     return raw;
   }
   return 'daily';
@@ -18,6 +19,7 @@ function normalizeProgressTab(raw: string | null): ProgressTab {
 
 const TABS: Array<{ id: ProgressTab; label: string; icon: typeof CalendarCheck2 }> = [
   { id: 'daily', label: 'Daily Reports', icon: CalendarCheck2 },
+  { id: 'weekly-visual', label: 'Weekly Grid & Goals', icon: CalendarRange },
   { id: 'weekly', label: 'Weekly Reports', icon: CalendarRange },
   { id: 'monthly', label: 'Monthly Reports', icon: BarChart3 },
   { id: 'distribution', label: 'Time Distribution', icon: PieChart },
@@ -85,6 +87,7 @@ export function ProgressPage({
 
       <ErrorBoundary resetKey={tab} compact fallbackTitle="Could not display this report tab">
         {tab === 'daily' && <DailyReviewPage onDataChanged={onDataChanged} embedded />}
+        {tab === 'weekly-visual' && <WeeklyScheduleGoalReview refreshKey={refreshKey} />}
         {tab === 'weekly' && <ReportsPage forcedTab="weekly" embedded />}
         {tab === 'monthly' && <ReportsPage forcedTab="monthly" embedded />}
         {tab === 'distribution' && <AnalyticsPage refreshKey={refreshKey} embedded />}

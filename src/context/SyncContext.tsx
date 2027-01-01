@@ -86,12 +86,21 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshState]);
 
+  const broadcastCrossDeviceRefresh = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new Event('careeros-cross-device-sync'));
+    window.dispatchEvent(new Event('careeros-time-tracker-updated'));
+    window.dispatchEvent(new Event('careeros-goals-updated'));
+    window.dispatchEvent(new Event('careeros-projects-updated'));
+  }, []);
+
   const syncNow = useCallback(async () => {
     if (!userId || !isOnline) return;
     setSyncing(true);
     try {
       const result = await runFullSync(userId);
       await refreshState();
+      broadcastCrossDeviceRefresh();
       const totalApplied = result.synced + result.filesUploaded;
       if (result.conflicts > 0) {
         toast.error(`${result.conflicts} sync ${result.conflicts === 1 ? 'conflict needs' : 'conflicts need'} review`);
@@ -106,7 +115,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setSyncing(false);
     }
-  }, [userId, isOnline, refreshState, toast]);
+  }, [userId, isOnline, refreshState, broadcastCrossDeviceRefresh, toast]);
 
   // Auto-sync when coming back online or on initial signed-in load
   useEffect(() => {
@@ -121,6 +130,29 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       return () => window.clearTimeout(t);
     }
   }, [userId, isOnline, mutations.length, pendingFiles.length]);
+
+  // Pull fresh server progress across devices when returning to this app/tab
+  useEffect(() => {
+    if (!userId || !isOnline) return;
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.hidden) {
+        hiddenAt = Date.now();
+      } else if (hiddenAt > 0 && Date.now() - hiddenAt >= 20_000) {
+        hiddenAt = 0;
+        broadcastCrossDeviceRefresh();
+      }
+    };
+    const onOnline = () => {
+      broadcastCrossDeviceRefresh();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [userId, isOnline, broadcastCrossDeviceRefresh]);
 
   const retryFailed = useCallback(async () => {
     if (!userId) return;

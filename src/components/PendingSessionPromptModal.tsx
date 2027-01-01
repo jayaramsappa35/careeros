@@ -6,6 +6,7 @@ import { useToast } from '../context/ToastContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { createTtMutationId, getCachedTimeTrackerDay, saveOfflineEntryLocally } from '../lib/timeTrackerOffline.ts';
 import { formatMinutes, getIstNowParts } from '../lib/timeTrackerUtils.ts';
+import { findBestProjectAndGoalMatch, loadDailyAutomationSettings } from '../lib/dailyAutomations.ts';
 import { ACTIVITY_CATEGORIES, type ActivityCategory } from '../types/timeTracker.ts';
 import type { PersonalGoalsState } from '../types/personalGoals.ts';
 import { QuickAddProjectInline } from './projects/QuickAddProjectInline.tsx';
@@ -25,6 +26,8 @@ export function PendingSessionPromptModal({
     pausedByScreenOff,
     label,
     category,
+    linkedProjectId: timerProjectId,
+    linkedGoalId: timerGoalId,
     dismissReturnPrompt,
     start,
     reset,
@@ -36,12 +39,14 @@ export function PendingSessionPromptModal({
   const [durationMins, setDurationMins] = useState('15');
   const [projectId, setProjectId] = useState('');
   const [goalId, setGoalId] = useState('');
+  const [projectAutoHint, setProjectAutoHint] = useState(false);
+  const [goalAutoHint, setGoalAutoHint] = useState(false);
   const [conceptId, setConceptId] = useState('');
   const [markConceptDone, setMarkConceptDone] = useState(false);
   const [showAddProject, setShowAddProject] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const [projects, setProjects] = useState<Array<{ id: string; title: string; status: string }>>([]);
+  const [projects, setProjects] = useState<Array<{ id: string; title: string; status: string; category?: string; techStack?: string[] }>>([]);
   const [pgState, setPgState] = useState<PersonalGoalsState | null>(null);
 
   useEffect(() => {
@@ -56,26 +61,49 @@ export function PendingSessionPromptModal({
     setDurationMins(String(mins));
     setMarkConceptDone(false);
     setShowAddProject(false);
+    setProjectAutoHint(false);
+    setGoalAutoHint(false);
 
-    // Load live projects and goals cleanly
+    // Load live projects and goals cleanly + auto-link matching session target
     Promise.allSettled([
       authFetch('/api/v1/projects').then(async (r) => (r.ok ? r.json() : null)),
       authFetch('/api/v1/personal-goals/state').then(async (r) => (r.ok ? r.json() : null)),
     ]).then(([pRes, gRes]) => {
-      if (pRes.status === 'fulfilled' && pRes.value?.items) {
-        setProjects(
-          (pRes.value.items as Array<{ id: string; title: string; status: string }>).map((p) => ({
-            id: p.id,
-            title: p.title,
-            status: p.status,
-          })),
-        );
+      const loadedProjects =
+        pRes.status === 'fulfilled' && Array.isArray(pRes.value?.items)
+          ? (pRes.value.items as Array<{ id: string; title: string; status: string; category?: string; techStack?: string[] }>).map((p) => ({
+              id: p.id,
+              title: p.title,
+              status: p.status,
+              category: p.category,
+              techStack: p.techStack,
+            }))
+          : [];
+      setProjects(loadedProjects);
+
+      const loadedGoalsState =
+        gRes.status === 'fulfilled' && gRes.value ? (gRes.value as PersonalGoalsState) : null;
+      if (loadedGoalsState) setPgState(loadedGoalsState);
+
+      const match = findBestProjectAndGoalMatch({
+        label: label.trim(),
+        category: validCat,
+        projects: loadedProjects,
+        goals: loadedGoalsState?.goals || [],
+        settings: loadDailyAutomationSettings(user?.uid || null),
+        explicitProjectId: timerProjectId,
+        explicitGoalId: timerGoalId,
+      });
+      if (match.projectId) {
+        setProjectId(match.projectId);
+        setProjectAutoHint(match.projectAutoMatched);
       }
-      if (gRes.status === 'fulfilled' && gRes.value) {
-        setPgState(gRes.value as PersonalGoalsState);
+      if (match.goalId) {
+        setGoalId(match.goalId);
+        setGoalAutoHint(match.goalAutoMatched);
       }
     });
-  }, [pendingReturnPrompt, label, category, elapsedSeconds]);
+  }, [pendingReturnPrompt, label, category, elapsedSeconds, timerProjectId, timerGoalId, user?.uid]);
 
   const matchingConcepts = useMemo(() => {
     if (!pgState?.concepts) return [];
@@ -300,8 +328,13 @@ export function PendingSessionPromptModal({
         {/* Project selector + inline quick add */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <label className="text-xs font-semibold text-[#4D584F] dark:text-[#B4BEB6]">
-              Project (optional)
+            <label className="text-xs font-semibold text-[#4D584F] dark:text-[#B4BEB6] inline-flex items-center gap-1.5">
+              <span>Project (optional)</span>
+              {projectAutoHint && projectId && (
+                <span className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-[#B9FF62]/20 text-[#2F5700] dark:text-[#B9FF62]">
+                  Auto-linked
+                </span>
+              )}
             </label>
             {!showAddProject && (
               <button
@@ -342,12 +375,13 @@ export function PendingSessionPromptModal({
         {pgState && pgState.goals.length > 0 && (
           <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-3 space-y-2.5">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <Field label="Update Goal Progress">
+              <Field label={goalAutoHint && goalId ? 'Update Goal Progress (Auto-linked)' : 'Update Goal Progress'}>
                 <select
                   className={inputClass}
                   value={goalId}
                   onChange={(e) => {
                     setGoalId(e.target.value);
+                    setGoalAutoHint(false);
                     setConceptId('');
                     setMarkConceptDone(false);
                   }}

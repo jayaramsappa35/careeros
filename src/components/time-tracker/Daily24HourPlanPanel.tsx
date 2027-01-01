@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Save,
   Sparkles,
+  Star,
   Trash2,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
@@ -31,120 +32,17 @@ import type {
 import { RealLiveMonitorBar } from './RealLiveMonitorBar.tsx';
 import { Modal, PrimaryButton, SecondaryButton, SurfaceCard, inputClass } from '../ui/Primitives.tsx';
 
-export type Plan24Category =
-  | 'AI Engineering'
-  | 'Full-Stack Development'
-  | 'DSA'
-  | 'Communication'
-  | 'Work / College'
-  | 'Sleep / Rest'
-  | 'Meals / Health'
-  | 'Break / Buffer'
-  | 'Others';
+import {
+  LEARNING_PLAN_CATEGORIES as LEARNING_CATEGORIES,
+  PLAN_CATEGORIES,
+  buildPreset24hBlocks,
+  mapPlanCategoryToTrackerCategory as mapToTrackerCategory,
+  type DayPresetKey,
+  type HourPlanBlock,
+  type Plan24Category,
+} from '../../lib/dayTemplatePresets.ts';
 
-export interface HourPlanBlock extends DayPlanBlockItem {
-  category: Plan24Category;
-}
-
-const PLAN_CATEGORIES: Plan24Category[] = [
-  'AI Engineering',
-  'Full-Stack Development',
-  'DSA',
-  'Communication',
-  'Work / College',
-  'Sleep / Rest',
-  'Meals / Health',
-  'Break / Buffer',
-  'Others',
-];
-
-const LEARNING_CATEGORIES = new Set<Plan24Category>([
-  'AI Engineering',
-  'Full-Stack Development',
-  'DSA',
-  'Communication',
-]);
-
-function mapToTrackerCategory(cat: Plan24Category): ActivityCategory {
-  if (cat === 'AI Engineering') return 'AI Engineering';
-  if (cat === 'Full-Stack Development') return 'Full-Stack Development';
-  if (cat === 'DSA') return 'DSA';
-  if (cat === 'Communication') return 'Communication';
-  return 'Others';
-}
-
-export function buildPreset24hBlocks(preset: 'builder' | 'workday' | 'sprint' | 'blank'): HourPlanBlock[] {
-  const make = (hourSlot: number, category: Plan24Category, title: string, plannedMinutes = 60): HourPlanBlock => ({
-    hourSlot,
-    title,
-    category,
-    plannedMinutes,
-    done: false,
-    loggedToTracker: false,
-    linkedProjectId: null,
-    linkedGoalId: null,
-  });
-
-  if (preset === 'blank') {
-    return Array.from({ length: 24 }, (_, h) => make(h, h < 6 ? 'Sleep / Rest' : 'Others', '', 60));
-  }
-
-  if (preset === 'workday') {
-    return Array.from({ length: 24 }, (_, h) => {
-      if (h < 6 || h === 23) return make(h, 'Sleep / Rest', h === 23 ? 'Wind down & sleep' : 'Sleep');
-      if (h === 6) return make(h, 'Meals / Health', 'Wake up, water & workout');
-      if (h === 7) return make(h, 'DSA', 'Morning DSA problem (1–2 medium)');
-      if (h === 8) return make(h, 'Meals / Health', 'Breakfast & commute prep');
-      if (h >= 9 && h <= 12) return make(h, 'Work / College', 'Core work / college block');
-      if (h === 13) return make(h, 'Meals / Health', 'Lunch & walk reset');
-      if (h >= 14 && h <= 17) return make(h, 'Work / College', 'Afternoon work / delivery');
-      if (h === 18) return make(h, 'Break / Buffer', 'Rest, snack & reset');
-      if (h === 19) return make(h, 'AI Engineering', 'AI Engineer roadmap deep study');
-      if (h === 20) return make(h, 'Full-Stack Development', 'Full-Stack build & hands-on coding');
-      if (h === 21) return make(h, 'Meals / Health', 'Dinner & family time');
-      return make(h, 'Communication', 'Speaking drill + daily review', 60);
-    });
-  }
-
-  if (preset === 'sprint') {
-    return Array.from({ length: 24 }, (_, h) => {
-      if (h < 6 || h === 23) return make(h, 'Sleep / Rest', 'Sleep');
-      if (h === 6) return make(h, 'Meals / Health', 'Morning exercise & hydration');
-      if (h === 7) return make(h, 'Meals / Health', 'Breakfast & plan review');
-      if (h >= 8 && h <= 10) return make(h, 'AI Engineering', 'Deep AI Engineer Master Curriculum sprint');
-      if (h === 11) return make(h, 'DSA', 'Timed DSA problem solving');
-      if (h === 12) return make(h, 'Break / Buffer', 'Reset & light walk');
-      if (h === 13) return make(h, 'Meals / Health', 'Lunch & power nap', 60);
-      if (h >= 14 && h <= 16) return make(h, 'Full-Stack Development', 'Ship real project milestone');
-      if (h === 17) return make(h, 'Communication', 'Explain project / mock interview drill');
-      if (h === 18) return make(h, 'Break / Buffer', 'Gym / evening walk');
-      if (h === 19) return make(h, 'AI Engineering', 'Build AI/RAG/Agent experiment');
-      if (h === 20) return make(h, 'Meals / Health', 'Dinner');
-      if (h === 21) return make(h, 'DSA', 'Revision & weak-spot drill');
-      return make(h, 'Others', 'Log progress, update tomorrow plan & sleep prep');
-    });
-  }
-
-  // Default: AI + Full-Stack Builder Day
-  return Array.from({ length: 24 }, (_, h) => {
-    if (h < 6 || h === 23) return make(h, 'Sleep / Rest', h === 23 ? 'Sleep prep & rest' : 'Deep sleep');
-    if (h === 6) return make(h, 'Meals / Health', 'Morning routine & movement');
-    if (h === 7) return make(h, 'DSA', 'DSA pattern practice (C++)');
-    if (h === 8) return make(h, 'Meals / Health', 'Breakfast & setup');
-    if (h === 9 || h === 10) return make(h, 'AI Engineering', 'AI Engineer roadmap concepts + code');
-    if (h === 11) return make(h, 'Break / Buffer', 'Short break & revision notes');
-    if (h === 12) return make(h, 'Full-Stack Development', 'Full-Stack implementation block');
-    if (h === 13) return make(h, 'Meals / Health', 'Lunch & recharge');
-    if (h === 14 || h === 15) return make(h, 'Full-Stack Development', 'Project build & testing');
-    if (h === 16) return make(h, 'AI Engineering', 'Hands-on AI/LLM mini-project');
-    if (h === 17) return make(h, 'Break / Buffer', 'Walk / workout / snack');
-    if (h === 18) return make(h, 'Communication', 'Speaking drill & tech explanation');
-    if (h === 19) return make(h, 'DSA', 'Re-solve weak DSA problems');
-    if (h === 20) return make(h, 'Meals / Health', 'Dinner & personal break');
-    if (h === 21) return make(h, 'AI Engineering', 'Read paper / cheat-sheet revision');
-    return make(h, 'Others', 'Daily review, checkboxes & tomorrow plan');
-  });
-}
+export { buildPreset24hBlocks, type HourPlanBlock, type Plan24Category };
 
 function catBadgeClass(cat: Plan24Category): string {
   switch (cat) {
@@ -203,7 +101,7 @@ export function Daily24HourPlanPanel({
   const loadTemplates = useCallback(async () => {
     try {
       const res = await authFetch('/api/v1/time-tracker/templates');
-      if (!res.ok || res.headers.get('x-careeros-source') === 'local-db') return;
+      if (!res.ok) return;
       const data = (await res.json()) as { items?: DayTemplate[] };
       setSavedTemplates(Array.isArray(data.items) ? data.items : []);
     } catch {
@@ -386,11 +284,12 @@ export function Daily24HourPlanPanel({
     scheduleDbSave(next, tplId, tplNameVal);
   };
 
-  const applyPreset = (preset: 'builder' | 'workday' | 'sprint' | 'blank') => {
-    const labelMap: Record<typeof preset, string> = {
+  const applyPreset = (preset: DayPresetKey) => {
+    const labelMap: Record<DayPresetKey, string> = {
+      weekday: 'Weekday',
+      sprint: 'Sprint',
+      deepwork: 'Deep Work',
       builder: 'AI + FS Builder',
-      workday: 'Workday + Study',
-      sprint: 'Deep Sprint',
       blank: 'Blank',
     };
     const next = buildPreset24hBlocks(preset);
@@ -461,6 +360,24 @@ export function Daily24HourPlanPanel({
       toast.error('Could not save template — check your connection.');
     } finally {
       setTplSaving(false);
+    }
+  };
+
+  const handleToggleDefault = async (tpl: DayTemplate) => {
+    try {
+      const res = await authFetch(`/api/v1/time-tracker/templates/${encodeURIComponent(tpl.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isDefault: !tpl.isDefault }),
+      });
+      if (!res.ok) {
+        toast.error('Could not update default template.');
+        return;
+      }
+      await loadTemplates();
+      toast.success(!tpl.isDefault ? `"${tpl.name}" set as default template` : `Removed default from "${tpl.name}"`);
+    } catch {
+      toast.error('Failed to update template.');
     }
   };
 
@@ -796,6 +713,17 @@ export function Daily24HourPlanPanel({
                     </button>
                     <button
                       type="button"
+                      onClick={() => void handleToggleDefault(tpl)}
+                      aria-label={`Set template ${tpl.name} as default`}
+                      title={tpl.isDefault ? 'Default template' : 'Set as default'}
+                      className={`p-1.5 cursor-pointer ${
+                        tpl.isDefault ? 'text-[#63B000] dark:text-[#B9FF62]' : 'text-[#6B766D] hover:text-[#63B000]'
+                      }`}
+                    >
+                      <Star className={`w-3 h-3 ${tpl.isDefault ? 'fill-current' : ''}`} />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void handleDeleteTemplate(tpl)}
                       aria-label={`Delete template ${tpl.name}`}
                       className="pr-2 py-1.5 text-[#6B766D] hover:text-red-500 cursor-pointer"
@@ -814,24 +742,31 @@ export function Daily24HourPlanPanel({
             </span>
             <button
               type="button"
-              onClick={() => applyPreset('builder')}
+              onClick={() => applyPreset('weekday')}
               className="px-2.5 py-1 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs font-semibold hover:border-[#6EA900] cursor-pointer"
             >
-              AI + FS Builder
-            </button>
-            <button
-              type="button"
-              onClick={() => applyPreset('workday')}
-              className="px-2.5 py-1 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs font-semibold hover:border-[#6EA900] cursor-pointer"
-            >
-              Workday + Study
+              Weekday
             </button>
             <button
               type="button"
               onClick={() => applyPreset('sprint')}
               className="px-2.5 py-1 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs font-semibold hover:border-[#6EA900] cursor-pointer"
             >
-              Deep Sprint
+              Sprint
+            </button>
+            <button
+              type="button"
+              onClick={() => applyPreset('deepwork')}
+              className="px-2.5 py-1 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs font-semibold hover:border-[#6EA900] cursor-pointer"
+            >
+              Deep Work
+            </button>
+            <button
+              type="button"
+              onClick={() => applyPreset('builder')}
+              className="px-2.5 py-1 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs font-semibold hover:border-[#6EA900] cursor-pointer"
+            >
+              AI + FS Builder
             </button>
             <button
               type="button"

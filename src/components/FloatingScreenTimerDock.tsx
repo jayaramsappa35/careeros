@@ -1,10 +1,23 @@
-import { useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Pause, Play, Timer } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, ChevronDown, ChevronUp, Mic, Pause, PictureInPicture2, Play, Timer } from 'lucide-react';
 import { formatClock, useFocusTimer } from '../context/FocusTimerContext.tsx';
+import { useToast } from '../context/ToastContext.tsx';
+import {
+  closeTimerPipWindow,
+  isDocumentPiPSupported,
+  isTimerPipOpen,
+  openTimerPipWindow,
+  updateTimerPipWindow,
+} from '../lib/timerPipWindow.ts';
 
 const DOCK_COLLAPSED_KEY = 'careeros_timer_dock_collapsed_v1';
 
-export function FloatingScreenTimerDock() {
+export function FloatingScreenTimerDock({
+  onOpenVoice,
+}: {
+  onOpenVoice?: () => void;
+}) {
+  const { toast } = useToast();
   const {
     status,
     elapsedSeconds,
@@ -26,6 +39,61 @@ export function FloatingScreenTimerDock() {
       return false;
     }
   });
+  const [pipOpen, setPipOpen] = useState<boolean>(() => isTimerPipOpen());
+
+  const isRunning = status === 'running';
+  const hasElapsed = elapsedSeconds > 0 || status === 'paused' || status === 'completed';
+  const clockText = formatClock(displaySeconds);
+
+  // Keep open Always-on-Top PiP popup synced live every tick
+  useEffect(() => {
+    if (!isTimerPipOpen()) {
+      if (pipOpen) setPipOpen(false);
+      return;
+    }
+    updateTimerPipWindow({
+      clock: clockText,
+      label: label.trim(),
+      isRunning,
+      pausedByScreenOff,
+      hasElapsed,
+      autoPause: autoPauseOnScreenOff,
+    });
+  }, [clockText, label, isRunning, pausedByScreenOff, hasElapsed, autoPauseOnScreenOff, pipOpen]);
+
+  const handleTogglePip = async () => {
+    if (isTimerPipOpen()) {
+      closeTimerPipWindow();
+      setPipOpen(false);
+      return;
+    }
+    const res = await openTimerPipWindow(
+      {
+        clock: clockText,
+        label: label.trim(),
+        isRunning,
+        pausedByScreenOff,
+        hasElapsed,
+        autoPause: autoPauseOnScreenOff,
+      },
+      {
+        onToggleRun: () => {
+          if (status === 'running') pause();
+          else start();
+        },
+        onFinishLog: () => finishAndPrompt(),
+        onOpenVoice: () => onOpenVoice?.(),
+        onToggleAutoPause: () => setAutoPauseOnScreenOff(!autoPauseOnScreenOff),
+        onClose: () => setPipOpen(false),
+      },
+    );
+    if (res.opened) {
+      setPipOpen(true);
+      toast.success('Timer popped out — stays on top over VS Code and other apps!');
+    } else {
+      toast.info(res.reason || 'Always-on-top popup is supported in Chrome/Edge on desktop.');
+    }
+  };
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -39,12 +107,9 @@ export function FloatingScreenTimerDock() {
     });
   };
 
-  const isRunning = status === 'running';
-  const hasElapsed = elapsedSeconds > 0 || status === 'paused' || status === 'completed';
-
   if (collapsed && !isRunning) {
     return (
-      <div className="fixed left-3 sm:left-5 lg:left-[268px] bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5 z-30">
+      <div className="fixed left-3 sm:left-5 lg:left-[268px] bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5 z-30 flex items-center gap-1.5">
         <button
           type="button"
           onClick={toggleCollapsed}
@@ -56,6 +121,17 @@ export function FloatingScreenTimerDock() {
           <span className="text-xs font-semibold">Timer</span>
           <ChevronUp className="w-3.5 h-3.5 text-[#9AA39C]" />
         </button>
+        {onOpenVoice && (
+          <button
+            type="button"
+            onClick={onOpenVoice}
+            title="Speak to update progress"
+            aria-label="Speak to update progress"
+            className="w-11 h-11 rounded-2xl bg-[#B9FF62] text-[#0B0D0C] shadow-xl flex items-center justify-center active:scale-95 transition cursor-pointer"
+          >
+            <Mic className="w-4 h-4" />
+          </button>
+        )}
       </div>
     );
   }
@@ -64,10 +140,10 @@ export function FloatingScreenTimerDock() {
     <div
       role="region"
       aria-label="Floating screen-on learning timer"
-      className="fixed left-3 sm:left-5 lg:left-[268px] bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5 z-30 max-w-[calc(100vw-5.5rem)] sm:max-w-sm"
+      className="fixed left-3 sm:left-5 lg:left-[268px] bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-5 z-30 max-w-[calc(100vw-5.5rem)] sm:max-w-md"
     >
       <div
-        className={`rounded-2xl border shadow-2xl backdrop-blur-md px-3 py-2 flex items-center gap-2 transition ${
+        className={`rounded-2xl border shadow-2xl backdrop-blur-md px-3 py-2 flex items-center gap-1.5 transition ${
           isRunning
             ? 'bg-[#0F1410]/95 border-[#6EA900] text-[#F4F6F4]'
             : pausedByScreenOff
@@ -92,16 +168,16 @@ export function FloatingScreenTimerDock() {
           />
           <div className="min-w-0">
             <div className="font-mono text-sm font-bold leading-none tabular-nums">
-              {formatClock(displaySeconds)}
+              {clockText}
             </div>
-            <div className="text-[10px] leading-tight mt-0.5 text-[#647066] dark:text-[#9AA39C] truncate max-w-[120px] sm:max-w-[160px]">
+            <div className="text-[10px] leading-tight mt-0.5 text-[#647066] dark:text-[#9AA39C] truncate max-w-[100px] sm:max-w-[140px]">
               {isRunning
                 ? label.trim() || (autoPauseOnScreenOff ? 'Screen-on tracking' : 'Running')
                 : pausedByScreenOff
                   ? 'Paused (screen off)'
                   : hasElapsed
-                    ? 'Paused · tap ✓ to log'
-                    : 'Learning shortcut'}
+                    ? 'Paused · tap Log'
+                    : 'Timer shortcut'}
             </div>
           </div>
         </button>
@@ -129,6 +205,34 @@ export function FloatingScreenTimerDock() {
             </button>
           )}
 
+          {onOpenVoice && (
+            <button
+              type="button"
+              onClick={onOpenVoice}
+              aria-label="Speak to update progress"
+              title="Speak to log progress"
+              className="w-8 h-8 rounded-xl border border-[#D8DFD7] dark:border-[#2C352E] bg-[#F4F6F3] dark:bg-[#1A211C] text-[#3B6B00] dark:text-[#B9FF62] flex items-center justify-center active:scale-95 transition cursor-pointer"
+            >
+              <Mic className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {isDocumentPiPSupported() && (
+            <button
+              type="button"
+              onClick={handleTogglePip}
+              aria-label={pipOpen ? 'Close always-on-top timer popup' : 'Pop out always-on-top timer popup'}
+              title={pipOpen ? 'Close floating popup' : 'Pop out over VS Code & other apps'}
+              className={`hidden sm:flex w-8 h-8 rounded-xl border items-center justify-center active:scale-95 transition cursor-pointer ${
+                pipOpen
+                  ? 'border-[#6EA900] bg-[#B9FF62]/20 text-[#B9FF62]'
+                  : 'border-[#D8DFD7] dark:border-[#2C352E] bg-[#F4F6F3] dark:bg-[#1A211C] text-[#4D584F] dark:text-[#A4AEA6] hover:text-[#B9FF62]'
+              }`}
+            >
+              <PictureInPicture2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           {hasElapsed && (
             <button
               type="button"
@@ -139,26 +243,6 @@ export function FloatingScreenTimerDock() {
             >
               <Check className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Log</span>
-            </button>
-          )}
-
-          {!isRunning && !hasElapsed && (
-            <button
-              type="button"
-              onClick={() => setAutoPauseOnScreenOff(!autoPauseOnScreenOff)}
-              title={
-                autoPauseOnScreenOff
-                  ? 'Auto-pause on screen off is ON (click to toggle)'
-                  : 'Auto-pause on screen off is OFF (click to toggle)'
-              }
-              aria-label="Toggle auto-pause when screen turns off"
-              className={`hidden sm:inline-flex h-8 px-2 rounded-xl border text-[10px] font-semibold items-center cursor-pointer ${
-                autoPauseOnScreenOff
-                  ? 'border-[#6EA900]/50 text-[#3B6B00] dark:text-[#B9FF62]'
-                  : 'border-[#D8DFD7] dark:border-[#2C342E] text-[#6E7A70]'
-              }`}
-            >
-              {autoPauseOnScreenOff ? 'Auto' : '24/7'}
             </button>
           )}
 

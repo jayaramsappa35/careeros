@@ -1,7 +1,27 @@
-import React, { useEffect, useState } from 'react';
-import { Sparkles, Send, Vault, FileText, FolderKanban, Target } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Sparkles,
+  Send,
+  Vault,
+  FileText,
+  FolderKanban,
+  Target,
+  ShieldCheck,
+  Mic,
+  ListChecks,
+  Printer,
+  Briefcase,
+} from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
+import { runOfflineCareerAI } from '../lib/offlineAiEngine.ts';
+import {
+  buildAutoPortfolioMarkdown,
+  buildPrintableDossierHtml,
+  type CoachSuiteDataset,
+} from '../lib/offlineCoachSuite.ts';
+import { InterviewDrillsPanel } from '../components/ai-coach/InterviewDrillsPanel.tsx';
+import { CoachChecklistsHub } from '../components/ai-coach/CoachChecklistsHub.tsx';
 import { CopyMarkdownButton, SafeMarkdown } from '../components/SafeMarkdown.tsx';
 import type { AIGeneration, Project } from '../types/career.ts';
 import {
@@ -37,6 +57,7 @@ const COACH_QUICK_QUESTIONS = [
 
 export function AIAssistantPage() {
   const { toast } = useToast();
+  const [hubTab, setHubTab] = useState<'coach' | 'drills' | 'checklists' | 'dossier'>('coach');
   const [mode, setMode] = useState<(typeof MODES)[number]['key']>('career_coach');
   const [targetRole, setTargetRole] = useState('');
   const [projectId, setProjectId] = useState('');
@@ -44,6 +65,21 @@ export function AIAssistantPage() {
   const [question, setQuestion] = useState('');
   const [notes, setNotes] = useState('');
   const [projects, setProjects] = useState<Project[]>([]);
+  const [dataset, setDataset] = useState<CoachSuiteDataset>(() => ({
+    todayDate: todayIso(),
+    profile: null,
+    projects: [],
+    skills: [],
+    goals: [],
+    achievements: [],
+    opportunities: [],
+    contacts: [],
+    learningRecords: [],
+    concepts: [],
+    weeklyHours: 0,
+    totalRecordedHours: 0,
+    categoryHours: [],
+  }));
   const [history, setHistory] = useState<AIGeneration[]>([]);
   const [activeOutput, setActiveOutput] = useState<AIGeneration | null>(null);
   const [running, setRunning] = useState(false);
@@ -57,23 +93,119 @@ export function AIAssistantPage() {
   const [savingAction, setSavingAction] = useState(false);
 
   useEffect(() => {
-    authFetch('/api/v1/projects')
-      .then((r) => (r.ok ? r.json() : { items: [] }))
-      .then((d) => {
-        const list = d.items ?? [];
-        setProjects(list);
-        if (list[0]) setSaveProjectTargetId(list[0].id);
-      })
-      .catch(() => {});
-    authFetch('/api/v1/ai/history')
-      .then((r) => (r.ok ? r.json() : { items: [] }))
-      .then((d) => {
-        const list = d.items ?? [];
-        setHistory(list);
-        if (list[0]) setActiveOutput(list[0]);
-      })
-      .catch(() => {});
+    const getJson = (url: string) =>
+      authFetch(url)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+
+    Promise.allSettled([
+      getJson('/api/v1/projects'),
+      getJson('/api/v1/ai/history'),
+      getJson('/api/v1/skills'),
+      getJson('/api/v1/goals'),
+      getJson('/api/v1/achievements'),
+      getJson('/api/v1/opportunities'),
+      getJson('/api/v1/contacts'),
+      getJson('/api/v1/learning'),
+      getJson('/api/v1/dashboard'),
+      getJson('/api/v1/personal-goals/state'),
+    ]).then(([projR, histR, skillsR, goalsR, achR, oppR, contR, learnR, dashR, pgR]) => {
+      const projList: Project[] =
+        projR.status === 'fulfilled' && Array.isArray(projR.value?.items) ? projR.value.items : [];
+      setProjects(projList);
+      if (projList[0]) setSaveProjectTargetId(projList[0].id);
+
+      const histList: AIGeneration[] =
+        histR.status === 'fulfilled' && Array.isArray(histR.value?.items) ? histR.value.items : [];
+      setHistory(histList);
+      if (histList[0]) setActiveOutput(histList[0]);
+
+      const dash = dashR.status === 'fulfilled' ? dashR.value : null;
+      const pg = pgR.status === 'fulfilled' ? pgR.value : null;
+      const goalsArr = goalsR.status === 'fulfilled' && Array.isArray(goalsR.value?.items) ? goalsR.value.items : [];
+      const pgGoals = Array.isArray(pg?.goals) ? pg.goals : [];
+      const mergedGoals = pgGoals.length > 0 ? pgGoals : goalsArr;
+      const pgGoalTitleMap = new Map<string, string>(
+        pgGoals.map((g: { id: string; title: string }) => [g.id, g.title]),
+      );
+
+      const totalHrsFromCats = Array.isArray(dash?.categoryBreakdown)
+        ? (dash.categoryBreakdown as Array<{ name: string; hours: number }>).reduce(
+            (sum, c) => sum + (Number(c.hours) || 0),
+            0,
+          )
+        : 0;
+
+      setDataset({
+        todayDate: todayIso(),
+        profile: dash?.profile || null,
+        projects: projList.map((p) => ({
+          id: p.id,
+          title: p.title,
+          status: p.status,
+          summary: p.summary,
+          description: p.description,
+          technologies: p.technologies,
+          challenges: p.challenges,
+          outcomes: p.outcomes,
+        })),
+        skills: skillsR.status === 'fulfilled' && Array.isArray(skillsR.value?.items) ? skillsR.value.items : [],
+        goals: mergedGoals,
+        achievements: achR.status === 'fulfilled' && Array.isArray(achR.value?.items) ? achR.value.items : [],
+        opportunities: oppR.status === 'fulfilled' && Array.isArray(oppR.value?.items) ? oppR.value.items : [],
+        contacts: contR.status === 'fulfilled' && Array.isArray(contR.value?.items) ? contR.value.items : [],
+        learningRecords: learnR.status === 'fulfilled' && Array.isArray(learnR.value?.items) ? learnR.value.items : [],
+        concepts: Array.isArray(pg?.concepts)
+          ? pg.concepts.map((c: { id: string; title: string; status?: string; goalId?: string; updatedAt?: string }) => ({
+              id: c.id,
+              title: c.title,
+              status: c.status,
+              goalTitle: c.goalId ? pgGoalTitleMap.get(c.goalId) : undefined,
+              updatedAt: c.updatedAt,
+            }))
+          : [],
+        weeklyHours: Number(dash?.kpis?.weeklyHours) || 0,
+        totalRecordedHours: totalHrsFromCats || Number(dash?.kpis?.monthlyHours) || Number(dash?.kpis?.weeklyHours) || 0,
+        categoryHours: Array.isArray(dash?.categoryBreakdown)
+          ? (dash.categoryBreakdown as Array<{ name: string; hours: number }>).map((c) => ({
+              category: c.name,
+              hours: Number(c.hours) || 0,
+            }))
+          : [],
+      });
+    });
   }, []);
+
+  const portfolioMarkdown = useMemo(() => buildAutoPortfolioMarkdown(dataset), [dataset]);
+
+  const printDossierPdf = () => {
+    try {
+      const html = buildPrintableDossierHtml(dataset);
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.srcdoc = html;
+      document.body.appendChild(iframe);
+      iframe.onload = () => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } catch {
+          toast.error('Print dialog could not open on this device.');
+        } finally {
+          window.setTimeout(() => {
+            if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+          }, 1500);
+        }
+      };
+    } catch {
+      toast.error('Could not generate printable PDF dossier.');
+    }
+  };
 
   const run = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,16 +221,64 @@ export function AIAssistantPage() {
           jobDescription: jobDescription.trim() || undefined,
           question: question.trim() || undefined,
           notes: notes.trim() || undefined,
+          engine: 'offline',
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'AI generation failed.');
-      setActiveOutput(data.item);
-      setHistory((prev) => [data.item, ...prev]);
-      toast.success('Draft generated');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'AI generation failed.');
-      toast.error('Could not generate draft');
+      if (res.ok && data.item) {
+        setActiveOutput(data.item);
+        setHistory((prev) => [data.item, ...prev.filter((h) => h.id !== data.item.id)]);
+        toast.success('Generated on-device (no API used)');
+        return;
+      }
+      if (res.ok && typeof data.outputText === 'string') {
+        const localItem: AIGeneration = {
+          id: `local-${Date.now()}`,
+          mode,
+          promptSummary: (question || targetRole || mode).slice(0, 140),
+          outputText: data.outputText,
+          createdAt: new Date().toISOString(),
+        };
+        setActiveOutput(localItem);
+        setHistory((prev) => [localItem, ...prev]);
+        toast.success('Generated offline on-device');
+        return;
+      }
+      throw new Error(data.error || 'Fallback to local engine');
+    } catch {
+      const fallbackText = runOfflineCareerAI({
+        mode,
+        question: question.trim() || undefined,
+        targetRole: targetRole.trim() || undefined,
+        projectId: projectId || undefined,
+        jobDescription: jobDescription.trim() || undefined,
+        notes: notes.trim() || undefined,
+        context: {
+          todayDate: todayIso(),
+          projects: projects.map((p) => ({
+            id: p.id,
+            title: p.title,
+            status: p.status,
+            technologies: p.technologies,
+            summary: p.summary,
+            description: p.description,
+            challenges: p.challenges,
+            outcomes: p.outcomes,
+            testingNotes: p.testingNotes,
+            milestones: p.milestones?.map((m) => ({ title: m.title, isCompleted: m.isCompleted })),
+          })),
+        },
+      });
+      const localItem: AIGeneration = {
+        id: `local-${Date.now()}`,
+        mode,
+        promptSummary: (question || targetRole || mode).slice(0, 140),
+        outputText: fallbackText,
+        createdAt: new Date().toISOString(),
+      };
+      setActiveOutput(localItem);
+      setHistory((prev) => [localItem, ...prev]);
+      toast.success('Generated offline (zero internet required)');
     } finally {
       setRunning(false);
     }
@@ -207,12 +387,74 @@ export function AIAssistantPage() {
   return (
     <div>
       <PageHeader
-        title="AI Career Assistant"
-        subtitle="Grounded strictly in your persisted records. Copy formatted Markdown or explicitly approve before saving to any module."
+        title="Offline AI Coach & Drills"
+        subtitle="Zero API keys, zero internet required. Grounded strictly in your real CareerOS records."
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <SecondaryButton type="button" onClick={printDossierPdf} className="min-h-[38px] text-xs">
+              <Printer className="w-3.5 h-3.5 text-[#4B8200] dark:text-[#B9FF62]" />
+              <span>Print PDF Dossier</span>
+            </SecondaryButton>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#B9FF62]/15 border border-[#6EA900]/40 text-xs font-semibold text-[#3B6B00] dark:text-[#B9FF62]">
+              <ShieldCheck className="w-3.5 h-3.5" /> No API · Offline Ready
+            </span>
+          </div>
+        }
       />
+
+      <div className="flex overflow-x-auto no-scrollbar gap-2 border-b border-[#EAEEE9] dark:border-[#202621] pb-3 mb-5">
+        {([
+          { id: 'coach', label: 'AI Coach', icon: Sparkles },
+          { id: 'drills', label: 'Interview Drills', icon: Mic },
+          { id: 'checklists', label: 'Checklists & Alerts', icon: ListChecks },
+          { id: 'dossier', label: 'Portfolio Dossier', icon: Briefcase },
+        ] as const).map((t) => {
+          const Icon = t.icon;
+          const active = hubTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setHubTab(t.id)}
+              className={`inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                active
+                  ? 'bg-[#B9FF62] text-[#0B0D0C]'
+                  : 'text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#EAEEE9] dark:hover:bg-[#1C211D]'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
 
       {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
 
+      {hubTab === 'drills' && <InterviewDrillsPanel dataset={dataset} />}
+      {hubTab === 'checklists' && <CoachChecklistsHub dataset={dataset} />}
+      {hubTab === 'dossier' && (
+        <SurfaceCard className="p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#EAEEE9] dark:border-[#202621]">
+            <div>
+              <h2 className="text-base font-bold font-display">Auto-Generated Portfolio Summary</h2>
+              <p className="text-xs text-[#58635A] dark:text-[#9AA39C]">
+                Built live from your logged hours, projects, skills, and achievements — zero fabricated claims.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <CopyMarkdownButton markdown={portfolioMarkdown} />
+              <PrimaryButton type="button" onClick={printDossierPdf} className="min-h-[38px] text-xs">
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print / Save PDF Dossier</span>
+              </PrimaryButton>
+            </div>
+          </div>
+          <SafeMarkdown content={portfolioMarkdown} />
+        </SurfaceCard>
+      )}
+
+      {hubTab === 'coach' && (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <SurfaceCard className="p-5 lg:col-span-1">
           <form onSubmit={run} className="space-y-4">
@@ -359,9 +601,9 @@ export function AIAssistantPage() {
             ) : (
               <div className="h-full flex flex-col items-center justify-center text-center py-16">
                 <Sparkles className="w-7 h-7 text-[#4B8200] dark:text-[#B9FF62] mb-3" />
-                <h3 className="text-base font-semibold">Ready when you are</h3>
+                <h3 className="text-base font-semibold">Ready offline &amp; online</h3>
                 <p className="mt-1 text-sm text-[#6E7A70] max-w-sm">
-                  Choose an analysis mode and CareerOS will review your persisted skills, projects, activities, and achievements via Gemini.
+                  Choose any analysis mode and CareerOS analyzes your skills, projects, 24h logs, roadmap concepts, and coding activity locally with no API or internet required.
                 </p>
               </div>
             )}
@@ -386,6 +628,7 @@ export function AIAssistantPage() {
           )}
         </div>
       </div>
+      )}
 
       <Modal open={saveProjectOpen} onClose={() => setSaveProjectOpen(false)} title="Append Draft to Project Updates">
         <form onSubmit={appendToProject} className="space-y-4">

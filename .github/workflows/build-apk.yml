@@ -8,6 +8,8 @@ on:
       - 'android/**'
       - 'capacitor.config.ts'
       - 'package.json'
+      - 'public/**'
+      - 'index.html'
       - '.github/workflows/build-apk.yml'
     tags:
       - 'v*'
@@ -2170,8 +2172,34 @@ jobs:
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: ${{ env.APK_PATH }}
+          archive: false
           retention-days: 30
           if-no-files-found: error
+
+      - name: Publish rolling apk-latest GitHub Release (1-tap phone install)
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          COMMIT_MSG=$(git log -1 --pretty=%s | head -n1)
+          APK_BASENAME=$(basename "$APK_PATH")
+          NOTES="Latest compiled CareerOS Android APK.\n\n- File: \`${APK_BASENAME}\`\n- Commit: \`${SHORT_SHA}\` — ${COMMIT_MSG}\n- Build: \`#${GITHUB_RUN_NUMBER}\`\n- After installing once, future UI/feature updates arrive automatically inside the app via Live OTA (\`ota-latest\`)."
+
+          if gh release view apk-latest >/dev/null 2>&1; then
+            gh release upload apk-latest "$APK_PATH" --clobber
+            gh release edit apk-latest \
+              --title "CareerOS Android APK (Latest: ${SHORT_SHA})" \
+              --notes "$(printf '%b' "$NOTES")" \
+              --target "$GITHUB_SHA" \
+              --latest=false
+          else
+            gh release create apk-latest "$APK_PATH" \
+              --title "CareerOS Android APK (Latest: ${SHORT_SHA})" \
+              --notes "$(printf '%b' "$NOTES")" \
+              --target "$GITHUB_SHA" \
+              --latest=false
+          fi
 
       - name: Attach APK to GitHub Release on version tags
         if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'

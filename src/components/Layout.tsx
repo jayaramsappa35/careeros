@@ -16,6 +16,7 @@ import {
   Home,
   LayoutDashboard,
   MessageSquare,
+  Mic,
   Moon,
   Plus,
   Search,
@@ -50,10 +51,14 @@ import { useReminders } from '../context/ReminderContext.tsx';
 import { formatClock, useFocusTimer, type QuickAddPrefill } from '../context/FocusTimerContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { usePWAInstall } from '../lib/usePWAInstall.ts';
+import { isNativeCapacitorPlatform } from '../lib/nativeShell.ts';
 import { triggerInAppRescue } from '../lib/nativeGuardian.ts';
 import { FocusTimerDrawer } from './FocusTimerDrawer.tsx';
 import { FloatingScreenTimerDock } from './FloatingScreenTimerDock.tsx';
 import { PendingSessionPromptModal } from './PendingSessionPromptModal.tsx';
+import { VoiceProgressModal } from './VoiceProgressModal.tsx';
+import { DailyAutomationRunner } from './DailyAutomationRunner.tsx';
+import { InstallAppModal } from './InstallAppModal.tsx';
 import { QuickAddModal } from './QuickAddModal.tsx';
 import { SyncCenterModal } from './SyncCenterModal.tsx';
 import { HourlyCheckInModal } from './HourlyCheckInModal.tsx';
@@ -271,7 +276,10 @@ export function Layout({
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const isNativeApk = isNativeCapacitorPlatform();
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() => {
     const active = PRIMARY_SECTIONS.find((s) => s.matchPaths.includes(location.pathname));
     return active?.id ? { [active.id]: true } : { 'my-day': true };
@@ -329,6 +337,42 @@ export function Layout({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [notifOpen]);
+
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setMobileSearchOpen(true);
+        return;
+      }
+      if (!e.altKey || e.ctrlKey || e.metaKey || inInput) return;
+      const k = e.key.toLowerCase();
+      if (k === 'v') {
+        e.preventDefault();
+        setVoiceOpen(true);
+      } else if (k === 'l') {
+        e.preventDefault();
+        setQuickAddOpen(true);
+      } else if (k === 't') {
+        e.preventDefault();
+        if (focusTimer.status === 'running') {
+          focusTimer.pause();
+        } else {
+          focusTimer.start();
+        }
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [focusTimer]);
 
   const totalQueueIssues = sync.pendingCount + sync.failedCount + sync.conflictCount;
 
@@ -640,23 +684,16 @@ export function Layout({
               <span className="hidden sm:inline">{syncChipLabel}</span>
             </button>
 
-            {!isInstalled && isInstallable && (
+            {!isInstalled && !isNativeApk && (
               <button
-                onClick={install}
-                className="hidden sm:inline-flex items-center gap-1.5 h-10 px-3 rounded-xl text-xs font-medium border border-[#D4DBD3] dark:border-[#2C332D] hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] whitespace-nowrap cursor-pointer"
+                type="button"
+                onClick={() => setInstallModalOpen(true)}
+                aria-label="Install CareerOS or download Android APK"
+                title="Install App / Android APK"
+                className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-2.5 sm:px-3 rounded-xl text-xs font-semibold border border-[#D4DBD3] dark:border-[#2C332D] hover:border-[#B9FF62] hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] whitespace-nowrap cursor-pointer shrink-0 transition"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Install App</span>
-              </button>
-            )}
-
-            {!isInstalled && !isInstallable && isIOS && (
-              <button
-                onClick={() => setShowIOSGuide(true)}
-                className="inline-flex items-center gap-1 min-h-[44px] px-2.5 rounded-xl text-xs font-medium border border-[#D4DBD3] dark:border-[#2C332D] whitespace-nowrap cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Install</span>
+                <Download className="w-3.5 h-3.5 text-[#4B8200] dark:text-[#B9FF62] shrink-0" />
+                <span className="hidden sm:inline">{isInstallable ? 'Install / APK' : 'Get APK'}</span>
               </button>
             )}
 
@@ -666,6 +703,17 @@ export function Layout({
               className="md:hidden min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#4D584F] dark:text-[#A4AEA6] hover:bg-[#E7ECE6] dark:hover:bg-[#1A201B] cursor-pointer"
             >
               <Search className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setVoiceOpen(true)}
+              aria-label="Speak to log progress"
+              title="Voice Log Progress (Alt+V)"
+              className="inline-flex items-center justify-center gap-1.5 min-w-[44px] sm:min-w-[40px] min-h-[44px] sm:min-h-[40px] sm:px-3 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-[#3B6B00] dark:text-[#B9FF62] hover:border-[#B9FF62] hover:bg-[#B9FF62]/10 transition cursor-pointer shrink-0"
+            >
+              <Mic className="w-4 h-4 shrink-0" />
+              <span className="hidden xl:inline text-xs font-semibold">Speak</span>
             </button>
 
             <button
@@ -921,21 +969,35 @@ export function Layout({
           </div>
         )}
 
+        {/* Morning Auto-Apply & Smart Bedtime Wrap-Up Runner */}
+        <DailyAutomationRunner />
+
         {/* Page Viewport */}
         <main className="flex-1 w-full max-w-[1360px] mx-auto px-3 sm:px-4 lg:px-8 pt-4 sm:pt-6 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-10">
           {children}
         </main>
       </div>
 
-      {/* Mobile Floating Quick-Add Button */}
-      {!moreOpen && !quickAddOpen && !mobileSearchOpen && !notifOpen && (
-        <button
-          onClick={() => setQuickAddOpen(true)}
-          aria-label="Quick log entry"
-          className="lg:hidden fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 w-14 h-14 rounded-2xl bg-[#B9FF62] text-[#0B0D0C] shadow-lg shadow-black/40 flex items-center justify-center active:scale-95 transition cursor-pointer"
-        >
-          <Plus className="w-6 h-6" />
-        </button>
+      {/* Mobile Floating Quick-Capture Stack: One-Tap Voice + Quick Log */}
+      {!moreOpen && !quickAddOpen && !mobileSearchOpen && !notifOpen && !voiceOpen && (
+        <div className="lg:hidden fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 flex flex-col items-end gap-2">
+          <button
+            type="button"
+            onClick={() => setVoiceOpen(true)}
+            aria-label="One-tap voice log progress"
+            title="Speak to log progress"
+            className="w-11 h-11 rounded-2xl bg-[#101411] dark:bg-[#181E19] text-[#B9FF62] border border-[#6EA900]/60 shadow-lg shadow-black/40 flex items-center justify-center active:scale-95 transition cursor-pointer"
+          >
+            <Mic className="w-5 h-5" />
+          </button>
+          <button
+            onClick={() => setQuickAddOpen(true)}
+            aria-label="Quick log entry"
+            className="w-14 h-14 rounded-2xl bg-[#B9FF62] text-[#0B0D0C] shadow-lg shadow-black/40 flex items-center justify-center active:scale-95 transition cursor-pointer"
+          >
+            <Plus className="w-6 h-6" />
+          </button>
+        </div>
       )}
 
       {/* Mobile 5-Hub Bottom Navigation */}
@@ -1210,16 +1272,26 @@ export function Layout({
           setQuickAddOpen(true);
         }}
         onSyncedTimeline={() => onDataChanged?.()}
+        onOpenVoice={() => setVoiceOpen(true)}
       />
 
       {!moreOpen &&
         !quickAddOpen &&
         !mobileSearchOpen &&
         !notifOpen &&
+        !voiceOpen &&
         !focusTimer.panelOpen &&
-        !focusTimer.pendingReturnPrompt && <FloatingScreenTimerDock />}
+        !focusTimer.pendingReturnPrompt && (
+          <FloatingScreenTimerDock onOpenVoice={() => setVoiceOpen(true)} />
+        )}
 
       <PendingSessionPromptModal onLogged={() => onDataChanged?.()} />
+
+      <VoiceProgressModal
+        open={voiceOpen}
+        onClose={() => setVoiceOpen(false)}
+        onLogged={() => onDataChanged?.()}
+      />
 
       <SyncCenterModal />
       <HourlyCheckInModal onLogged={() => onDataChanged?.()} />
@@ -1279,6 +1351,15 @@ export function Layout({
           )}
         </div>
       </Modal>
+
+      <InstallAppModal
+        open={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        isInstallable={isInstallable}
+        isInstalled={isInstalled}
+        isIOS={isIOS}
+        onInstallPwa={install}
+      />
 
       {showIOSGuide && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">

@@ -43,6 +43,7 @@ import { MonthlyConsistencyHeatmap } from '../components/dashboard/MonthlyConsis
 import { ProductivityTrendChart } from '../components/dashboard/ProductivityTrendChart.tsx';
 import { PersonalGoalsHomeStrip } from '../components/dashboard/PersonalGoalsHomeStrip.tsx';
 import { TimeTrackerHomeStrip } from '../components/dashboard/TimeTrackerHomeStrip.tsx';
+import { TodayCockpitPanel } from '../components/dashboard/TodayCockpitPanel.tsx';
 import { MobileUsageHomeStrip } from '../components/dashboard/MobileUsageHomeStrip.tsx';
 import { GitHubBuildStatusCard } from '../components/dashboard/GitHubBuildStatusCard.tsx';
 import { DevIntelligenceHomeStrip } from '../components/dashboard/DevIntelligenceHomeStrip.tsx';
@@ -245,7 +246,12 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
       {loading && !data ? (
         <SkeletonRows count={5} />
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-4 sm:space-y-5">
+          {/* Action-First Today Cockpit: Now/Next, Quick Capture, 24h Schedule & Projects/Goals */}
+          <ErrorBoundary compact fallbackTitle="Could not display Today Cockpit">
+            <TodayCockpitPanel refreshKey={refreshKey + liveTick} />
+          </ErrorBoundary>
+
           {/* Today-First Top Summary: 24-Hour Five-Category Snapshot */}
           <ErrorBoundary compact fallbackTitle="Could not display 24-Hour Day Snapshot">
             <TimeTrackerHomeStrip refreshKey={refreshKey + liveTick} />

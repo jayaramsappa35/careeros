@@ -43,6 +43,7 @@ import {
   getOfflineCacheStats,
   triggerFileDownload,
 } from '../lib/backupAndReports.ts';
+import { LocalBackupRestoreCard } from '../components/LocalBackupRestoreCard.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { getZonedDateParts } from '../lib/notifications.ts';
 import {
@@ -603,6 +604,14 @@ export function ReportsPage({
 
       {tab === 'backups' ? (
         <div className="space-y-5">
+          <LocalBackupRestoreCard
+            onRestored={() => {
+              if (userId) {
+                void getOfflineCacheStats(userId).then(setCacheStats);
+              }
+            }}
+          />
+
           {/* Online vs Offline Backup Access */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <SurfaceCard className="p-5 space-y-4">

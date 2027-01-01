@@ -543,3 +543,124 @@ export async function getOfflineCacheStats(userId: string): Promise<{
     savedReportsLocal: Array.isArray(savedReports) ? savedReports.length : 0,
   };
 }
+
+export {
+  parseLocalBackupPayload,
+  type LocalBackupPreview,
+  type LocalSnapshotBackupPayload,
+} from './localBackupParser.ts';
+import type { LocalSnapshotBackupPayload } from './localBackupParser.ts';
+
+/**
+ * Exports a complete zero-API device snapshot (IndexedDB snapshots, localKV, and all careeros_* settings).
+ */
+export async function exportCompleteLocalBackup(userId: string): Promise<{
+  fileName: string;
+  snapshotsCount: number;
+  kvCount: number;
+  settingsCount: number;
+}> {
+  const [snapshots, kvs] = await Promise.all([
+    offlineDb.cachedSnapshots.where('userId').equals(userId).toArray(),
+    offlineDb.localKV.where('userId').equals(userId).toArray(),
+  ]);
+
+  const localSettings: Record<string, string> = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('careeros_')) {
+        const val = localStorage.getItem(k);
+        if (typeof val === 'string') localSettings[k] = val;
+      }
+    }
+  } catch {
+    // ignore storage access issues
+  }
+
+  const payload: LocalSnapshotBackupPayload = {
+    format: 'careeros-local-snapshot',
+    schemaVersion: '3.0',
+    exportedAt: new Date().toISOString(),
+    userId,
+    snapshots: snapshots.map((s) => ({
+      key: s.key,
+      collection: s.collection,
+      data: s.data,
+      cachedAt: s.cachedAt,
+    })),
+    localKV: kvs.map((kv) => ({
+      key: kv.key,
+      value: kv.value,
+      updatedAt: kv.updatedAt,
+    })),
+    localSettings,
+  };
+
+  const fileName = `careeros-complete-local-backup-${getLocalIsoDate()}.json`;
+  triggerFileDownload(JSON.stringify(payload, null, 2), fileName, 'application/json');
+
+  return {
+    fileName,
+    snapshotsCount: payload.snapshots.length,
+    kvCount: payload.localKV.length,
+    settingsCount: Object.keys(localSettings).length,
+  };
+}
+
+/**
+ * Safely merges a local snapshot backup back into IndexedDB + localStorage for the active user.
+ * Never deletes unrelated existing records.
+ */
+export async function restoreCompleteLocalBackup(
+  userId: string,
+  payload: LocalSnapshotBackupPayload,
+): Promise<{ restoredSnapshots: number; restoredKV: number; restoredSettings: number }> {
+  const nowIso = new Date().toISOString();
+  let restoredSnapshots = 0;
+  let restoredKV = 0;
+  let restoredSettings = 0;
+
+  for (const s of payload.snapshots) {
+    if (!s || typeof s.collection !== 'string') continue;
+    await offlineDb.cachedSnapshots.put({
+      key: `${userId}:${s.collection}`,
+      userId,
+      collection: s.collection,
+      data: s.data,
+      cachedAt: s.cachedAt || nowIso,
+    });
+    restoredSnapshots++;
+  }
+
+  for (const kv of payload.localKV) {
+    if (!kv || typeof kv.key !== 'string') continue;
+    const rawSuffix = kv.key.includes(':') ? kv.key.slice(kv.key.indexOf(':') + 1) : kv.key;
+    await offlineDb.localKV.put({
+      key: `${userId}:${rawSuffix}`,
+      userId,
+      value: kv.value,
+      updatedAt: kv.updatedAt || nowIso,
+    });
+    restoredKV++;
+  }
+
+  try {
+    for (const [k, v] of Object.entries(payload.localSettings || {})) {
+      if (k.startsWith('careeros_') && typeof v === 'string') {
+        localStorage.setItem(k, v);
+        restoredSettings++;
+      }
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+
+  window.dispatchEvent(new Event('careeros-time-tracker-updated'));
+  window.dispatchEvent(new Event('careeros-goals-updated'));
+  window.dispatchEvent(new Event('careeros-sync-updated'));
+  window.dispatchEvent(new Event('careeros-daily-automations-updated'));
+
+  return { restoredSnapshots, restoredKV, restoredSettings };
+}
+

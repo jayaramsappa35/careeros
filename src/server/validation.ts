@@ -305,6 +305,7 @@ export const aiAssistSchema = z.object({
   jobDescription: z.string().trim().max(12000).optional(),
   question: z.string().trim().max(1000).optional(),
   notes: z.string().trim().max(4000).optional(),
+  engine: z.enum(['offline', 'auto', 'cloud']).optional(),
 });
 
 export const ALLOWED_UPLOAD_MIMES = [

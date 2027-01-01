@@ -29,6 +29,8 @@ interface PersistedTimerState {
   screenOffTotalMs: number;
   sessionStartedAtMs: number | null;
   pendingReturnPrompt: boolean;
+  linkedProjectId: string;
+  linkedGoalId: string;
 }
 
 const STORAGE_KEY = 'careeros_focus_timer_v1';
@@ -49,6 +51,8 @@ const DEFAULT_STATE: PersistedTimerState = {
   screenOffTotalMs: 0,
   sessionStartedAtMs: null,
   pendingReturnPrompt: false,
+  linkedProjectId: '',
+  linkedGoalId: '',
 };
 
 function loadInitialState(): PersistedTimerState {
@@ -106,6 +110,8 @@ function loadInitialState(): PersistedTimerState {
       screenOffTotalMs,
       sessionStartedAtMs: typeof parsed.sessionStartedAtMs === 'number' ? parsed.sessionStartedAtMs : null,
       pendingReturnPrompt,
+      linkedProjectId: typeof parsed.linkedProjectId === 'string' ? parsed.linkedProjectId : '',
+      linkedGoalId: typeof parsed.linkedGoalId === 'string' ? parsed.linkedGoalId : '',
     };
   } catch {
     return DEFAULT_STATE;
@@ -177,6 +183,10 @@ interface FocusTimerContextValue {
   setTargetTab: (tab: TimerTargetTab) => void;
   setLabel: (label: string) => void;
   setCategory: (category: string) => void;
+  linkedProjectId: string;
+  linkedGoalId: string;
+  setLinkedProjectId: (id: string) => void;
+  setLinkedGoalId: (id: string) => void;
   start: () => void;
   pause: () => void;
   reset: () => void;
@@ -389,6 +399,14 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
     setState((prev) => ({ ...prev, category }));
   }, []);
 
+  const setLinkedProjectId = useCallback((linkedProjectId: string) => {
+    setState((prev) => ({ ...prev, linkedProjectId }));
+  }, []);
+
+  const setLinkedGoalId = useCallback((linkedGoalId: string) => {
+    setState((prev) => ({ ...prev, linkedGoalId }));
+  }, []);
+
   const start = useCallback(() => {
     const now = Date.now();
     setNowMs(now);
@@ -533,6 +551,10 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
         setTargetTab,
         setLabel,
         setCategory,
+        linkedProjectId: state.linkedProjectId,
+        linkedGoalId: state.linkedGoalId,
+        setLinkedProjectId,
+        setLinkedGoalId,
         start,
         pause,
         reset,

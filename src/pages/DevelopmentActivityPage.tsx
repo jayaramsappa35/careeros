@@ -3,18 +3,24 @@ import {
   Activity,
   Code2,
   Copy,
+  Download,
   FileCode2,
+  GitBranch,
   GitCommitHorizontal,
   KeyRound,
+  Laptop,
   Pause,
   Play,
   Plus,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Terminal,
   Trash2,
 } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { Link } from 'react-router-dom';
+import { authFetch, resetBackendCircuitBreaker } from '../lib/firebase.ts';
+import { useSync } from '../context/SyncContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { TRACKER_CATEGORIES } from '../lib/devIntelligenceConstants.ts';
 import { SafeMarkdown } from '../components/SafeMarkdown.tsx';
@@ -58,16 +64,19 @@ interface DevActivityPayload {
 
 export function DevelopmentActivityPage() {
   const { toast } = useToast();
+  const { syncNow, lastSyncedAt, isOnline } = useSync();
   const [data, setData] = useState<DevActivityPayload | null>(null);
   const [tokens, setTokens] = useState<DevTrackerTokenDTO[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [tokenLabel, setTokenLabel] = useState('VS Code Desktop');
+  const [tokenLabel, setTokenLabel] = useState('Laptop / VS Code');
   const [newToken, setNewToken] = useState('');
+  const [downloadingWatcher, setDownloadingWatcher] = useState(false);
   const [activeTab, setActiveTab] = useState<'sessions' | 'events' | 'reports' | 'setup'>('sessions');
 
   const load = async () => {
     setLoading(true);
+    resetBackendCircuitBreaker();
     try {
       const [aRes, tRes] = await Promise.all([
         authFetch('/api/v1/dev-activity'),
@@ -77,7 +86,7 @@ export function DevelopmentActivityPage() {
         aRes.headers.get('x-careeros-source') === 'local-db' ||
         tRes.headers.get('x-careeros-source') === 'local-db'
       ) {
-        throw new Error('Unable to reach the CareerOS database right now. Please check your connection and retry.');
+        throw new Error('Could not reach the live CareerOS database right now. Make sure you are signed in online, then click Retry.');
       }
       const aJson = await aRes.json().catch(() => ({}));
       const tJson = await tRes.json().catch(() => ({}));
@@ -94,10 +103,16 @@ export function DevelopmentActivityPage() {
 
   useEffect(() => {
     load();
+    const onCrossDevice = () => {
+      void load();
+    };
+    window.addEventListener('careeros-cross-device-sync', onCrossDevice);
+    return () => window.removeEventListener('careeros-cross-device-sync', onCrossDevice);
   }, []);
 
   const createToken = async (e: React.FormEvent) => {
     e.preventDefault();
+    resetBackendCircuitBreaker();
     try {
       const res = await authFetch('/api/v1/dev-tracker/tokens', {
         method: 'POST',
@@ -172,6 +187,42 @@ export function DevelopmentActivityPage() {
     navigator.clipboard?.writeText(val).then(() => toast.success(`${label} copied`)).catch(() => {});
   };
 
+  const downloadWatcherScript = async () => {
+    setDownloadingWatcher(true);
+    try {
+      const res = await authFetch('/api/v1/dev-tracker/watcher-script');
+      if (!res.ok || res.headers.get('x-careeros-source') === 'local-db') {
+        toast.error('Connect to CareerOS server once to download the watcher script.');
+        return;
+      }
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'text/javascript;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'careeros-watcher.mjs';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success('Downloaded careeros-watcher.mjs');
+    } catch {
+      toast.error('Could not download watcher script.');
+    } finally {
+      setDownloadingWatcher(false);
+    }
+  };
+
+  const handleSyncAllDevices = async () => {
+    await syncNow();
+    window.dispatchEvent(new Event('careeros-cross-device-sync'));
+    window.dispatchEvent(new Event('careeros-time-tracker-updated'));
+    window.dispatchEvent(new Event('careeros-goals-updated'));
+    window.dispatchEvent(new Event('careeros-projects-updated'));
+    await load();
+    toast.success('Synced latest progress for your account across devices');
+  };
+
   return (
     <div className="space-y-6 pb-20">
       <PageHeader
@@ -220,7 +271,7 @@ export function DevelopmentActivityPage() {
           { id: 'sessions', label: 'Coding Sessions', icon: Code2 },
           { id: 'events', label: 'Live Events', icon: Activity },
           { id: 'reports', label: 'Daily Reports', icon: FileCode2 },
-          { id: 'setup', label: 'VS Code Connection', icon: Terminal },
+          { id: 'setup', label: 'Laptop, VS Code & Apps', icon: Terminal },
         ].map((t) => {
           const Icon = t.icon;
           const active = activeTab === t.id;
@@ -345,20 +396,47 @@ export function DevelopmentActivityPage() {
 
           {activeTab === 'setup' && (
             <div className="space-y-4">
+              {/* Cross-Device Account Sync Bar */}
+              <SurfaceCard className="p-5 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="text-sm font-semibold flex items-center gap-2">
+                    <RefreshCw className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+                    <span>Same Progress on Every Device</span>
+                  </div>
+                  <p className="text-xs text-[#6E7A70]">
+                    {isOnline
+                      ? 'Online — sign in with the same account on laptop, phone, or tablet to sync automatically.'
+                      : 'Offline — changes stay queued on this device and auto-sync when internet returns.'}
+                    {lastSyncedAt ? ` Last synced ${formatShortDate(lastSyncedAt)}.` : ''}
+                  </p>
+                </div>
+                <SecondaryButton type="button" onClick={handleSyncAllDevices} className="min-h-[38px] text-xs">
+                  <RefreshCw className="w-3.5 h-3.5" /> Sync All Devices Now
+                </SecondaryButton>
+              </SurfaceCard>
+
+              {/* Step 1: Scoped Token */}
               <SurfaceCard className="p-5 space-y-4">
                 <div className="flex items-center gap-2">
                   <KeyRound className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
-                  <h3 className="text-base font-semibold">VS Code Companion Extension Setup</h3>
+                  <h3 className="text-base font-semibold">1. Create Tracker Token (Shared by VS Code &amp; Laptop Watcher)</h3>
                 </div>
-                <ol className="list-decimal list-inside space-y-1.5 text-sm text-[#4F5B51] dark:text-[#B0B9B1]">
-                  <li>Generate a scoped tracker token below (stored hashed on the server — shown once).</li>
-                  <li>Open the <code className="font-mono text-xs">vscode-extension/</code> folder in your repo, run <code className="font-mono text-xs">npm install && npm run build</code>, and press <strong>F5</strong> or install the packaged <code className="font-mono text-xs">.vsix</code>.</li>
-                  <li>Set <code className="font-mono text-xs">careeros.apiBaseUrl</code> to <code className="font-mono text-xs">{window.location.origin}</code>.</li>
-                  <li>In VS Code run <strong>CareerOS: Set Tracker Token</strong> and paste your token.</li>
-                </ol>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#58635A] dark:text-[#9AA39C]">
+                  <span>Server URL:</span>
+                  <code className="font-mono px-2 py-1 rounded bg-[#F1F5F0] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] break-all">
+                    {window.location.origin}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => copyText(window.location.origin, 'Server URL')}
+                    className="inline-flex items-center gap-1 font-semibold text-[#3B6B00] dark:text-[#B9FF62] hover:underline cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" /> Copy
+                  </button>
+                </div>
 
-                <form onSubmit={createToken} className="flex flex-wrap gap-2 pt-2">
-                  <input className={`${inputClass} max-w-xs`} value={tokenLabel} onChange={(e) => setTokenLabel(e.target.value)} placeholder="Device / editor label" />
+                <form onSubmit={createToken} className="flex flex-wrap gap-2">
+                  <input className={`${inputClass} max-w-xs`} value={tokenLabel} onChange={(e) => setTokenLabel(e.target.value)} placeholder="Laptop / editor label" />
                   <PrimaryButton type="submit">
                     <Plus className="w-4 h-4" /> Generate Tracker Token
                   </PrimaryButton>
@@ -399,12 +477,117 @@ export function DevelopmentActivityPage() {
                     ))
                   )}
                 </div>
+              </SurfaceCard>
 
-                <div className="pt-2 border-t border-[#EAEEE9] dark:border-[#202621] flex items-center gap-2 text-xs text-[#6E7A70]">
-                  <ShieldCheck className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62] shrink-0" />
-                  <span>`.env*`, private keys, credentials, and `node_modules/` are excluded automatically. Secrets are redacted before storage or AI processing.</span>
+              {/* Step 2: Universal Laptop Coding Auto-Watcher */}
+              <SurfaceCard className="p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Laptop className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
+                    <h3 className="text-base font-semibold">2. Universal Laptop Auto-Watcher (Any Editor or App)</h3>
+                  </div>
+                  <PrimaryButton type="button" onClick={downloadWatcherScript} disabled={downloadingWatcher} className="min-h-[38px] text-xs">
+                    <Download className="w-3.5 h-3.5" />
+                    {downloadingWatcher ? 'Downloading…' : 'Download careeros-watcher.mjs'}
+                  </PrimaryButton>
+                </div>
+                <p className="text-xs text-[#4F5B51] dark:text-[#B0B9B1]">
+                  Zero dependencies. Automatically tracks coding edits, Git commits, branch switches, and active/idle minutes from <strong>VS Code, Cursor, PyCharm, IntelliJ, Android Studio, Windsurf, Neovim, or Terminal Git</strong>. Queues locally when offline and auto-syncs when online.
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-semibold">
+                      <span>macOS / Linux</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyText(
+                            `CAREEROS_URL="${window.location.origin}" CAREEROS_TOKEN="${newToken || 'cos_trk_YOUR_TOKEN'}" node careeros-watcher.mjs ./your-project`,
+                            'macOS/Linux command',
+                          )
+                        }
+                        className="text-[#3B6B00] dark:text-[#B9FF62] hover:underline cursor-pointer"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                    <code className="block font-mono text-[11px] break-all text-[#3F4A41] dark:text-[#C5CFC7]">
+                      CAREEROS_URL=&quot;{window.location.origin}&quot; CAREEROS_TOKEN=&quot;{newToken ? `${newToken.slice(0, 14)}…` : 'cos_trk_YOUR_TOKEN'}&quot; node careeros-watcher.mjs ./your-project
+                    </code>
+                  </div>
+                  <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#242A25] p-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-semibold">
+                      <span>Windows PowerShell</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyText(
+                            `$env:CAREEROS_URL="${window.location.origin}"; $env:CAREEROS_TOKEN="${newToken || 'cos_trk_YOUR_TOKEN'}"; node careeros-watcher.mjs .\\your-project`,
+                            'PowerShell command',
+                          )
+                        }
+                        className="text-[#3B6B00] dark:text-[#B9FF62] hover:underline cursor-pointer"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                    <code className="block font-mono text-[11px] break-all text-[#3F4A41] dark:text-[#C5CFC7]">
+                      $env:CAREEROS_URL=&quot;{window.location.origin}&quot;; $env:CAREEROS_TOKEN=&quot;{newToken ? `${newToken.slice(0, 14)}…` : 'cos_trk_YOUR_TOKEN'}&quot;; node careeros-watcher.mjs .\your-project
+                    </code>
+                  </div>
                 </div>
               </SurfaceCard>
+
+              {/* Step 3: VS Code Companion Extension */}
+              <SurfaceCard className="p-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Terminal className="w-5 h-5 text-[#4B8200] dark:text-[#B9FF62]" />
+                  <h3 className="text-base font-semibold">3. VS Code Companion Extension</h3>
+                </div>
+                <ol className="list-decimal list-inside space-y-1.5 text-sm text-[#4F5B51] dark:text-[#B0B9B1]">
+                  <li>Open the <code className="font-mono text-xs">vscode-extension/</code> folder in your repo, run <code className="font-mono text-xs">npm install &amp;&amp; npm run build</code>, and press <strong>F5</strong> or install the packaged <code className="font-mono text-xs">.vsix</code>.</li>
+                  <li>Set <code className="font-mono text-xs">careeros.apiBaseUrl</code> to <code className="font-mono text-xs">{window.location.origin}</code>.</li>
+                  <li>In VS Code run <strong>CareerOS: Set Tracker Token</strong> and paste your token above.</li>
+                </ol>
+                <div className="pt-2 border-t border-[#EAEEE9] dark:border-[#202621] flex items-center gap-2 text-xs text-[#6E7A70]">
+                  <ShieldCheck className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62] shrink-0" />
+                  <span><code className="font-mono">.env*</code>, private keys, credentials, and <code className="font-mono">node_modules/</code> are excluded automatically. Secrets are redacted before storage.</span>
+                </div>
+              </SurfaceCard>
+
+              {/* Step 4: Other Connected Applications */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <SurfaceCard className="p-4 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="text-sm font-semibold flex items-center gap-1.5">
+                      <GitBranch className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+                      <span>GitHub Repos &amp; Builds</span>
+                    </div>
+                    <p className="text-xs text-[#6E7A70]">Auto-sync commits, branches, and CI workflow status via webhooks or polling.</p>
+                  </div>
+                  <Link
+                    to="/settings"
+                    className="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#EEF2ED] dark:bg-[#1E241F] hover:border-[#B9FF62] border border-transparent"
+                  >
+                    Configure
+                  </Link>
+                </SurfaceCard>
+                <SurfaceCard className="p-4 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="text-sm font-semibold flex items-center gap-1.5">
+                      <Smartphone className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
+                      <span>Phone &amp; Other App Usage</span>
+                    </div>
+                    <p className="text-xs text-[#6E7A70]">Track learning vs non-learning app screen time and sync with the floating timer.</p>
+                  </div>
+                  <Link
+                    to="/mobile-usage"
+                    className="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#EEF2ED] dark:bg-[#1E241F] hover:border-[#B9FF62] border border-transparent"
+                  >
+                    Open
+                  </Link>
+                </SurfaceCard>
+              </div>
             </div>
           )}
         </>

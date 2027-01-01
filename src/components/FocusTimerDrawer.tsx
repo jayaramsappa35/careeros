@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Clock, Pause, Play, Plus, RotateCcw, Smartphone, Target, Volume2, VolumeX } from 'lucide-react';
+import { CheckCircle2, Clock, Mic, Pause, PictureInPicture2, Play, Plus, RotateCcw, Smartphone, Target, Volume2, VolumeX } from 'lucide-react';
 import {
   formatClock,
   useFocusTimer,
@@ -14,6 +14,7 @@ import { getIstNowParts } from '../lib/timeTrackerUtils.ts';
 import { ACTIVITY_CATEGORIES } from '../types/timeTracker.ts';
 import type { PersonalGoalsState } from '../types/personalGoals.ts';
 import { Field, Modal, PrimaryButton, SecondaryButton, inputClass } from './ui/Primitives.tsx';
+import { isDocumentPiPSupported, openTimerPipWindow } from '../lib/timerPipWindow.ts';
 
 const POMODORO_PRESETS = [
   { label: '15m', minutes: 15, isBreak: false },
@@ -32,9 +33,11 @@ const TARGET_OPTIONS: { key: TimerTargetTab; label: string }[] = [
 export function FocusTimerDrawer({
   onLogToQuickAdd,
   onSyncedTimeline,
+  onOpenVoice,
 }: {
   onLogToQuickAdd: (prefill: QuickAddPrefill) => void;
   onSyncedTimeline?: () => void;
+  onOpenVoice?: () => void;
 }) {
   const { user } = useAuth();
   const userId = user?.uid || null;
@@ -360,6 +363,49 @@ export function FocusTimerDrawer({
               <Play className="w-4 h-4" />
               <span>{status === 'paused' ? 'Resume' : status === 'completed' ? 'Restart' : 'Start'}</span>
             </PrimaryButton>
+          )}
+          {onOpenVoice && (
+            <SecondaryButton
+              type="button"
+              onClick={() => {
+                closePanel();
+                onOpenVoice();
+              }}
+            >
+              <Mic className="w-4 h-4 text-[#3B6B00] dark:text-[#B9FF62]" />
+              <span>Speak Update</span>
+            </SecondaryButton>
+          )}
+          {isDocumentPiPSupported() && (
+            <SecondaryButton
+              type="button"
+              onClick={async () => {
+                const res = await openTimerPipWindow(
+                  {
+                    clock: formatClock(displaySeconds),
+                    label: label.trim(),
+                    isRunning: status === 'running',
+                    pausedByScreenOff,
+                    hasElapsed: elapsedSeconds > 0,
+                    autoPause: autoPauseOnScreenOff,
+                  },
+                  {
+                    onToggleRun: () => (status === 'running' ? pause() : start()),
+                    onFinishLog: () => finishAndPrompt(),
+                    onOpenVoice: () => onOpenVoice?.(),
+                    onToggleAutoPause: () => setAutoPauseOnScreenOff(!autoPauseOnScreenOff),
+                  },
+                );
+                if (res.opened) {
+                  toast.success('Floating popup opened — stays on top over VS Code and other apps!');
+                } else {
+                  toast.info(res.reason || 'Popup requires Chrome/Edge desktop.');
+                }
+              }}
+            >
+              <PictureInPicture2 className="w-4 h-4" />
+              <span>Always-on-Top Popup</span>
+            </SecondaryButton>
           )}
           {elapsedSeconds > 0 && (
             <SecondaryButton
