@@ -5,6 +5,8 @@ import { and, eq, ne, sql } from 'drizzle-orm';
 import { db } from '../src/db/index.ts';
 import {
   activities,
+  dailyPlan24h,
+  dayTemplates,
   developmentEvents,
   developmentSessions,
   hourlyTimeEntries,
@@ -13,6 +15,7 @@ import {
   users,
 } from '../src/db/schema.ts';
 import { ingestDevEventsBatch } from '../src/server/devIntelligenceRoutes.ts';
+import { createBulkTimeEntries } from '../src/server/timeTrackerRoutes.ts';
 import { activitySchema } from '../src/server/validation.ts';
 
 interface TestResult {
@@ -489,6 +492,197 @@ async function main() {
       assert.ok(first?.id);
       assert.equal(second.length, 0);
       return `1 row kept (${first.id})`;
+    });
+
+    // 10. Bulk multi-hour time entries (fillRemainingOnly, full-slot skip, placeholder clear, idempotency, startTime/endTime)
+    await runTest('Bulk multi-hour time entries (fill remaining, skip full, dedup replay)', async () => {
+      const bulkDate = '2026-01-22';
+      // Pre-fill slot 9 with 40m (20m left), slot 10 with 60m (full), slot 11 with 'unrecorded' placeholder
+      await db.insert(hourlyTimeEntries).values([
+        {
+          userId: userAId,
+          entryDate: bulkDate,
+          hourSlot: 9,
+          entryStatus: 'logged',
+          category: 'DSA',
+          activityName: 'Warmup',
+          description: 'Arrays',
+          durationMinutes: 40,
+          source: 'manual',
+          clientMutationId: `${userAId}:pre-s9-${runTag}`,
+        },
+        {
+          userId: userAId,
+          entryDate: bulkDate,
+          hourSlot: 10,
+          entryStatus: 'logged',
+          category: 'DSA',
+          activityName: 'Full Slot',
+          description: 'Graphs',
+          durationMinutes: 60,
+          source: 'manual',
+          clientMutationId: `${userAId}:pre-s10-${runTag}`,
+        },
+        {
+          userId: userAId,
+          entryDate: bulkDate,
+          hourSlot: 11,
+          entryStatus: 'unrecorded',
+          category: 'Others',
+          activityName: 'Unrecorded',
+          description: '',
+          durationMinutes: 0,
+          source: 'manual',
+          clientMutationId: `${userAId}:pre-s11-${runTag}`,
+        },
+      ]);
+
+      const payload = {
+        entryDate: bulkDate,
+        hourSlots: [8, 9, 10, 11],
+        category: 'Full-Stack Development' as const,
+        activityName: 'CareerOS 24h Sprint',
+        description: 'Same task across multiple hours',
+        durationMinutes: 60,
+        fillRemainingOnly: true,
+        startTime: '08:00',
+        endTime: '09:00',
+        source: 'manual' as const,
+        clientMutationIdPrefix: `audit-bulk-${runTag}`,
+      };
+
+      const firstRun = await createBulkTimeEntries(userAId, payload);
+      assert.equal(firstRun.createdCount, 3, 'Slots 8, 9 (20m), and 11 should be created');
+      assert.equal(firstRun.duplicateCount, 0);
+      assert.equal(firstRun.skippedCount, 1, 'Full slot 10 should be skipped');
+      assert.equal(firstRun.skipped[0].hourSlot, 10);
+      assert.equal(firstRun.totalMinutesAdded, 140, 'Expected 60 + 20 + 60 = 140m');
+
+      const s8 = firstRun.entries.find((e) => e.hourSlot === 8);
+      const s9 = firstRun.entries.find((e) => e.hourSlot === 9);
+      const s11 = firstRun.entries.find((e) => e.hourSlot === 11);
+      assert.equal(s8?.durationMinutes, 60);
+      assert.equal(s8?.startTime, '08:00');
+      assert.equal(s8?.endTime, '09:00');
+      assert.equal(s9?.durationMinutes, 20, 'Slot 9 should fill remaining 20m only');
+      assert.equal(s11?.durationMinutes, 60);
+
+      // Placeholder on slot 11 must be replaced (only 1 row remaining on slot 11)
+      const slot11Rows = await db
+        .select()
+        .from(hourlyTimeEntries)
+        .where(
+          and(
+            eq(hourlyTimeEntries.userId, userAId),
+            eq(hourlyTimeEntries.entryDate, bulkDate),
+            eq(hourlyTimeEntries.hourSlot, 11),
+          ),
+        );
+      assert.equal(slot11Rows.length, 1, 'Unrecorded placeholder must be cleared');
+      assert.equal(slot11Rows[0].entryStatus, 'logged');
+
+      // Replay exact same bulk request -> 0 new rows, 3 duplicates, 0 extra minutes
+      const replayRun = await createBulkTimeEntries(userAId, payload);
+      assert.equal(replayRun.createdCount, 0);
+      assert.equal(replayRun.duplicateCount, 3);
+      assert.equal(replayRun.skippedCount, 1);
+      assert.equal(replayRun.totalMinutesAdded, 0);
+
+      return 'created=3/skipped=1/added=140m/replay=0';
+    });
+
+    // 11. Saved day templates, DB-backed 24-hour plan, cross-user isolation & linkedProjectId persistence
+    await runTest('Day templates, 24h DB plan & auto-linked project persistence', async () => {
+      const [proj] = await db
+        .insert(projects)
+        .values({
+          userId: userAId,
+          title: 'Template Linked Project',
+          status: 'Active',
+          technologies: ['TypeScript'],
+        })
+        .returning({ id: projects.id });
+
+      const sampleBlocks = Array.from({ length: 24 }, (_, h) => ({
+        hourSlot: h,
+        title: h === 9 ? 'Deep Build' : '',
+        category: h === 9 ? 'Full-Stack Development' : 'Others',
+        plannedMinutes: 60,
+        done: false,
+        loggedToTracker: false,
+        linkedProjectId: h === 9 ? proj.id : null,
+        linkedGoalId: null,
+      }));
+
+      const [tpl] = await db
+        .insert(dayTemplates)
+        .values({
+          userId: userAId,
+          name: 'Weekday Sprint',
+          description: 'Audit reusable template',
+          blocksJson: sampleBlocks,
+          isDefault: true,
+        })
+        .returning();
+      assert.ok(tpl.id);
+
+      // User B cannot see User A's template
+      const leakedTpl = await db
+        .select()
+        .from(dayTemplates)
+        .where(and(eq(dayTemplates.id, tpl.id), eq(dayTemplates.userId, userBId)));
+      assert.equal(leakedTpl.length, 0);
+
+      // Upsert 24-hour plan for a date using the template
+      const [planRow] = await db
+        .insert(dailyPlan24h)
+        .values({
+          userId: userAId,
+          planDate: '2026-01-23',
+          templateId: tpl.id,
+          templateName: tpl.name,
+          blocksJson: sampleBlocks,
+          notes: 'Audit plan note',
+        })
+        .onConflictDoUpdate({
+          target: [dailyPlan24h.userId, dailyPlan24h.planDate],
+          set: { notes: 'Updated audit plan note', updatedAt: new Date() },
+        })
+        .returning();
+      assert.equal(planRow.templateId, tpl.id);
+
+      // Log bulk entry with linkedProjectId and confirm persisted link
+      const bulkRes = await createBulkTimeEntries(userAId, {
+        entryDate: '2026-01-23',
+        hourSlots: [9, 10],
+        category: 'Full-Stack Development',
+        activityName: 'Build API',
+        description: 'Linked project sprint',
+        durationMinutes: 60,
+        fillRemainingOnly: true,
+        source: 'manual',
+        linkedProjectId: proj.id,
+        clientMutationIdPrefix: `audit-proj-link-${runTag}`,
+      });
+      assert.equal(bulkRes.createdCount, 2);
+      assert.ok(bulkRes.entries.every((e) => e.linkedProjectId === proj.id));
+
+      // Verify ownership rejection: User B trying to link User A's projectId must store null
+      const crossRes = await createBulkTimeEntries(userBId, {
+        entryDate: '2026-01-23',
+        hourSlots: [9],
+        category: 'Full-Stack Development',
+        activityName: 'Attempt cross link',
+        description: '',
+        durationMinutes: 30,
+        fillRemainingOnly: true,
+        source: 'manual',
+        linkedProjectId: proj.id,
+        clientMutationIdPrefix: `audit-cross-link-${runTag}`,
+      });
+      assert.equal(crossRes.entries[0]?.linkedProjectId, null, 'User B must not link User A project');
+
+      return `tpl=${tpl.id.slice(0, 8)}/plan=ok/projLinked=2/crossBlocked=true`;
     });
   } finally {
     // Always remove temporary test users (cascades remove all child audit records)

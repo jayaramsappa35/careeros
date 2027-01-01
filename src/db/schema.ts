@@ -1321,6 +1321,7 @@ export const hourlyTimeEntries = pgTable(
     source: text('source').default('manual').notNull(), // 'manual' | 'automatic'
     linkedGoalId: uuid('linked_goal_id').references(() => careerGoals.id, { onDelete: 'set null' }),
     linkedConceptId: uuid('linked_concept_id').references(() => goalConcepts.id, { onDelete: 'set null' }),
+    linkedProjectId: uuid('linked_project_id').references(() => projects.id, { onDelete: 'set null' }),
     changeHistoryJson: jsonb('change_history_json').default([]).notNull(),
     clientMutationId: text('client_mutation_id').unique(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -1331,7 +1332,46 @@ export const hourlyTimeEntries = pgTable(
     index('hourly_time_entries_user_date_hour_idx').on(t.userId, t.entryDate, t.hourSlot),
     index('hourly_time_entries_user_cat_date_idx').on(t.userId, t.category, t.entryDate),
     index('hourly_time_entries_user_source_date_idx').on(t.userId, t.source, t.entryDate),
+    index('hourly_time_entries_user_project_date_idx').on(t.userId, t.linkedProjectId, t.entryDate),
     uniqueIndex('hourly_time_entries_user_mut_uq').on(t.userId, t.clientMutationId),
+  ],
+);
+
+export const dayTemplates = pgTable(
+  'day_templates',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description').default('').notNull(),
+    blocksJson: jsonb('blocks_json').default([]).notNull(),
+    isDefault: boolean('is_default').default(false).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('day_templates_user_idx').on(t.userId)],
+);
+
+export const dailyPlan24h = pgTable(
+  'daily_plan_24h',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    planDate: text('plan_date').notNull(), // YYYY-MM-DD in Asia/Kolkata
+    templateId: uuid('template_id').references(() => dayTemplates.id, { onDelete: 'set null' }),
+    templateName: text('template_name').default('').notNull(),
+    blocksJson: jsonb('blocks_json').default([]).notNull(),
+    notes: text('notes').default('').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('daily_plan_24h_user_date_uq').on(t.userId, t.planDate),
+    index('daily_plan_24h_user_idx').on(t.userId),
   ],
 );
 

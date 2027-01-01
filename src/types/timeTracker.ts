@@ -50,6 +50,8 @@ export interface HourlyTimeEntry {
   source?: 'manual' | 'automatic';
   linkedGoalId: string | null;
   linkedConceptId: string | null;
+  linkedProjectId?: string | null;
+  linkedProjectTitle?: string | null;
   changeHistory: TimeEntryChangeLog[];
   clientMutationId: string | null;
   createdAt: string;
@@ -110,6 +112,16 @@ export interface TimeTrackerDayResponse {
   unavailableHoursCount: number;
   concepts: TimeTrackerDayConceptOption[];
   goals: Array<{ id: string; goalKey: string; title: string }>;
+  projects?: Array<{ id: string; title: string; status: string }>;
+  weeklySummary?: {
+    weekStart: string;
+    weekEnd: string;
+    targetHours: number;
+    loggedLearningMinutes: number;
+    loggedTotalMinutes: number;
+    completionPct: number;
+    projectsBreakdown: Array<{ projectId: string; title: string; minutes: number }>;
+  };
   dailyPlan: {
     planDate: string;
     availableMinutes: number;
@@ -125,6 +137,75 @@ export interface TimeTrackerDayResponse {
       done: boolean;
     }>;
   } | null;
+}
+
+export interface DayPlanBlockItem {
+  hourSlot: number;
+  title: string;
+  category:
+    | 'AI Engineering'
+    | 'Full-Stack Development'
+    | 'DSA'
+    | 'Communication'
+    | 'Work / College'
+    | 'Sleep / Rest'
+    | 'Meals / Health'
+    | 'Break / Buffer'
+    | 'Others';
+  plannedMinutes: number;
+  done: boolean;
+  loggedToTracker: boolean;
+  linkedProjectId?: string | null;
+  linkedGoalId?: string | null;
+}
+
+export interface DayTemplate {
+  id: string;
+  name: string;
+  description: string;
+  blocks: DayPlanBlockItem[];
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DailyPlan24hRecord {
+  id: string;
+  planDate: string;
+  templateId: string | null;
+  templateName: string;
+  blocks: DayPlanBlockItem[];
+  notes: string;
+  updatedAt: string;
+}
+
+export interface WrapUpSummary {
+  date: string;
+  tomorrowDate: string;
+  totalRecordedMinutes: number;
+  totalLearningMinutes: number;
+  totalOthersMinutes: number;
+  accountedHoursCount: number;
+  pendingHoursCount: number;
+  pendingHourSlots: number[];
+  categoryTotals: CategoryTotal[];
+  topProjects: Array<{ projectId: string; title: string; minutes: number }>;
+  weeklyTargetHours: number;
+  weeklyLearningMinutes: number;
+  weeklyCompletionPct: number;
+  existingReview: {
+    id: string;
+    status: string;
+    learnedText: string;
+    builtText: string;
+    completedText: string;
+    struggledText: string;
+    nextPlanText: string;
+    finalizedAt: string | null;
+  } | null;
+  tomorrowPlanTemplateName: string;
+  suggestedLearnedText: string;
+  suggestedBuiltText: string;
 }
 
 export interface DailyComparisonPoint {

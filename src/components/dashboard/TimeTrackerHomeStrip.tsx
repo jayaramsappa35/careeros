@@ -19,11 +19,16 @@ export function TimeTrackerHomeStrip({ refreshKey }: { refreshKey: number }) {
 
   useEffect(() => {
     const onUpdated = () => setLiveTick((t) => t + 1);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') setLiveTick((t) => t + 1);
+    };
     window.addEventListener('careeros-time-tracker-updated', onUpdated);
     window.addEventListener('careeros-sync-updated', onUpdated);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.removeEventListener('careeros-time-tracker-updated', onUpdated);
       window.removeEventListener('careeros-sync-updated', onUpdated);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
 
@@ -39,7 +44,7 @@ export function TimeTrackerHomeStrip({ refreshKey }: { refreshKey: number }) {
 
     authFetch(`/api/v1/time-tracker/day?date=${encodeURIComponent(today)}`)
       .then(async (r) => {
-        if (!r.ok) return null;
+        if (!r.ok || r.headers.get('x-careeros-source') === 'local-db') return null;
         const json = (await r.json()) as Partial<TimeTrackerDayResponse>;
         return json && Array.isArray(json.categoryTotals) ? (json as TimeTrackerDayResponse) : null;
       })

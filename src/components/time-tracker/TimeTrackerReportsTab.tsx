@@ -14,7 +14,8 @@ import { authFetch } from '../../lib/firebase.ts';
 import type { TimeTrackerReportResponse } from '../../types/timeTracker.ts';
 import { ACTIVITY_CATEGORIES } from '../../types/timeTracker.ts';
 import { CATEGORY_META, formatMinutes } from '../../lib/timeTrackerUtils.ts';
-import { SkeletonRows, SurfaceCard, inputClass } from '../ui/Primitives.tsx';
+import { RefreshCw } from 'lucide-react';
+import { SecondaryButton, SkeletonRows, SurfaceCard, inputClass } from '../ui/Primitives.tsx';
 
 export function TimeTrackerReportsTab({
   defaultDate,
@@ -28,6 +29,11 @@ export function TimeTrackerReportsTab({
   const [report, setReport] = useState<TimeTrackerReportResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [retryKey, setRetryKey] = useState(0);
+
+  useEffect(() => {
+    setAnchorDate(defaultDate);
+  }, [defaultDate]);
 
   useEffect(() => {
     let active = true;
@@ -35,6 +41,9 @@ export function TimeTrackerReportsTab({
     setError('');
     authFetch(`/api/v1/time-tracker/report?period=${period}&date=${encodeURIComponent(anchorDate)}`)
       .then(async (r) => {
+        if (r.headers.get('x-careeros-source') === 'local-db') {
+          throw new Error('Database unreachable while loading report. Reconnect and retry.');
+        }
         if (!r.ok) throw new Error('Unable to load report right now.');
         return (await r.json()) as TimeTrackerReportResponse;
       })
@@ -63,7 +72,7 @@ export function TimeTrackerReportsTab({
     return () => {
       active = false;
     };
-  }, [period, anchorDate, refreshKey]);
+  }, [period, anchorDate, refreshKey, retryKey]);
 
   return (
     <div className="space-y-5">
@@ -102,7 +111,12 @@ export function TimeTrackerReportsTab({
       {loading ? (
         <SkeletonRows />
       ) : error ? (
-        <SurfaceCard className="p-6 text-sm text-[#C2410C] dark:text-[#FF9D70]">{error}</SurfaceCard>
+        <SurfaceCard className="p-6 text-sm text-[#C2410C] dark:text-[#FF9D70] flex flex-wrap items-center justify-between gap-3">
+          <span>{error}</span>
+          <SecondaryButton type="button" className="min-h-[36px] text-xs" onClick={() => setRetryKey((k) => k + 1)}>
+            <RefreshCw className="w-3.5 h-3.5" /> Retry
+          </SecondaryButton>
+        </SurfaceCard>
       ) : !report ? (
         <SurfaceCard className="p-6 text-sm text-[#58635A] dark:text-[#9AA39C]">
           No time tracker report data available for this period yet.

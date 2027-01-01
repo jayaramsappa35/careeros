@@ -1,22 +1,35 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookmarkPlus,
   CalendarClock,
   Check,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
+  FolderKanban,
+  Layers,
+  MoonStar,
   Plus,
   RotateCcw,
+  Save,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useToast } from '../../context/ToastContext.tsx';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatHourSlot, formatMinutes, getIstNowParts, shiftIsoDate } from '../../lib/timeTrackerUtils.ts';
-import { createTtMutationId } from '../../lib/timeTrackerOffline.ts';
-import type { ActivityCategory } from '../../types/timeTracker.ts';
+import { createTtMutationId, getCachedTimeTrackerDay, saveOfflineEntryLocally } from '../../lib/timeTrackerOffline.ts';
+import type {
+  ActivityCategory,
+  DailyPlan24hRecord,
+  DayPlanBlockItem,
+  DayTemplate,
+  TimeTrackerDayResponse,
+} from '../../types/timeTracker.ts';
 import { RealLiveMonitorBar } from './RealLiveMonitorBar.tsx';
-import { SecondaryButton, SurfaceCard, inputClass } from '../ui/Primitives.tsx';
+import { Modal, PrimaryButton, SecondaryButton, SurfaceCard, inputClass } from '../ui/Primitives.tsx';
 
 export type Plan24Category =
   | 'AI Engineering'
@@ -29,13 +42,8 @@ export type Plan24Category =
   | 'Break / Buffer'
   | 'Others';
 
-export interface HourPlanBlock {
-  hourSlot: number; // 0..23
-  title: string;
+export interface HourPlanBlock extends DayPlanBlockItem {
   category: Plan24Category;
-  plannedMinutes: number;
-  done: boolean;
-  loggedToTracker: boolean;
 }
 
 const PLAN_CATEGORIES: Plan24Category[] = [
@@ -65,7 +73,7 @@ function mapToTrackerCategory(cat: Plan24Category): ActivityCategory {
   return 'Others';
 }
 
-function buildTemplateBlocks(preset: 'builder' | 'workday' | 'sprint' | 'blank'): HourPlanBlock[] {
+export function buildPreset24hBlocks(preset: 'builder' | 'workday' | 'sprint' | 'blank'): HourPlanBlock[] {
   const make = (hourSlot: number, category: Plan24Category, title: string, plannedMinutes = 60): HourPlanBlock => ({
     hourSlot,
     title,
@@ -73,10 +81,12 @@ function buildTemplateBlocks(preset: 'builder' | 'workday' | 'sprint' | 'blank')
     plannedMinutes,
     done: false,
     loggedToTracker: false,
+    linkedProjectId: null,
+    linkedGoalId: null,
   });
 
   if (preset === 'blank') {
-    return Array.from({ length: 24 }, (_, h) => make(h, h < 6 ? 'Sleep / Rest' : 'Others', '', h < 6 ? 60 : 60));
+    return Array.from({ length: 24 }, (_, h) => make(h, h < 6 ? 'Sleep / Rest' : 'Others', '', 60));
   }
 
   if (preset === 'workday') {
@@ -157,8 +167,10 @@ function catBadgeClass(cat: Plan24Category): string {
 
 export function Daily24HourPlanPanel({
   onLoggedEntry,
+  onOpenWrapUp,
 }: {
   onLoggedEntry?: () => void;
+  onOpenWrapUp?: (date: string) => void;
 }) {
   const { user } = useAuth();
   const userId = user?.uid || 'local';
@@ -166,40 +178,307 @@ export function Daily24HourPlanPanel({
   const nowIst = getIstNowParts();
   const [date, setDate] = useState(nowIst.date);
   const [blocks, setBlocks] = useState<HourPlanBlock[]>([]);
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
+  const [activeTemplateName, setActiveTemplateName] = useState<string>('');
+  const [savedTemplates, setSavedTemplates] = useState<DayTemplate[]>([]);
   const [filterMode, setFilterMode] = useState<'all' | 'learning' | 'pending'>('all');
   const [loggingHour, setLoggingHour] = useState<number | null>(null);
+  const [bulkLogging, setBulkLogging] = useState(false);
+  const [trackerDay, setTrackerDay] = useState<TimeTrackerDayResponse | null>(null);
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'offline'>('idle');
 
+  // Save as Template modal
+  const [tplModalOpen, setTplModalOpen] = useState(false);
+  const [tplName, setTplName] = useState('');
+  const [tplDesc, setTplDesc] = useState('');
+  const [tplDefault, setTplDefault] = useState(false);
+  const [tplSaving, setTplSaving] = useState(false);
+
+  const saveTimerRef = useRef<number | null>(null);
+  const loadedDateRef = useRef<string>('');
   const storageKey = `careeros_24h_plan_${userId}_${date}`;
 
-  useEffect(() => {
+  const projects = trackerDay?.projects || [];
+
+  const loadTemplates = useCallback(async () => {
     try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as HourPlanBlock[];
-        if (Array.isArray(parsed) && parsed.length === 24) {
-          setBlocks(parsed);
+      const res = await authFetch('/api/v1/time-tracker/templates');
+      if (!res.ok || res.headers.get('x-careeros-source') === 'local-db') return;
+      const data = (await res.json()) as { items?: DayTemplate[] };
+      setSavedTemplates(Array.isArray(data.items) ? data.items : []);
+    } catch {
+      // Keep existing list when offline
+    }
+  }, []);
+
+  const persistToDatabase = useCallback(
+    async (
+      targetDate: string,
+      nextBlocks: HourPlanBlock[],
+      templateId: string | null,
+      templateName: string,
+    ) => {
+      try {
+        setSaveState('saving');
+        const res = await authFetch(`/api/v1/time-tracker/plan-24h/${encodeURIComponent(targetDate)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            templateId,
+            templateName,
+            blocks: nextBlocks,
+            notes: '',
+          }),
+        });
+        if (!res.ok || res.headers.get('x-careeros-source') === 'local-db') {
+          setSaveState('offline');
           return;
         }
+        setSaveState('saved');
+      } catch {
+        setSaveState('offline');
       }
-    } catch {
-      // ignore storage errors
-    }
-    setBlocks(buildTemplateBlocks('builder'));
-  }, [storageKey]);
+    },
+    [],
+  );
 
-  const persistBlocks = (next: HourPlanBlock[]) => {
+  const scheduleDbSave = useCallback(
+    (nextBlocks: HourPlanBlock[], templateId: string | null, templateName: string) => {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(nextBlocks));
+      } catch {
+        // ignore storage quota
+      }
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        void persistToDatabase(date, nextBlocks, templateId, templateName);
+      }, 650);
+    },
+    [date, persistToDatabase, storageKey],
+  );
+
+  const syncWithTrackerDb = useCallback(async () => {
+    try {
+      const res = await authFetch(`/api/v1/time-tracker/day?date=${encodeURIComponent(date)}`);
+      if (!res.ok || res.headers.get('x-careeros-source') === 'local-db') return;
+      const data = (await res.json()) as TimeTrackerDayResponse;
+      setTrackerDay(data);
+      const loggedSet = new Set(
+        (data.slots || []).filter((s) => s.loggedMinutes > 0).map((s) => s.hourSlot),
+      );
+      setBlocks((prev) => {
+        if (prev.length !== 24) return prev;
+        let changed = false;
+        const next = prev.map((b) => {
+          const isLogged = loggedSet.has(b.hourSlot);
+          if (b.loggedToTracker !== isLogged) {
+            changed = true;
+            return { ...b, loggedToTracker: isLogged, done: b.done || isLogged };
+          }
+          return b;
+        });
+        if (changed) {
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+        }
+        return changed ? next : prev;
+      });
+    } catch {
+      // Keep current view offline
+    }
+  }, [date, storageKey]);
+
+  // Load templates once
+  useEffect(() => {
+    void loadTemplates();
+  }, [loadTemplates]);
+
+  // Load 24-hour plan for selected date from PostgreSQL (fallback to localStorage cache or default template)
+  useEffect(() => {
+    let cancelled = false;
+    loadedDateRef.current = date;
+
+    const loadPlan = async () => {
+      // Instant local cache display while fetching from DB
+      let localFallback: HourPlanBlock[] | null = null;
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as HourPlanBlock[];
+          if (Array.isArray(parsed) && parsed.length === 24) {
+            localFallback = parsed;
+            if (!cancelled) setBlocks(parsed);
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      try {
+        const res = await authFetch(`/api/v1/time-tracker/plan-24h?date=${encodeURIComponent(date)}`);
+        if (!cancelled && res.ok && res.headers.get('x-careeros-source') !== 'local-db') {
+          const data = (await res.json()) as { plan: DailyPlan24hRecord | null };
+          if (data.plan && Array.isArray(data.plan.blocks) && data.plan.blocks.length === 24) {
+            setBlocks(data.plan.blocks as HourPlanBlock[]);
+            setActiveTemplateId(data.plan.templateId);
+            setActiveTemplateName(data.plan.templateName || '');
+            setSaveState('saved');
+            try {
+              localStorage.setItem(storageKey, JSON.stringify(data.plan.blocks));
+            } catch {
+              // ignore
+            }
+            return;
+          }
+          // No DB plan yet for this date — use local cache or default template
+          if (!localFallback) {
+            const defaultTpl = savedTemplates.find((t) => t.isDefault);
+            if (defaultTpl && defaultTpl.blocks.length === 24) {
+              setBlocks(defaultTpl.blocks.map((b) => ({ ...b, done: false, loggedToTracker: false })) as HourPlanBlock[]);
+              setActiveTemplateId(defaultTpl.id);
+              setActiveTemplateName(defaultTpl.name);
+            } else {
+              setBlocks(buildPreset24hBlocks('builder'));
+              setActiveTemplateId(null);
+              setActiveTemplateName('AI + FS Builder');
+            }
+          }
+          setSaveState('idle');
+          return;
+        }
+      } catch {
+        if (!cancelled) setSaveState('offline');
+      }
+
+      if (!cancelled && !localFallback) {
+        setBlocks(buildPreset24hBlocks('builder'));
+        setActiveTemplateId(null);
+        setActiveTemplateName('AI + FS Builder');
+      }
+    };
+
+    void loadPlan();
+    return () => {
+      cancelled = true;
+    };
+    // Intentionally omit savedTemplates so renaming/adding templates doesn't clobber active edits
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [date, storageKey]);
+
+  useEffect(() => {
+    void syncWithTrackerDb();
+    const handler = () => void syncWithTrackerDb();
+    window.addEventListener('careeros-time-tracker-updated', handler);
+    return () => window.removeEventListener('careeros-time-tracker-updated', handler);
+  }, [syncWithTrackerDb]);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
+  }, []);
+
+  const persistBlocks = (next: HourPlanBlock[], tplId = activeTemplateId, tplNameVal = activeTemplateName) => {
     setBlocks(next);
+    scheduleDbSave(next, tplId, tplNameVal);
+  };
+
+  const applyPreset = (preset: 'builder' | 'workday' | 'sprint' | 'blank') => {
+    const labelMap: Record<typeof preset, string> = {
+      builder: 'AI + FS Builder',
+      workday: 'Workday + Study',
+      sprint: 'Deep Sprint',
+      blank: 'Blank',
+    };
+    const next = buildPreset24hBlocks(preset);
+    setActiveTemplateId(null);
+    setActiveTemplateName(labelMap[preset]);
+    setBlocks(next);
+    void persistToDatabase(date, next, null, labelMap[preset]);
     try {
       localStorage.setItem(storageKey, JSON.stringify(next));
     } catch {
-      // ignore storage errors
+      // ignore
+    }
+    toast.success(`Applied "${labelMap[preset]}" template & saved`);
+  };
+
+  const applySavedTemplate = (tpl: DayTemplate) => {
+    if (!Array.isArray(tpl.blocks) || tpl.blocks.length !== 24) return;
+    const next = tpl.blocks.map((b) => ({
+      ...b,
+      done: false,
+      loggedToTracker: false,
+    })) as HourPlanBlock[];
+    setActiveTemplateId(tpl.id);
+    setActiveTemplateName(tpl.name);
+    setBlocks(next);
+    void persistToDatabase(date, next, tpl.id, tpl.name);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    toast.success(`Applied saved template "${tpl.name}"`);
+  };
+
+  const handleSaveNewTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tplName.trim()) {
+      toast.error('Please enter a template name (e.g. Weekday, Sprint, Weekend).');
+      return;
+    }
+    setTplSaving(true);
+    try {
+      const res = await authFetch('/api/v1/time-tracker/templates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: tplName.trim(),
+          description: tplDesc.trim(),
+          isDefault: tplDefault,
+          blocks: blocks.map((b) => ({ ...b, done: false, loggedToTracker: false })),
+        }),
+      });
+      if (!res.ok || res.headers.get('x-careeros-source') === 'local-db') {
+        const d = (await res.json().catch(() => ({}))) as { error?: string };
+        toast.error(d.error || 'Could not save template while offline.');
+        return;
+      }
+      const created = (await res.json()) as { id: string; template: DayTemplate };
+      setActiveTemplateId(created.id);
+      setActiveTemplateName(created.template.name);
+      await loadTemplates();
+      setTplModalOpen(false);
+      setTplName('');
+      setTplDesc('');
+      setTplDefault(false);
+      toast.success(`Saved reusable template "${created.template.name}"`);
+    } catch {
+      toast.error('Could not save template — check your connection.');
+    } finally {
+      setTplSaving(false);
     }
   };
 
-  const applyTemplate = (preset: 'builder' | 'workday' | 'sprint' | 'blank') => {
-    const next = buildTemplateBlocks(preset);
-    persistBlocks(next);
-    toast.success(`Applied 24-hour template (${preset})`);
+  const handleDeleteTemplate = async (tpl: DayTemplate) => {
+    try {
+      const res = await authFetch(`/api/v1/time-tracker/templates/${tpl.id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        toast.error('Could not delete template.');
+        return;
+      }
+      setSavedTemplates((prev) => prev.filter((t) => t.id !== tpl.id));
+      if (activeTemplateId === tpl.id) {
+        setActiveTemplateId(null);
+      }
+      toast.success(`Deleted template "${tpl.name}"`);
+    } catch {
+      toast.error('Failed to delete template.');
+    }
   };
 
   const updateBlock = (hourSlot: number, patch: Partial<HourPlanBlock>) => {
@@ -207,15 +486,37 @@ export function Daily24HourPlanPanel({
     persistBlocks(next);
   };
 
-  const handleLogToTimeTracker = async (block: HourPlanBlock) => {
-    setLoggingHour(block.hourSlot);
+  const copyBlockToNext = (source: HourPlanBlock) => {
+    if (source.hourSlot >= 23) return;
+    const targetHour = source.hourSlot + 1;
+    updateBlock(targetHour, {
+      category: source.category,
+      title: source.title,
+      plannedMinutes: source.plannedMinutes,
+      linkedProjectId: source.linkedProjectId ?? null,
+    });
+    toast.success(`Copied ${formatHourSlot(source.hourSlot)} → ${formatHourSlot(targetHour)}`);
+  };
+
+  const handleLogAllChecked = async () => {
+    const targets = blocks.filter((b) => b.done && !b.loggedToTracker);
+    if (targets.length === 0) {
+      toast.info('Check off one or more unlogged hours first.');
+      return;
+    }
+    setBulkLogging(true);
+    let logged = 0;
+    let queued = 0;
+    let failed = 0;
+    const nextBlocks = [...blocks];
+    let baseDay = trackerDay || (await getCachedTimeTrackerDay(user?.uid || null, date));
+
     try {
-      const startTime = `${String(block.hourSlot).padStart(2, '0')}:00`;
-      const endTime = `${String((block.hourSlot + 1) % 24).padStart(2, '0')}:00`;
-      const res = await authFetch('/api/v1/time-tracker/entries', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      for (const block of targets) {
+        const startTime = `${String(block.hourSlot).padStart(2, '0')}:00`;
+        const endTime = `${String((block.hourSlot + 1) % 24).padStart(2, '0')}:00`;
+        const mutId = createTtMutationId('plan24-bulk');
+        const payload = {
           entryDate: date,
           hourSlot: block.hourSlot,
           category: mapToTrackerCategory(block.category),
@@ -224,21 +525,117 @@ export function Daily24HourPlanPanel({
           durationMinutes: Math.max(5, Math.min(60, block.plannedMinutes || 60)),
           startTime,
           endTime,
-          clientMutationId: createTtMutationId('plan24'),
-        }),
-      });
-      if (res.ok) {
-        updateBlock(block.hourSlot, { done: true, loggedToTracker: true });
+          linkedProjectId: block.linkedProjectId ?? null,
+          clientMutationId: mutId,
+        };
+        try {
+          const res = await authFetch('/api/v1/time-tracker/entries', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (res.headers.get('x-careeros-source') === 'local-db') {
+            baseDay = await saveOfflineEntryLocally({
+              userId: user?.uid || null,
+              base: baseDay,
+              ...payload,
+              linkedConceptId: null,
+            });
+            queued++;
+            continue;
+          }
+          const data = (await res.json().catch(() => ({}))) as { id?: string; entry?: { id?: string } };
+          if (res.ok && (data.id || data.entry?.id)) {
+            const idx = nextBlocks.findIndex((b) => b.hourSlot === block.hourSlot);
+            if (idx >= 0) nextBlocks[idx] = { ...nextBlocks[idx], loggedToTracker: true };
+            logged++;
+          } else {
+            failed++;
+          }
+        } catch {
+          baseDay = await saveOfflineEntryLocally({
+            userId: user?.uid || null,
+            base: baseDay,
+            ...payload,
+            linkedConceptId: null,
+          });
+          queued++;
+        }
+      }
+      persistBlocks(nextBlocks);
+      if (logged > 0) {
         window.dispatchEvent(new Event('careeros-time-tracker-updated'));
         onLoggedEntry?.();
-        toast.success(`Logged ${formatHourSlot(block.hourSlot)} to 24h tracker`);
-      } else {
-        updateBlock(block.hourSlot, { done: true });
-        toast.info('Marked done in plan (sync tracker when online)');
       }
+      if (logged > 0) toast.success(`Logged ${logged} checked hour(s) to database${failed > 0 ? ` (${failed} full/skipped)` : ''}`);
+      else if (queued > 0) toast.info(`Queued ${queued} hour(s) offline — will sync to database when online`);
+      else toast.error('Could not log checked hours — some slots may already be full.');
+    } finally {
+      setBulkLogging(false);
+    }
+  };
+
+  const handleLogToTimeTracker = async (block: HourPlanBlock) => {
+    setLoggingHour(block.hourSlot);
+    const startTime = `${String(block.hourSlot).padStart(2, '0')}:00`;
+    const endTime = `${String((block.hourSlot + 1) % 24).padStart(2, '0')}:00`;
+    const mutId = createTtMutationId('plan24');
+    const payload = {
+      entryDate: date,
+      hourSlot: block.hourSlot,
+      category: mapToTrackerCategory(block.category),
+      activityName: block.title.trim() || block.category,
+      description: `Logged from 24-hour plan (${block.category})`,
+      durationMinutes: Math.max(5, Math.min(60, block.plannedMinutes || 60)),
+      startTime,
+      endTime,
+      linkedProjectId: block.linkedProjectId ?? null,
+      clientMutationId: mutId,
+    };
+
+    try {
+      const res = await authFetch('/api/v1/time-tracker/entries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.headers.get('x-careeros-source') === 'local-db') {
+        const base = trackerDay || (await getCachedTimeTrackerDay(user?.uid || null, date));
+        const nextDay = await saveOfflineEntryLocally({
+          userId: user?.uid || null,
+          base,
+          ...payload,
+          linkedConceptId: null,
+        });
+        setTrackerDay(nextDay);
+        updateBlock(block.hourSlot, { done: true });
+        toast.info(`Queued ${formatHourSlot(block.hourSlot)} offline — will sync to database when online.`);
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as { id?: string; entry?: { id?: string }; error?: string };
+      if (!res.ok) {
+        toast.error(data.error || `Could not log ${formatHourSlot(block.hourSlot)} — slot may be full.`);
+        return;
+      }
+      if (!(data.id || data.entry?.id)) {
+        toast.error('Server did not return a confirmed database record ID.');
+        return;
+      }
+      updateBlock(block.hourSlot, { done: true, loggedToTracker: true });
+      window.dispatchEvent(new Event('careeros-time-tracker-updated'));
+      onLoggedEntry?.();
+      toast.success(`Saved ${formatHourSlot(block.hourSlot)} to 24h tracker database.`);
     } catch {
+      const base = trackerDay || (await getCachedTimeTrackerDay(user?.uid || null, date));
+      const nextDay = await saveOfflineEntryLocally({
+        userId: user?.uid || null,
+        base,
+        ...payload,
+        linkedConceptId: null,
+      });
+      setTrackerDay(nextDay);
       updateBlock(block.hourSlot, { done: true });
-      toast.info('Marked done locally (offline)');
+      toast.info(`Queued ${formatHourSlot(block.hourSlot)} offline — will sync when online.`);
     } finally {
       setLoggingHour(null);
     }
@@ -271,6 +668,7 @@ export function Daily24HourPlanPanel({
   const currentIst = getIstNowParts();
   const isToday = date === currentIst.date;
   const currentBlock = blocks.find((b) => b.hourSlot === currentIst.hour) || null;
+  const weekly = trackerDay?.weeklySummary;
 
   const visibleBlocks = blocks.filter((b) => {
     if (filterMode === 'learning') return LEARNING_CATEGORIES.has(b.category);
@@ -288,10 +686,10 @@ export function Daily24HourPlanPanel({
         onSyncComplete={onLoggedEntry}
       />
 
-      {/* Date Switcher + Template Bar */}
+      {/* Date Switcher + Saved Day Templates */}
       <SurfaceCard className="p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <SecondaryButton
               type="button"
               className="min-w-[40px] min-h-[40px] px-2.5"
@@ -319,37 +717,126 @@ export function Daily24HourPlanPanel({
                 Today
               </SecondaryButton>
             )}
+            <span className="text-[11px] font-semibold text-[#58635A] dark:text-[#9AA39C] ml-1">
+              {saveState === 'saving'
+                ? 'Saving plan…'
+                : saveState === 'saved'
+                  ? 'Synced to database'
+                  : saveState === 'offline'
+                    ? 'Saved locally (offline)'
+                    : activeTemplateName
+                      ? `Template: ${activeTemplateName}`
+                      : ''}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <SecondaryButton
+              type="button"
+              onClick={() => {
+                setTplName(activeTemplateName && activeTemplateName !== 'Blank' ? activeTemplateName : '');
+                setTplModalOpen(true);
+              }}
+              className="min-h-[38px] py-1.5 px-3 text-xs"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5 text-[#4B8200] dark:text-[#B9FF62]" />
+              Save as Template
+            </SecondaryButton>
+            <SecondaryButton
+              type="button"
+              onClick={() => void persistToDatabase(date, blocks, activeTemplateId, activeTemplateName)}
+              className="min-h-[38px] py-1.5 px-3 text-xs"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Save Plan
+            </SecondaryButton>
+            {onOpenWrapUp && (
+              <PrimaryButton
+                type="button"
+                onClick={() => onOpenWrapUp(date)}
+                className="min-h-[38px] py-1.5 px-3 text-xs"
+              >
+                <MoonStar className="w-3.5 h-3.5" />
+                5-Min Wrap-Up
+              </PrimaryButton>
+            )}
+          </div>
+        </div>
+
+        {/* Saved Templates Row */}
+        <div className="space-y-2 pt-1 border-t border-[#E6EBE5] dark:border-[#202621]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-semibold text-[#58635A] dark:text-[#9AA39C] mr-1 inline-flex items-center gap-1">
+              <Sparkles className="w-3.5 h-3.5 text-[#4B8200] dark:text-[#B9FF62]" /> Your Templates:
+            </span>
+            {savedTemplates.length === 0 ? (
+              <span className="text-xs text-[#6B766D] dark:text-[#8E9890]">
+                No custom templates yet — pick a starter below and click “Save as Template”.
+              </span>
+            ) : (
+              savedTemplates.map((tpl) => {
+                const active = activeTemplateId === tpl.id;
+                return (
+                  <div
+                    key={tpl.id}
+                    className={`inline-flex items-center rounded-lg border text-xs font-semibold transition ${
+                      active
+                        ? 'border-[#6EA900] bg-[#B9FF62]/18 text-[#2F5700] dark:text-[#B9FF62]'
+                        : 'border-[#DCE1DB] dark:border-[#2A312C] hover:border-[#6EA900]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => applySavedTemplate(tpl)}
+                      className="px-2.5 py-1.5 cursor-pointer"
+                      title={tpl.description || `Apply ${tpl.name}`}
+                    >
+                      {tpl.name}
+                      {tpl.isDefault ? ' ★' : ''}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteTemplate(tpl)}
+                      aria-label={`Delete template ${tpl.name}`}
+                      className="pr-2 py-1.5 text-[#6B766D] hover:text-red-500 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-semibold text-[#58635A] dark:text-[#9AA39C] mr-1 inline-flex items-center gap-1">
-              <Sparkles className="w-3.5 h-3.5 text-[#4B8200] dark:text-[#B9FF62]" /> Templates:
+            <span className="text-[11px] font-semibold text-[#6B766D] dark:text-[#8E9890] mr-1">
+              Starters:
             </span>
             <button
               type="button"
-              onClick={() => applyTemplate('builder')}
-              className="px-2.5 py-1.5 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs font-semibold hover:border-[#6EA900] cursor-pointer"
+              onClick={() => applyPreset('builder')}
+              className="px-2.5 py-1 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs font-semibold hover:border-[#6EA900] cursor-pointer"
             >
               AI + FS Builder
             </button>
             <button
               type="button"
-              onClick={() => applyTemplate('workday')}
-              className="px-2.5 py-1.5 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs font-semibold hover:border-[#6EA900] cursor-pointer"
+              onClick={() => applyPreset('workday')}
+              className="px-2.5 py-1 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs font-semibold hover:border-[#6EA900] cursor-pointer"
             >
               Workday + Study
             </button>
             <button
               type="button"
-              onClick={() => applyTemplate('sprint')}
-              className="px-2.5 py-1.5 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs font-semibold hover:border-[#6EA900] cursor-pointer"
+              onClick={() => applyPreset('sprint')}
+              className="px-2.5 py-1 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs font-semibold hover:border-[#6EA900] cursor-pointer"
             >
               Deep Sprint
             </button>
             <button
               type="button"
-              onClick={() => applyTemplate('blank')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs text-[#58635A] hover:text-red-500 cursor-pointer"
+              onClick={() => applyPreset('blank')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E2E7E1] dark:border-[#232924] text-xs text-[#58635A] hover:text-red-500 cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" /> Reset
             </button>
@@ -385,13 +872,15 @@ export function Daily24HourPlanPanel({
           </div>
           <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-3">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#58635A] dark:text-[#9AA39C]">
-              Sleep &amp; Recovery
+              Weekly Goal Payoff
             </div>
             <div className="text-xl font-bold tabular-nums mt-0.5">
-              {formatMinutes(stats.sleepPlanned)}
+              {weekly
+                ? `${(weekly.loggedLearningMinutes / 60).toFixed(1)} / ${weekly.targetHours}h`
+                : formatMinutes(stats.sleepPlanned)}
             </div>
             <div className="text-[11px] text-[#58635A] dark:text-[#9AA39C]">
-              Target: 7h–8h nightly
+              {weekly ? `${weekly.completionPct}% of weekly target` : 'Target: 7h–8h nightly sleep'}
             </div>
           </div>
           <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-3">
@@ -425,14 +914,26 @@ export function Daily24HourPlanPanel({
             <CalendarClock className="w-4 h-4 text-[#4B8200] dark:text-[#B9FF62]" />
             <span>Interactive 24-Hour Plan (00:00 – 23:59 IST)</span>
           </div>
-          <span className="text-xs text-[#58635A] dark:text-[#9AA39C]">
-            Edit any hour inline, check it off, or push directly to your Time Tracker.
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-[#58635A] dark:text-[#9AA39C]">
+              Edit inline, link a project, copy ↓ to next hour, or log checked hours.
+            </span>
+            <SecondaryButton
+              type="button"
+              disabled={bulkLogging}
+              onClick={handleLogAllChecked}
+              className="min-h-[34px] py-1 px-3 text-xs"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              {bulkLogging ? 'Logging…' : 'Log Checked Hours'}
+            </SecondaryButton>
+          </div>
         </div>
 
         <div className="space-y-2">
           {visibleBlocks.map((block) => {
             const isNow = isToday && block.hourSlot === currentIst.hour;
+            const showProjectPicker = LEARNING_CATEGORIES.has(block.category) && projects.length > 0;
             return (
               <div
                 key={block.hourSlot}
@@ -475,7 +976,7 @@ export function Daily24HourPlanPanel({
                     onChange={(e) =>
                       updateBlock(block.hourSlot, { category: e.target.value as Plan24Category })
                     }
-                    className={`sm:col-span-4 rounded-lg border px-2.5 py-1.5 text-xs font-semibold cursor-pointer ${catBadgeClass(
+                    className={`sm:col-span-3 rounded-lg border px-2.5 py-1.5 text-xs font-semibold cursor-pointer ${catBadgeClass(
                       block.category,
                     )}`}
                   >
@@ -490,10 +991,30 @@ export function Daily24HourPlanPanel({
                     value={block.title}
                     onChange={(e) => updateBlock(block.hourSlot, { title: e.target.value })}
                     placeholder="Planned task or focus block…"
-                    className={`sm:col-span-6 ${inputClass} min-h-[36px] py-1.5 text-xs sm:text-sm ${
+                    className={`${showProjectPicker ? 'sm:col-span-4' : 'sm:col-span-7'} ${inputClass} min-h-[36px] py-1.5 text-xs sm:text-sm ${
                       block.done ? 'line-through opacity-75' : ''
                     }`}
                   />
+                  {showProjectPicker && (
+                    <div className="sm:col-span-3 flex items-center gap-1">
+                      <FolderKanban className="w-3.5 h-3.5 text-[#58635A] shrink-0" />
+                      <select
+                        aria-label={`Link project for hour ${block.hourSlot}`}
+                        value={block.linkedProjectId || ''}
+                        onChange={(e) =>
+                          updateBlock(block.hourSlot, { linkedProjectId: e.target.value || null })
+                        }
+                        className={`${inputClass} min-h-[36px] py-1 text-xs`}
+                      >
+                        <option value="">No project</option>
+                        {projects.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <input
                     type="number"
                     min={5}
@@ -509,7 +1030,18 @@ export function Daily24HourPlanPanel({
                   />
                 </div>
 
-                <div className="flex items-center justify-end gap-2 shrink-0">
+                <div className="flex items-center justify-end gap-1.5 shrink-0">
+                  {block.hourSlot < 23 && (
+                    <button
+                      type="button"
+                      onClick={() => copyBlockToNext(block)}
+                      title="Copy this hour down to the next hour"
+                      aria-label={`Copy hour ${block.hourSlot} to next hour`}
+                      className="inline-flex items-center justify-center min-w-[34px] min-h-[34px] px-2 rounded-lg border border-[#DCE1DB] dark:border-[#2A312C] hover:border-[#6EA900] text-[#58635A] dark:text-[#9AA39C] hover:text-[#3E6E00] dark:hover:text-[#B9FF62] cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={loggingHour === block.hourSlot}
@@ -536,6 +1068,59 @@ export function Daily24HourPlanPanel({
           })}
         </div>
       </SurfaceCard>
+
+      {/* Save as Reusable Day Template Modal */}
+      <Modal
+        open={tplModalOpen}
+        onClose={() => !tplSaving && setTplModalOpen(false)}
+        title="Save 24-Hour Schedule as Template"
+      >
+        <form onSubmit={handleSaveNewTemplate} className="space-y-4">
+          <p className="text-xs text-[#58635A] dark:text-[#9AA39C]">
+            Save all 24 hours (including linked projects) so you can apply this exact routine to any future day in one tap.
+          </p>
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold">Template Name</label>
+            <input
+              type="text"
+              required
+              maxLength={60}
+              value={tplName}
+              onChange={(e) => setTplName(e.target.value)}
+              placeholder="e.g. Weekday, Sprint, Weekend"
+              className={inputClass}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold">Short Note (optional)</label>
+            <input
+              type="text"
+              maxLength={240}
+              value={tplDesc}
+              onChange={(e) => setTplDesc(e.target.value)}
+              placeholder="e.g. Morning DSA + 3h deep project build"
+              className={inputClass}
+            />
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={tplDefault}
+              onChange={(e) => setTplDefault(e.target.checked)}
+              className="rounded border-[#C9D2C8]"
+            />
+            <span>Use as my default template for blank days</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <SecondaryButton type="button" disabled={tplSaving} onClick={() => setTplModalOpen(false)}>
+              Cancel
+            </SecondaryButton>
+            <PrimaryButton type="submit" disabled={tplSaving}>
+              {tplSaving ? 'Saving…' : 'Save Template'}
+            </PrimaryButton>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

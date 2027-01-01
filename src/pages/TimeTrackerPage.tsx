@@ -9,9 +9,12 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  Copy,
   History,
+  Layers,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
 } from 'lucide-react';
@@ -41,6 +44,7 @@ import {
   getPendingTtMutations,
   markOfflineHourLocally,
   rebuildDaySnapshotWithEntries,
+  replayTtMutations,
   saveOfflineEntryLocally,
 } from '../lib/timeTrackerOffline.ts';
 import {
@@ -72,12 +76,15 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [syncingQueue, setSyncingQueue] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
   // Hour entry modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [activeSlot, setActiveSlot] = useState<HourSlotSummary | null>(null);
   const [editingEntry, setEditingEntry] = useState<HourlyTimeEntry | null>(null);
+  const [prefillTemplate, setPrefillTemplate] = useState<HourlyTimeEntry | null>(null);
+  const [bulkModeInit, setBulkModeInit] = useState(false);
 
   // Delete confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState<HourlyTimeEntry | null>(null);
@@ -92,6 +99,13 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
   const [historyEnd, setHistoryEnd] = useState(todayIst);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
 
+  const notifyTrackerUpdated = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('careeros-time-tracker-updated'));
+    }
+    onDataChanged?.();
+  }, [onDataChanged]);
+
   const loadDay = useCallback(async () => {
     setLoading(true);
     try {
@@ -105,7 +119,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
         if (!cached) {
           setDayData(rebuildDaySnapshotWithEntries(null, selectedDate, []));
         }
-        setError('');
+        setError('Unable to reach database — showing last cached view. Changes will queue offline until reconnected.');
         return;
       }
       if (!res.ok) throw new Error(`Could not load 24-hour tracker (HTTP ${res.status}).`);
@@ -117,7 +131,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
       const cached = await getCachedTimeTrackerDay(userId, selectedDate);
       if (cached) {
         setDayData(cached);
-        setError('');
+        setError('Showing cached view while server is unreachable.');
       } else {
         setDayData(rebuildDaySnapshotWithEntries(null, selectedDate, []));
         setError(err instanceof Error ? err.message : 'Unable to reach server; showing offline view.');
@@ -177,9 +191,23 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
     if (tab === 'history') loadHistory();
   }, [tab, loadHistory, refreshTick]);
 
-  const openSlot = (slot: HourSlotSummary) => {
+  const openSlot = (slot: HourSlotSummary, bulk = false) => {
     setEditingEntry(null);
+    setPrefillTemplate(null);
+    setBulkModeInit(bulk);
     setActiveSlot(slot);
+    setModalOpen(true);
+  };
+
+  const openRepeatEntry = (entry: HourlyTimeEntry) => {
+    const slotMatch =
+      dayData?.date === entry.entryDate
+        ? dayData.slots.find((s) => s.hourSlot === entry.hourSlot) || null
+        : dayData?.slots[0] || null;
+    setEditingEntry(null);
+    setPrefillTemplate(entry);
+    setBulkModeInit(true);
+    setActiveSlot(slotMatch);
     setModalOpen(true);
   };
 
@@ -188,9 +216,47 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
       dayData?.date === entry.entryDate
         ? dayData.slots.find((s) => s.hourSlot === entry.hourSlot) || null
         : null;
+    setPrefillTemplate(null);
+    setBulkModeInit(false);
     setActiveSlot(slotMatch);
     setEditingEntry(entry);
     setModalOpen(true);
+  };
+
+  const recentTemplates: HourlyTimeEntry[] = (() => {
+    const seen = new Set<string>();
+    const out: HourlyTimeEntry[] = [];
+    const pool = [...(dayData?.entries || [])]
+      .filter((e) => e.entryStatus === 'logged')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    for (const e of pool) {
+      const k = `${e.category}::${e.activityName.trim().toLowerCase()}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(e);
+      if (out.length >= 5) break;
+    }
+    return out;
+  })();
+
+  const syncPendingNow = async () => {
+    if (!userId || syncingQueue) return;
+    setSyncingQueue(true);
+    try {
+      const res = await replayTtMutations(userId, authFetch);
+      setPendingSyncCount(res.remaining);
+      if (res.synced > 0) {
+        toast.success(`Synced ${res.synced} queued tracker change(s) to database.`);
+        notifyTrackerUpdated();
+      } else if (res.remaining > 0) {
+        toast.error(`${res.remaining} item(s) still waiting to sync. Check connection and retry.`);
+      } else {
+        toast.success('All tracker changes are synced.');
+      }
+      setRefreshTick((t) => t + 1);
+    } finally {
+      setSyncingQueue(false);
+    }
   };
 
   const handleSaveNew = async (payload: {
@@ -204,6 +270,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
     endTime?: string;
     linkedGoalId?: string | null;
     linkedConceptId: string | null;
+    linkedProjectId?: string | null;
     source?: 'manual' | 'automatic';
   }): Promise<boolean> => {
     const clientMutationId = createTtMutationId('create');
@@ -222,17 +289,20 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
         });
         setDayData(next);
         setPendingSyncCount((c) => c + 1);
-        toast.info('Saved offline — will sync when online.');
+        toast.info('Queued offline — will sync to database when online.');
         return true;
       }
-      const data = await res.json();
+      const data = (await res.json().catch(() => ({}))) as { id?: string; entry?: { id?: string }; error?: string };
       if (!res.ok) {
         toast.error(data.error || 'Could not save activity.');
         return false;
       }
-      toast.success(`Logged ${payload.durationMinutes}m in ${payload.category}.`);
-      setRefreshTick((t) => t + 1);
-      onDataChanged?.();
+      if (!(data.id || data.entry?.id)) {
+        toast.error('Server did not return a confirmed database record ID.');
+        return false;
+      }
+      toast.success(`Saved ${payload.durationMinutes}m in ${payload.category} to database.`);
+      notifyTrackerUpdated();
       return true;
     } catch {
       const next = await saveOfflineEntryLocally({
@@ -243,8 +313,117 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
       });
       setDayData(next);
       setPendingSyncCount((c) => c + 1);
-      toast.info('Saved offline — will sync when online.');
+      toast.info('Queued offline — will sync to database when online.');
       return true;
+    }
+  };
+
+  const handleSaveBulk = async (payload: {
+    entryDate: string;
+    hourSlots: number[];
+    category: ActivityCategory;
+    activityName: string;
+    description: string;
+    durationMinutes: number;
+    fillRemainingOnly: boolean;
+    startTime?: string;
+    endTime?: string;
+    linkedGoalId?: string | null;
+    linkedConceptId: string | null;
+    linkedProjectId?: string | null;
+    source?: 'manual' | 'automatic';
+  }): Promise<boolean> => {
+    const prefix = createTtMutationId('bulk');
+    try {
+      const res = await authFetch('/api/v1/time-tracker/entries/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, clientMutationIdPrefix: prefix }),
+      });
+      if (res.headers.get('x-careeros-source') === 'local-db') {
+        let nextBase = dayData;
+        let queuedCount = 0;
+        for (const h of payload.hourSlots) {
+          const rem = nextBase?.slots.find((s) => s.hourSlot === h)?.remainingMinutes ?? 60;
+          if (rem <= 0) continue;
+          const mins = payload.fillRemainingOnly ? Math.min(payload.durationMinutes, rem) : payload.durationMinutes;
+          if (mins > rem) continue;
+          nextBase = await saveOfflineEntryLocally({
+            userId,
+            base: nextBase,
+            entryDate: payload.entryDate,
+            hourSlot: h,
+            category: payload.category,
+            activityName: payload.activityName,
+            description: payload.description,
+            durationMinutes: mins,
+            startTime: payload.startTime,
+            endTime: payload.endTime,
+            source: payload.source,
+            linkedGoalId: payload.linkedGoalId,
+            linkedConceptId: payload.linkedConceptId,
+            linkedProjectId: payload.linkedProjectId ?? null,
+            clientMutationId: `${prefix}-h${h}`,
+          });
+          queuedCount++;
+        }
+        if (nextBase) setDayData(nextBase);
+        setPendingSyncCount((c) => c + queuedCount);
+        toast.info(`Queued ${queuedCount} hour slot(s) offline — will sync to database when online.`);
+        return queuedCount > 0;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        createdCount?: number;
+        skippedCount?: number;
+        totalMinutesAdded?: number;
+        createdIds?: string[];
+        error?: string;
+      };
+      if (!res.ok) {
+        toast.error(data.error || 'Could not save multi-hour entries.');
+        return false;
+      }
+      const created = data.createdCount ?? data.createdIds?.length ?? 0;
+      const skipped = data.skippedCount ?? 0;
+      const totalMins = data.totalMinutesAdded ?? 0;
+      toast.success(
+        skipped > 0
+          ? `Saved ${created} hour(s) (${formatMinutes(totalMins)}) to database · ${skipped} full hour(s) skipped.`
+          : `Saved ${created} hour(s) (${formatMinutes(totalMins)}) to database.`,
+      );
+      notifyTrackerUpdated();
+      return true;
+    } catch {
+      let nextBase = dayData;
+      let queuedCount = 0;
+      for (const h of payload.hourSlots) {
+        const rem = nextBase?.slots.find((s) => s.hourSlot === h)?.remainingMinutes ?? 60;
+        if (rem <= 0) continue;
+        const mins = payload.fillRemainingOnly ? Math.min(payload.durationMinutes, rem) : payload.durationMinutes;
+        if (mins > rem) continue;
+        nextBase = await saveOfflineEntryLocally({
+          userId,
+          base: nextBase,
+          entryDate: payload.entryDate,
+          hourSlot: h,
+          category: payload.category,
+          activityName: payload.activityName,
+          description: payload.description,
+          durationMinutes: mins,
+          startTime: payload.startTime,
+          endTime: payload.endTime,
+          source: payload.source,
+          linkedGoalId: payload.linkedGoalId,
+          linkedConceptId: payload.linkedConceptId,
+          linkedProjectId: payload.linkedProjectId ?? null,
+          clientMutationId: `${prefix}-h${h}`,
+        });
+        queuedCount++;
+      }
+      if (nextBase) setDayData(nextBase);
+      setPendingSyncCount((c) => c + queuedCount);
+      toast.info(`Queued ${queuedCount} hour slot(s) offline — will sync when online.`);
+      return queuedCount > 0;
     }
   };
 
@@ -260,6 +439,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
       endTime?: string;
       linkedGoalId?: string | null;
       linkedConceptId: string | null;
+      linkedProjectId?: string | null;
       note?: string;
     },
   ): Promise<boolean> => {
@@ -273,14 +453,21 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      if (res.headers.get('x-careeros-source') === 'local-db') {
+        toast.error('Database unreachable — your edit was not saved. Reconnect and retry.');
+        return false;
+      }
+      const data = (await res.json().catch(() => ({}))) as { id?: string; entry?: { id?: string }; error?: string };
       if (!res.ok) {
         toast.error(data.error || 'Could not update entry.');
         return false;
       }
-      toast.success('Activity updated and totals recalculated.');
-      setRefreshTick((t) => t + 1);
-      onDataChanged?.();
+      if (!(data.id || data.entry?.id)) {
+        toast.error('Server did not confirm the updated record ID.');
+        return false;
+      }
+      toast.success('Activity updated in database and totals recalculated.');
+      notifyTrackerUpdated();
       return true;
     } catch {
       toast.error('Requires internet connection to edit a synced entry.');
@@ -313,16 +500,20 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
         });
         setDayData(next);
         setPendingSyncCount((c) => c + 1);
-        toast.info(`Marked ${status} offline — will sync when online.`);
+        toast.info(`Marked ${status} offline — will sync to database when online.`);
         return true;
       }
-      const data = await res.json();
+      const data = (await res.json().catch(() => ({}))) as { id?: string; entry?: { id?: string }; error?: string };
       if (!res.ok) {
         toast.error(data.error || 'Could not mark hour.');
         return false;
       }
-      toast.success(`Hour marked as ${status}.`);
-      setRefreshTick((t) => t + 1);
+      if (!(data.id || data.entry?.id)) {
+        toast.error('Server did not confirm the marked hour record.');
+        return false;
+      }
+      toast.success(`Hour marked as ${status} in database.`);
+      notifyTrackerUpdated();
       return true;
     } catch {
       const next = await markOfflineHourLocally({
@@ -336,7 +527,7 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
       });
       setDayData(next);
       setPendingSyncCount((c) => c + 1);
-      toast.info(`Marked ${status} offline — will sync when online.`);
+      toast.info(`Marked ${status} offline — will sync to database when online.`);
       return true;
     }
   };
@@ -368,14 +559,13 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
         const next = rebuildDaySnapshotWithEntries(dayData, selectedDate, filtered);
         setDayData(next);
         setPendingSyncCount((c) => c + 1);
-        toast.info('Deletion queued offline.');
+        toast.info('Deletion queued offline — will sync to database when online.');
       } else if (!res.ok) {
         toast.error('Could not delete entry.');
         return;
       } else {
-        toast.success('Entry deleted and category totals updated.');
-        setRefreshTick((t) => t + 1);
-        onDataChanged?.();
+        toast.success('Entry deleted from database and category totals updated.');
+        notifyTrackerUpdated();
       }
       setDeleteTarget(null);
       setModalOpen(false);
@@ -431,6 +621,55 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
           title="24-Hour Time Tracker"
           subtitle="Record what you actually do every hour across Communication, Full-Stack Development, AI Engineering, DSA, and Others (Asia/Kolkata)."
           action={
+            <div className="flex flex-wrap items-center gap-2">
+              <SecondaryButton
+                type="button"
+                onClick={() => {
+                  const nowIst = getIstNowParts();
+                  const targetSlot =
+                    dayData?.slots.find((s) => s.hourSlot === (selectedDate === nowIst.date ? nowIst.hour : 9)) ||
+                    dayData?.slots[0] ||
+                    null;
+                  if (targetSlot) openSlot(targetSlot, true);
+                }}
+              >
+                <Layers className="w-4 h-4" /> Fill Multiple Hours
+              </SecondaryButton>
+              <PrimaryButton
+                type="button"
+                onClick={() => {
+                  const nowIst = getIstNowParts();
+                  const targetSlot =
+                    dayData?.slots.find((s) => s.hourSlot === (selectedDate === nowIst.date ? nowIst.hour : 9)) ||
+                    dayData?.slots[0] ||
+                    null;
+                  if (targetSlot) openSlot(targetSlot, false);
+                }}
+              >
+                <Plus className="w-4 h-4" /> Log Hour
+              </PrimaryButton>
+            </div>
+          }
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-[#58635A] dark:text-[#96A198]">
+            Record what you actually do every hour (00:00–23:59 IST). Use &ldquo;Fill Multiple Hours&rdquo; for blocks.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <SecondaryButton
+              type="button"
+              onClick={() => {
+                const nowIst = getIstNowParts();
+                const targetSlot =
+                  dayData?.slots.find((s) => s.hourSlot === (selectedDate === nowIst.date ? nowIst.hour : 9)) ||
+                  dayData?.slots[0] ||
+                  null;
+                if (targetSlot) openSlot(targetSlot, true);
+              }}
+            >
+              <Layers className="w-4 h-4" /> Fill Multiple Hours
+            </SecondaryButton>
             <PrimaryButton
               type="button"
               onClick={() => {
@@ -439,39 +678,40 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                   dayData?.slots.find((s) => s.hourSlot === (selectedDate === nowIst.date ? nowIst.hour : 9)) ||
                   dayData?.slots[0] ||
                   null;
-                if (targetSlot) openSlot(targetSlot);
+                if (targetSlot) openSlot(targetSlot, false);
               }}
             >
               <Plus className="w-4 h-4" /> Log Hour
             </PrimaryButton>
-          }
-        />
-      ) : (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-[#58635A] dark:text-[#96A198]">
-            Record what you actually do every hour (00:00–23:59 IST) across all 5 categories.
-          </p>
-          <PrimaryButton
-            type="button"
-            onClick={() => {
-              const nowIst = getIstNowParts();
-              const targetSlot =
-                dayData?.slots.find((s) => s.hourSlot === (selectedDate === nowIst.date ? nowIst.hour : 9)) ||
-                dayData?.slots[0] ||
-                null;
-              if (targetSlot) openSlot(targetSlot);
-            }}
-          >
-            <Plus className="w-4 h-4" /> Log Hour
-          </PrimaryButton>
+          </div>
         </div>
       )}
 
-      {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {error && (
+        <div className="flex items-start gap-2">
+          <div className="flex-1">
+            <ErrorBanner message={error} onDismiss={() => setError('')} />
+          </div>
+          <SecondaryButton type="button" className="min-h-[40px] text-xs shrink-0" onClick={loadDay}>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Retry
+          </SecondaryButton>
+        </div>
+      )}
 
       {pendingSyncCount > 0 && (
-        <div className="rounded-xl bg-[#FF7A3D]/12 border border-[#FF7A3D]/35 px-4 py-2.5 text-sm text-[#A83C09] dark:text-[#FF9D70]">
-          {pendingSyncCount} offline change(s) queued — they will sync automatically when you reconnect.
+        <div className="rounded-xl bg-[#FF7A3D]/12 border border-[#FF7A3D]/35 px-4 py-2.5 text-sm text-[#A83C09] dark:text-[#FF9D70] flex flex-wrap items-center justify-between gap-2">
+          <span>
+            {pendingSyncCount} offline change(s) queued — waiting to sync to database.
+          </span>
+          <SecondaryButton
+            type="button"
+            disabled={syncingQueue}
+            onClick={syncPendingNow}
+            className="min-h-[34px] py-1 px-3 text-xs"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingQueue ? 'animate-spin' : ''}`} />
+            {syncingQueue ? 'Syncing…' : 'Sync Now'}
+          </SecondaryButton>
         </div>
       )}
 
@@ -616,6 +856,44 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                   </SurfaceCard>
                 ))}
               </div>
+
+              {/* Weekly Goal & Auto-Linked Projects Payoff */}
+              {dayData.weeklySummary && (
+                <SurfaceCard className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="space-y-1.5 flex-1 min-w-[220px]">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                      <span className="text-[#2F5700] dark:text-[#B9FF62]">
+                        Weekly Learning Goal ({dayData.weeklySummary.weekStart} → {dayData.weeklySummary.weekEnd})
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {(dayData.weeklySummary.loggedLearningMinutes / 60).toFixed(1)}h / {dayData.weeklySummary.targetHours}h ({dayData.weeklySummary.completionPct}%)
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-[#E8EDE7] dark:bg-[#232924] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#63B000] dark:bg-[#B9FF62] transition-all duration-300"
+                        style={{ width: `${dayData.weeklySummary.completionPct}%` }}
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {dayData.weeklySummary.projectsBreakdown.length > 0 ? (
+                      dayData.weeklySummary.projectsBreakdown.map((proj) => (
+                        <span
+                          key={proj.projectId}
+                          className="px-2.5 py-1 rounded-lg bg-[#B9FF62]/15 border border-[#6EA900]/35 text-xs font-semibold text-[#2F5700] dark:text-[#B9FF62] tabular-nums"
+                        >
+                          {proj.title} · {formatMinutes(proj.minutes)}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-xs text-[#58635A] dark:text-[#9AA39C]">
+                        Link any hour to a project to track weekly project hours automatically.
+                      </span>
+                    )}
+                  </div>
+                </SurfaceCard>
+              )}
 
               {/* 24-Hour Visual Timeline */}
               <SurfaceCard className="p-5 space-y-3">
@@ -791,6 +1069,11 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                               {ent.entryStatus}
                             </span>
                           )}
+                          {ent.linkedProjectTitle && (
+                            <span className="text-xs px-2 py-0.5 rounded bg-[#B9FF62]/15 border border-[#6EA900]/35 text-[#2F5700] dark:text-[#B9FF62] font-semibold">
+                              {ent.linkedProjectTitle}
+                            </span>
+                          )}
                           {ent.pendingSync && (
                             <span className="text-xs px-2 py-0.5 rounded bg-[#FF7A3D]/20 text-[#A83C09] dark:text-[#FF9D70]">
                               Pending sync
@@ -810,14 +1093,25 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
                           {ent.durationMinutes}m
                         </span>
                         {ent.entryStatus === 'logged' && (
-                          <button
-                            type="button"
-                            onClick={() => openEditFromHistory(ent)}
-                            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] cursor-pointer"
-                            aria-label="Edit activity"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openRepeatEntry(ent)}
+                              title="Repeat across multiple hours"
+                              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] cursor-pointer"
+                              aria-label="Repeat activity across multiple hours"
+                            >
+                              <Copy className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditFromHistory(ent)}
+                              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] cursor-pointer"
+                              aria-label="Edit activity"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"
@@ -960,13 +1254,21 @@ export function TimeTrackerPage({ onDataChanged, embedded = false }: { onDataCha
           onClose={() => {
             setModalOpen(false);
             setEditingEntry(null);
+            setPrefillTemplate(null);
+            setBulkModeInit(false);
           }}
-          date={editingEntry?.entryDate || selectedDate}
+          date={editingEntry?.entryDate || prefillTemplate?.entryDate || selectedDate}
           slot={activeSlot}
+          allSlots={dayData?.slots || []}
+          recentTemplates={recentTemplates}
           concepts={dayData?.concepts || []}
           goals={dayData?.goals || []}
+          projects={dayData?.projects || []}
           initialEditEntry={editingEntry}
+          prefillTemplate={prefillTemplate}
+          openBulkModeInitially={bulkModeInit}
           onSaveNew={handleSaveNew}
+          onSaveBulk={handleSaveBulk}
           onSaveEdit={handleSaveEdit}
           onDeleteEntry={(ent) => setDeleteTarget(ent)}
           onMarkHour={handleMarkHour}

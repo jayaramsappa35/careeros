@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Copy, Layers, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   ACTIVITY_CATEGORIES,
   type ActivityCategory,
@@ -11,6 +11,7 @@ import {
   CATEGORY_EXAMPLES,
   CATEGORY_META,
   CATEGORY_TO_GOAL_KEY,
+  formatShortHour,
   isLearningCategory,
 } from '../../lib/timeTrackerUtils.ts';
 import {
@@ -27,10 +28,16 @@ export function HourEntryModal({
   onClose,
   date,
   slot,
+  allSlots = [],
+  recentTemplates = [],
   concepts,
   goals = [],
+  projects = [],
   initialEditEntry,
+  prefillTemplate,
+  openBulkModeInitially = false,
   onSaveNew,
+  onSaveBulk,
   onSaveEdit,
   onDeleteEntry,
   onMarkHour,
@@ -39,9 +46,14 @@ export function HourEntryModal({
   onClose: () => void;
   date: string;
   slot: HourSlotSummary | null;
+  allSlots?: HourSlotSummary[];
+  recentTemplates?: HourlyTimeEntry[];
   concepts: TimeTrackerDayConceptOption[];
   goals?: Array<{ id: string; goalKey: string; title: string }>;
+  projects?: Array<{ id: string; title: string; status: string }>;
   initialEditEntry?: HourlyTimeEntry | null;
+  prefillTemplate?: HourlyTimeEntry | null;
+  openBulkModeInitially?: boolean;
   onSaveNew: (payload: {
     entryDate: string;
     hourSlot: number;
@@ -53,6 +65,22 @@ export function HourEntryModal({
     endTime?: string;
     linkedGoalId?: string | null;
     linkedConceptId: string | null;
+    linkedProjectId?: string | null;
+    source?: 'manual' | 'automatic';
+  }) => Promise<boolean>;
+  onSaveBulk?: (payload: {
+    entryDate: string;
+    hourSlots: number[];
+    category: ActivityCategory;
+    activityName: string;
+    description: string;
+    durationMinutes: number;
+    fillRemainingOnly: boolean;
+    startTime?: string;
+    endTime?: string;
+    linkedGoalId?: string | null;
+    linkedConceptId: string | null;
+    linkedProjectId?: string | null;
     source?: 'manual' | 'automatic';
   }) => Promise<boolean>;
   onSaveEdit: (
@@ -67,6 +95,7 @@ export function HourEntryModal({
       endTime?: string;
       linkedGoalId?: string | null;
       linkedConceptId: string | null;
+      linkedProjectId?: string | null;
       note?: string;
     },
   ) => Promise<boolean>;
@@ -77,36 +106,53 @@ export function HourEntryModal({
   const [category, setCategory] = useState<ActivityCategory>('AI Engineering');
   const [activityName, setActivityName] = useState('');
   const [description, setDescription] = useState('');
-  const [durationMinutes, setDurationMinutes] = useState('30');
+  const [durationMinutes, setDurationMinutes] = useState('60');
   const [linkedGoalId, setLinkedGoalId] = useState('');
   const [linkedConceptId, setLinkedConceptId] = useState('');
+  const [linkedProjectId, setLinkedProjectId] = useState('');
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
   const [hourSlot, setHourSlot] = useState(0);
+  const [selectedSlots, setSelectedSlots] = useState<number[]>([]);
+  const [showSlotGrid, setShowSlotGrid] = useState(false);
+  const [fillRemainingOnly, setFillRemainingOnly] = useState(true);
   const [markReason, setMarkReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
-  const effectiveSlot = slot?.hourSlot ?? initialEditEntry?.hourSlot ?? 0;
+  const effectiveSlot = slot?.hourSlot ?? initialEditEntry?.hourSlot ?? prefillTemplate?.hourSlot ?? 0;
 
   const loggedEntries = useMemo(
     () => (slot?.entries || []).filter((e) => e.entryStatus === 'logged'),
     [slot],
   );
 
+  const slotMap = useMemo(() => {
+    const map = new Map<number, HourSlotSummary>();
+    for (const s of allSlots) map.set(s.hourSlot, s);
+    return map;
+  }, [allSlots]);
+
   const maxAllowedForForm = useMemo(() => {
-    if (!slot) return 60;
+    if (selectedSlots.length > 1 && !editingId) return 60;
+    const targetH = editingId ? hourSlot : selectedSlots[0] ?? effectiveSlot;
+    const targetSlot = slotMap.get(targetH) || (targetH === slot?.hourSlot ? slot : null);
+    if (!targetSlot) return 60;
     if (editingId) {
       const current = loggedEntries.find((e) => e.id === editingId);
-      return Math.min(60, slot.remainingMinutes + (current?.durationMinutes || 0));
+      const isSameSlot = current && current.hourSlot === targetH;
+      return Math.min(60, targetSlot.remainingMinutes + (isSameSlot ? current.durationMinutes : 0));
     }
-    return slot.remainingMinutes;
-  }, [slot, editingId, loggedEntries]);
+    return targetSlot.remainingMinutes;
+  }, [slot, slotMap, editingId, hourSlot, selectedSlots, effectiveSlot, loggedEntries]);
 
   useEffect(() => {
     if (!open) return;
     setFormError('');
     setMarkReason('');
+    setFillRemainingOnly(true);
+    setShowSlotGrid(openBulkModeInitially);
+
     if (initialEditEntry) {
       setEditingId(initialEditEntry.id);
       setCategory(initialEditEntry.category);
@@ -115,23 +161,41 @@ export function HourEntryModal({
       setDurationMinutes(String(initialEditEntry.durationMinutes || 15));
       setLinkedGoalId(initialEditEntry.linkedGoalId || '');
       setLinkedConceptId(initialEditEntry.linkedConceptId || '');
+      setLinkedProjectId(initialEditEntry.linkedProjectId || '');
       setStartTime(initialEditEntry.startTime || '');
       setEndTime(initialEditEntry.endTime || '');
       setHourSlot(initialEditEntry.hourSlot);
+      setSelectedSlots([initialEditEntry.hourSlot]);
+    } else if (prefillTemplate) {
+      setEditingId(null);
+      setCategory(prefillTemplate.category);
+      setActivityName(prefillTemplate.activityName);
+      setDescription(prefillTemplate.description);
+      setDurationMinutes(String(Math.max(1, Math.min(60, prefillTemplate.durationMinutes || 60))));
+      setLinkedGoalId(prefillTemplate.linkedGoalId || '');
+      setLinkedConceptId(prefillTemplate.linkedConceptId || '');
+      setLinkedProjectId(prefillTemplate.linkedProjectId || '');
+      setStartTime('');
+      setEndTime('');
+      setHourSlot(effectiveSlot);
+      setSelectedSlots([effectiveSlot]);
+      setShowSlotGrid(true);
     } else {
       setEditingId(null);
       setCategory('AI Engineering');
       setActivityName('');
       setDescription('');
       const rem = slot ? slot.remainingMinutes : 60;
-      setDurationMinutes(String(Math.max(1, Math.min(60, rem > 0 ? rem : 15))));
+      setDurationMinutes(String(Math.max(1, Math.min(60, rem > 0 ? rem : 60))));
       setLinkedGoalId('');
       setLinkedConceptId('');
+      setLinkedProjectId('');
       setStartTime('');
       setEndTime('');
       setHourSlot(effectiveSlot);
+      setSelectedSlots([effectiveSlot]);
     }
-  }, [open, initialEditEntry, slot, effectiveSlot]);
+  }, [open, initialEditEntry, prefillTemplate, slot, effectiveSlot, openBulkModeInitially]);
 
   const matchingConcepts = useMemo(() => {
     if (linkedGoalId) {
@@ -142,6 +206,24 @@ export function HourEntryModal({
     return concepts.filter((c) => c.goalKey === gKey);
   }, [category, concepts, linkedGoalId]);
 
+  const applyTemplate = (tpl: HourlyTimeEntry, keepMultiOpen = false) => {
+    setEditingId(null);
+    setCategory(tpl.category);
+    setActivityName(tpl.activityName);
+    setDescription(tpl.description || '');
+    const mins = Math.max(1, Math.min(60, tpl.durationMinutes || 60));
+    if (selectedSlots.length <= 1 && slot && slot.remainingMinutes > 0) {
+      setDurationMinutes(String(Math.min(mins, slot.remainingMinutes)));
+    } else {
+      setDurationMinutes(String(mins));
+    }
+    setLinkedGoalId(tpl.linkedGoalId || '');
+    setLinkedConceptId(tpl.linkedConceptId || '');
+    setLinkedProjectId(tpl.linkedProjectId || '');
+    setFormError('');
+    if (keepMultiOpen) setShowSlotGrid(true);
+  };
+
   const loadEntryForEdit = (entry: HourlyTimeEntry) => {
     setEditingId(entry.id);
     setCategory(entry.category);
@@ -150,9 +232,11 @@ export function HourEntryModal({
     setDurationMinutes(String(entry.durationMinutes));
     setLinkedGoalId(entry.linkedGoalId || '');
     setLinkedConceptId(entry.linkedConceptId || '');
+    setLinkedProjectId(entry.linkedProjectId || '');
     setStartTime(entry.startTime || '');
     setEndTime(entry.endTime || '');
     setHourSlot(entry.hourSlot);
+    setSelectedSlots([entry.hourSlot]);
     setFormError('');
   };
 
@@ -162,12 +246,58 @@ export function HourEntryModal({
     setDescription('');
     setLinkedConceptId('');
     const rem = slot ? slot.remainingMinutes : 60;
-    setDurationMinutes(String(Math.max(1, Math.min(60, rem || 15))));
+    setDurationMinutes(String(Math.max(1, Math.min(60, rem || 60))));
+    setSelectedSlots([effectiveSlot]);
     setFormError('');
   };
 
+  const toggleSlot = (h: number) => {
+    setSelectedSlots((prev) => {
+      if (prev.includes(h)) {
+        return prev.length > 1 ? prev.filter((x) => x !== h) : prev;
+      }
+      return [...prev, h].sort((a, b) => a - b);
+    });
+  };
+
+  const selectConsecutive = (count: number) => {
+    const start = effectiveSlot;
+    const next: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const h = start + i;
+      if (h > 23) break;
+      const info = slotMap.get(h);
+      if (!info || info.remainingMinutes > 0) {
+        next.push(h);
+      }
+    }
+    if (next.length === 0) {
+      setFormError('No free minutes in those consecutive hours.');
+      return;
+    }
+    setSelectedSlots(next);
+    setHourSlot(next[0]);
+    if (count > 1) {
+      setShowSlotGrid(true);
+      setDurationMinutes('60');
+    }
+    setFormError('');
+  };
+
+  const estimatedTotalMinutes = useMemo(() => {
+    const mins = Math.max(0, Math.round(Number(durationMinutes) || 0));
+    if (editingId || selectedSlots.length <= 1) return mins;
+    return selectedSlots.reduce((sum, h) => {
+      const rem = slotMap.get(h)?.remainingMinutes ?? 60;
+      if (rem <= 0) return sum;
+      if (mins <= rem) return sum + mins;
+      return sum + (fillRemainingOnly ? rem : 0);
+    }, 0);
+  }, [editingId, selectedSlots, durationMinutes, slotMap, fillRemainingOnly]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setFormError('');
     const trimmedName = activityName.trim();
     const mins = Math.round(Number(durationMinutes));
@@ -176,41 +306,70 @@ export function HourEntryModal({
       return;
     }
     if (!Number.isFinite(mins) || mins < 1 || mins > 60) {
-      setFormError('Duration must be between 1 and 60 minutes.');
+      setFormError('Duration must be between 1 and 60 minutes per hour.');
       return;
     }
-    if (hourSlot === effectiveSlot && mins > maxAllowedForForm) {
+
+    const targets = selectedSlots.length > 0 ? selectedSlots : [hourSlot];
+    const resolvedConcept = isLearningCategory(category) || linkedGoalId ? linkedConceptId || null : null;
+
+    if (!editingId && targets.length === 1 && mins > maxAllowedForForm) {
       setFormError(`Only ${maxAllowedForForm} minute(s) remaining in this hour.`);
+      return;
+    }
+    if (editingId && mins > maxAllowedForForm) {
+      setFormError(`Only ${maxAllowedForForm} minute(s) available in ${formatShortHour(hourSlot)}.`);
       return;
     }
 
     setSaving(true);
     try {
-      const ok = editingId
-        ? await onSaveEdit(editingId, {
-            hourSlot,
-            category,
-            activityName: trimmedName,
-            description: description.trim(),
-            durationMinutes: mins,
-            startTime: startTime.trim() || undefined,
-            endTime: endTime.trim() || undefined,
-            linkedGoalId: linkedGoalId || null,
-            linkedConceptId: isLearningCategory(category) || linkedGoalId ? linkedConceptId || null : null,
-          })
-        : await onSaveNew({
-            entryDate: date,
-            hourSlot,
-            category,
-            activityName: trimmedName,
-            description: description.trim(),
-            durationMinutes: mins,
-            startTime: startTime.trim() || undefined,
-            endTime: endTime.trim() || undefined,
-            linkedGoalId: linkedGoalId || null,
-            linkedConceptId: isLearningCategory(category) || linkedGoalId ? linkedConceptId || null : null,
-            source: 'manual',
-          });
+      let ok = false;
+      if (editingId) {
+        ok = await onSaveEdit(editingId, {
+          hourSlot,
+          category,
+          activityName: trimmedName,
+          description: description.trim(),
+          durationMinutes: mins,
+          startTime: startTime.trim() || undefined,
+          endTime: endTime.trim() || undefined,
+          linkedGoalId: linkedGoalId || null,
+          linkedConceptId: resolvedConcept,
+          linkedProjectId: linkedProjectId || null,
+        });
+      } else if (targets.length > 1 && onSaveBulk) {
+        ok = await onSaveBulk({
+          entryDate: date,
+          hourSlots: targets,
+          category,
+          activityName: trimmedName,
+          description: description.trim(),
+          durationMinutes: mins,
+          fillRemainingOnly,
+          startTime: startTime.trim() || undefined,
+          endTime: endTime.trim() || undefined,
+          linkedGoalId: linkedGoalId || null,
+          linkedConceptId: resolvedConcept,
+          linkedProjectId: linkedProjectId || null,
+          source: 'manual',
+        });
+      } else {
+        ok = await onSaveNew({
+          entryDate: date,
+          hourSlot: targets[0],
+          category,
+          activityName: trimmedName,
+          description: description.trim(),
+          durationMinutes: mins,
+          startTime: startTime.trim() || undefined,
+          endTime: endTime.trim() || undefined,
+          linkedGoalId: linkedGoalId || null,
+          linkedConceptId: resolvedConcept,
+          linkedProjectId: linkedProjectId || null,
+          source: 'manual',
+        });
+      }
       if (ok) {
         onClose();
       }
@@ -220,6 +379,7 @@ export function HourEntryModal({
   };
 
   const handleMark = async (status: 'unavailable' | 'unrecorded') => {
+    if (saving) return;
     setSaving(true);
     try {
       const ok = await onMarkHour(date, effectiveSlot, status, markReason.trim());
@@ -229,18 +389,29 @@ export function HourEntryModal({
     }
   };
 
-  if (!slot && !initialEditEntry) return null;
+  if (!slot && !initialEditEntry && !prefillTemplate && allSlots.length === 0) return null;
 
+  const isMulti = !editingId && selectedSlots.length > 1;
   const titleLabel = editingId
-    ? `Edit Entry · ${slot?.label || `${String(hourSlot).padStart(2, '0')}:00`}`
-    : `What did you do during ${slot?.label || `${String(hourSlot).padStart(2, '0')}:00`}?`;
+    ? `Edit Entry · ${slot?.label || formatShortHour(hourSlot)}`
+    : isMulti
+      ? `Log Same Activity · ${selectedSlots.length} Hours`
+      : prefillTemplate
+        ? `Repeat Activity · ${formatShortHour(effectiveSlot)}`
+        : `What did you do during ${slot?.label || formatShortHour(effectiveSlot)}?`;
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       title={titleLabel}
-      subtitle={`${date} (Asia/Kolkata) · ${slot ? `${slot.loggedMinutes}m logged, ${slot.remainingMinutes}m remaining` : 'Edit activity record'}`}
+      subtitle={`${date} (Asia/Kolkata) · ${
+        isMulti
+          ? `${selectedSlots.length} hour slots selected (~${estimatedTotalMinutes}m total)`
+          : slot
+            ? `${slot.loggedMinutes}m logged, ${slot.remainingMinutes}m remaining`
+            : 'Log or update activity record'
+      }`}
     >
       <div className="space-y-4">
         {/* Existing activities in this hour */}
@@ -283,13 +454,22 @@ export function HourEntryModal({
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-0.5 shrink-0">
                     <span className="font-mono text-xs font-bold tabular-nums mr-1">{ent.durationMinutes}m</span>
+                    <button
+                      type="button"
+                      onClick={() => applyTemplate(ent, true)}
+                      title="Repeat across multiple hours"
+                      aria-label="Repeat entry across multiple hours"
+                      className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] cursor-pointer"
+                    >
+                      <Copy className="w-4 h-4" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => loadEntryForEdit(ent)}
                       aria-label="Edit entry"
-                      className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] cursor-pointer"
+                      className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[#6E7A70] hover:text-[#4B8200] dark:hover:text-[#B9FF62] hover:bg-[#EAEEE9] dark:hover:bg-[#1D221E] cursor-pointer"
                     >
                       <Pencil className="w-4 h-4" />
                     </button>
@@ -297,7 +477,7 @@ export function HourEntryModal({
                       type="button"
                       onClick={() => onDeleteEntry(ent)}
                       aria-label="Delete entry"
-                      className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-[#6E7A70] hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
+                      className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[#6E7A70] hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -309,11 +489,35 @@ export function HourEntryModal({
         )}
 
         {/* Entry form */}
-        {(editingId || maxAllowedForForm > 0) ? (
+        {editingId || maxAllowedForForm > 0 || showSlotGrid || allSlots.some((s) => s.remainingMinutes > 0) ? (
           <form onSubmit={handleSubmit} className="space-y-4">
             {formError && (
               <div className="rounded-xl bg-red-500/10 border border-red-500/35 px-3.5 py-2.5 text-sm text-red-600 dark:text-red-300">
                 {formError}
+              </div>
+            )}
+
+            {/* One-tap Repeat Recent templates */}
+            {!editingId && recentTemplates.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-[#58635A] dark:text-[#9AA39C] flex items-center gap-1.5">
+                  <Copy className="w-3 h-3" /> Same as recent (1-tap fill)
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {recentTemplates.map((tpl) => (
+                    <button
+                      key={`${tpl.category}-${tpl.activityName}`}
+                      type="button"
+                      onClick={() => applyTemplate(tpl)}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D4DBD3] dark:border-[#2C332D] bg-[#F6F8F5] dark:bg-[#101311] hover:border-[#B9FF62] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${(CATEGORY_META[tpl.category] || CATEGORY_META.Others).barClass}`}
+                      />
+                      <span className="max-w-[160px] truncate">{tpl.activityName}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -358,7 +562,7 @@ export function HourEntryModal({
                   key={ex}
                   type="button"
                   onClick={() => setActivityName(ex)}
-                  className="min-h-[40px] px-3 py-1 rounded-xl text-xs border border-[#E2E7E1] dark:border-[#2C332D] text-[#4D584F] dark:text-[#B4BEB6] hover:border-[#B9FF62] cursor-pointer"
+                  className="min-h-[38px] px-3 py-1 rounded-xl text-xs border border-[#E2E7E1] dark:border-[#2C332D] text-[#4D584F] dark:text-[#B4BEB6] hover:border-[#B9FF62] cursor-pointer"
                 >
                   {ex}
                 </button>
@@ -374,13 +578,100 @@ export function HourEntryModal({
               />
             </Field>
 
+            {/* Apply to Multiple Hours section (New entries only) */}
+            {!editingId && allSlots.length > 0 && (
+              <div className="rounded-xl border border-[#DCE1DB] dark:border-[#272E28] bg-[#F7F9F6] dark:bg-[#0E110F] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-[#4B8200] dark:text-[#B9FF62]" />
+                    <span>Apply same activity to multiple hours</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowSlotGrid((v) => !v)}
+                    className="text-xs font-semibold text-[#3E6E00] dark:text-[#B9FF62] hover:underline cursor-pointer"
+                  >
+                    {showSlotGrid ? 'Hide 24h grid' : `Pick hours (${selectedSlots.length})`}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {[1, 2, 3, 4, 5].map((count) => {
+                    const label = count === 1 ? 'This hr' : `${count} hrs`;
+                    const isActive =
+                      selectedSlots.length === count &&
+                      selectedSlots[0] === effectiveSlot &&
+                      selectedSlots.every((h, i) => i === 0 || h === selectedSlots[i - 1] + 1);
+                    return (
+                      <button
+                        key={count}
+                        type="button"
+                        onClick={() => selectConsecutive(count)}
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold border cursor-pointer ${
+                          isActive
+                            ? 'bg-[#B9FF62] text-[#0B0D0C] border-[#6EA900]'
+                            : 'border-[#D4DBD3] dark:border-[#2C332D] text-[#4D584F] dark:text-[#B4BEB6] hover:border-[#B9FF62]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {showSlotGrid && (
+                  <>
+                    <div className="grid grid-cols-6 gap-1.5 pt-1">
+                      {allSlots.map((s) => {
+                        const selected = selectedSlots.includes(s.hourSlot);
+                        const full = s.remainingMinutes <= 0;
+                        return (
+                          <button
+                            key={s.hourSlot}
+                            type="button"
+                            disabled={full}
+                            onClick={() => toggleSlot(s.hourSlot)}
+                            className={`rounded-lg border py-1.5 px-1 text-center transition text-[11px] font-mono tabular-nums cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                              selected
+                                ? 'bg-[#B9FF62] text-[#0B0D0C] border-[#6EA900] font-bold'
+                                : 'border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] hover:border-[#B9FF62]'
+                            }`}
+                          >
+                            <div>{String(s.hourSlot).padStart(2, '0')}</div>
+                            <div className={`text-[9px] ${selected ? 'text-[#233E00]' : 'text-[#6E7A70]'}`}>
+                              {full ? 'Full' : `${s.remainingMinutes}m`}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-[#4D584F] dark:text-[#A4AEA6] cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={fillRemainingOnly}
+                        onChange={(e) => setFillRemainingOnly(e.target.checked)}
+                        className="accent-[#B9FF62]"
+                      />
+                      <span>Use remaining minutes if a selected hour is partially filled</span>
+                    </label>
+                  </>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label={`Duration in minutes (max ${hourSlot === effectiveSlot ? maxAllowedForForm : 60}m)`}>
+              <Field
+                label={
+                  isMulti
+                    ? 'Minutes per selected hour (1–60m)'
+                    : `Duration in minutes (max ${maxAllowedForForm}m)`
+                }
+              >
                 <div className="space-y-2">
                   <input
                     type="number"
                     min={1}
-                    max={hourSlot === effectiveSlot ? Math.max(1, maxAllowedForForm) : 60}
+                    max={isMulti ? 60 : Math.max(1, maxAllowedForForm)}
                     className={`${inputClass} tabular-nums`}
                     value={durationMinutes}
                     onChange={(e) => setDurationMinutes(e.target.value)}
@@ -388,13 +679,13 @@ export function HourEntryModal({
                   />
                   <div className="flex flex-wrap gap-1.5">
                     {[15, 30, 45, 60]
-                      .filter((m) => m <= (hourSlot === effectiveSlot ? maxAllowedForForm : 60))
+                      .filter((m) => isMulti || m <= maxAllowedForForm)
                       .map((m) => (
                         <button
                           key={m}
                           type="button"
                           onClick={() => setDurationMinutes(String(m))}
-                          className={`min-h-[42px] px-3.5 py-1 rounded-xl text-xs font-semibold tabular-nums border cursor-pointer ${
+                          className={`min-h-[40px] px-3.5 py-1 rounded-xl text-xs font-semibold tabular-nums border cursor-pointer ${
                             Number(durationMinutes) === m
                               ? 'bg-[#B9FF62] text-[#0B0D0C] border-[#6EA900]'
                               : 'border-[#D4DBD3] dark:border-[#2C332D]'
@@ -442,32 +733,68 @@ export function HourEntryModal({
                       ))}
                     </select>
                   </Field>
+                  {projects.length > 0 && (
+                    <Field label="Auto-link project (optional)">
+                      <select
+                        className={inputClass}
+                        value={linkedProjectId}
+                        onChange={(e) => setLinkedProjectId(e.target.value)}
+                      >
+                        <option value="">No project linked</option>
+                        {projects.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.title} ({p.status})
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  )}
                 </div>
               ) : (
-                <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-3 text-xs text-[#58635A] dark:text-[#9AA39C] flex items-center">
-                  Others tracks your time and history without adding minutes to your learning goals.
+                <div className="space-y-2">
+                  {projects.length > 0 && (
+                    <Field label="Auto-link project (optional)">
+                      <select
+                        className={inputClass}
+                        value={linkedProjectId}
+                        onChange={(e) => setLinkedProjectId(e.target.value)}
+                      >
+                        <option value="">No project linked</option>
+                        {projects.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.title} ({p.status})
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  )}
+                  <div className="rounded-xl bg-[#F4F6F3] dark:bg-[#0E110F] border border-[#E2E7E1] dark:border-[#232924] p-3 text-xs text-[#58635A] dark:text-[#9AA39C] flex items-center">
+                    Others tracks your time and history without adding minutes to your learning goals.
+                  </div>
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Start time (optional)">
-                <input
-                  type="time"
-                  className={inputClass}
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                />
-              </Field>
-              <Field label="End time (optional)">
-                <input
-                  type="time"
-                  className={inputClass}
-                  value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
-                />
-              </Field>
-            </div>
+            {!isMulti && (
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Start time (optional)">
+                  <input
+                    type="time"
+                    className={inputClass}
+                    value={startTime}
+                    onChange={(e) => setStartTime(e.target.value)}
+                  />
+                </Field>
+                <Field label="End time (optional)">
+                  <input
+                    type="time"
+                    className={inputClass}
+                    value={endTime}
+                    onChange={(e) => setEndTime(e.target.value)}
+                  />
+                </Field>
+              </div>
+            )}
 
             {editingId && (
               <Field label="Hour slot (00–23)">
@@ -486,26 +813,32 @@ export function HourEntryModal({
             )}
 
             <p className="text-xs text-[#58635A] dark:text-[#9AA39C]">
-              Saving adds time to the matching category total. Time spent never marks a concept as Completed automatically.
+              Saving updates PostgreSQL and recalculates all category and goal totals. Time spent never marks a concept as Completed automatically.
             </p>
 
             <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2.5 pt-3 border-t border-[#EAEEE9] dark:border-[#202621]">
-              <SecondaryButton type="button" onClick={onClose}>
+              <SecondaryButton type="button" onClick={onClose} disabled={saving}>
                 Cancel
               </SecondaryButton>
               <PrimaryButton type="submit" disabled={saving}>
-                {saving ? 'Saving…' : editingId ? 'Save Changes' : 'Save Activity'}
+                {saving
+                  ? 'Saving…'
+                  : editingId
+                    ? 'Save Changes'
+                    : isMulti
+                      ? `Save to ${selectedSlots.length} Hours (${estimatedTotalMinutes}m)`
+                      : 'Save Activity'}
               </PrimaryButton>
             </div>
           </form>
         ) : (
           <div className="rounded-xl bg-[#B9FF62]/10 border border-[#B9FF62]/35 p-4 text-sm text-[#2F5700] dark:text-[#B9FF62]">
-            All 60 minutes in this hour are accounted for. Click Edit on an entry above to adjust durations.
+            All 60 minutes in this hour are accounted for. Tap Edit on an entry above, or Copy to repeat it into other hours.
           </div>
         )}
 
         {/* Quick mark unavailable / unrecorded when no activities logged */}
-        {slot && loggedEntries.length === 0 && !editingId && (
+        {slot && loggedEntries.length === 0 && !editingId && !isMulti && (
           <div className="pt-3 border-t border-[#EAEEE9] dark:border-[#202621] space-y-2.5">
             <div className="text-xs font-semibold text-[#58635A] dark:text-[#9AA39C]">
               Or mark this hour without inventing an activity

@@ -149,13 +149,21 @@ export async function saveOfflineEntryLocally(params: {
   activityName: string;
   description: string;
   durationMinutes: number;
+  startTime?: string;
+  endTime?: string;
+  source?: 'manual' | 'automatic';
+  linkedGoalId?: string | null;
   linkedConceptId: string | null;
+  linkedProjectId?: string | null;
   clientMutationId: string;
 }): Promise<TimeTrackerDayResponse> {
   const nowIso = new Date().toISOString();
   const goalKey = CATEGORY_TO_GOAL_KEY[params.category];
-  const linkedGoalId = goalKey
-    ? params.base?.goals.find((g) => g.goalKey === goalKey)?.id || null
+  const linkedGoalId =
+    params.linkedGoalId ||
+    (goalKey ? params.base?.goals.find((g) => g.goalKey === goalKey)?.id || null : null);
+  const linkedProjectTitle = params.linkedProjectId
+    ? params.base?.projects?.find((p) => p.id === params.linkedProjectId)?.title ?? null
     : null;
   const localEntry: HourlyTimeEntry = {
     id: `local-${params.clientMutationId}`,
@@ -166,8 +174,13 @@ export async function saveOfflineEntryLocally(params: {
     activityName: params.activityName,
     description: params.description,
     durationMinutes: params.durationMinutes,
+    startTime: params.startTime || '',
+    endTime: params.endTime || '',
+    source: params.source || 'manual',
     linkedGoalId,
-    linkedConceptId: params.category === 'Others' ? null : params.linkedConceptId,
+    linkedConceptId: params.category === 'Others' && !params.linkedGoalId ? null : params.linkedConceptId,
+    linkedProjectId: params.linkedProjectId ?? null,
+    linkedProjectTitle,
     changeHistory: [
       {
         at: nowIso,
@@ -180,7 +193,7 @@ export async function saveOfflineEntryLocally(params: {
           description: params.description,
           durationMinutes: params.durationMinutes,
           entryStatus: 'logged',
-          linkedConceptId: params.category === 'Others' ? null : params.linkedConceptId,
+          linkedConceptId: params.category === 'Others' && !params.linkedGoalId ? null : params.linkedConceptId,
         },
       },
     ],
@@ -204,7 +217,12 @@ export async function saveOfflineEntryLocally(params: {
       activityName: params.activityName,
       description: params.description,
       durationMinutes: params.durationMinutes,
-      linkedConceptId: params.category === 'Others' ? null : params.linkedConceptId,
+      startTime: params.startTime || '',
+      endTime: params.endTime || '',
+      source: params.source || 'manual',
+      linkedGoalId,
+      linkedConceptId: params.category === 'Others' && !params.linkedGoalId ? null : params.linkedConceptId,
+      linkedProjectId: params.linkedProjectId ?? null,
       clientMutationId: params.clientMutationId,
     },
   });

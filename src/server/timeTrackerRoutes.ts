@@ -4,21 +4,29 @@ import { z } from 'zod';
 import { db } from '../db/index.ts';
 import {
   careerGoals,
+  dailyPlan24h,
+  dailyReviews,
+  dayTemplates,
   goalConcepts,
   goalDailyLogs,
   goalDailyPlans,
   hourlyTimeEntries,
+  profiles,
+  projects,
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import {
   ACTIVITY_CATEGORIES,
   type ActivityCategory,
+  type DayPlanBlockItem,
+  type DayTemplate,
   type HourlyTimeEntry,
   type HourEntryStatus,
   type LearningActivityCategory,
   type TimeEntryChangeLog,
   type TimeTrackerDayResponse,
   type TimeTrackerReportResponse,
+  type WrapUpSummary,
 } from '../types/timeTracker.ts';
 import {
   build24HourSlots,
@@ -51,6 +59,7 @@ const createEntrySchema = z.object({
   source: z.enum(['manual', 'automatic']).default('manual'),
   linkedGoalId: uuidOrNullSchema,
   linkedConceptId: uuidOrNullSchema,
+  linkedProjectId: uuidOrNullSchema,
   clientMutationId: z.string().trim().max(120).optional(),
 });
 
@@ -66,7 +75,28 @@ const updateEntrySchema = z.object({
   entryStatus: z.enum(['logged', 'unavailable', 'unrecorded']).optional(),
   linkedGoalId: uuidOrNullSchema,
   linkedConceptId: uuidOrNullSchema,
+  linkedProjectId: uuidOrNullSchema,
   note: z.string().trim().max(300).optional(),
+});
+
+const bulkCreateEntrySchema = z.object({
+  entryDate: dateSchema,
+  hourSlots: z
+    .array(z.number().int().min(0).max(23))
+    .min(1, 'Select at least one hour slot.')
+    .max(24, 'Maximum 24 hour slots.'),
+  category: categorySchema,
+  activityName: z.string().trim().min(1, 'Activity name is required.').max(120),
+  description: z.string().trim().max(2000).default(''),
+  durationMinutes: z.number().int().min(1, 'Duration must be at least 1 minute.').max(60, 'Max 60 minutes per hour slot.'),
+  fillRemainingOnly: z.boolean().default(true),
+  startTime: z.string().regex(/^(\d{2}:\d{2})?$/).optional(),
+  endTime: z.string().regex(/^(\d{2}:\d{2})?$/).optional(),
+  source: z.enum(['manual', 'automatic']).default('manual'),
+  linkedGoalId: uuidOrNullSchema,
+  linkedConceptId: uuidOrNullSchema,
+  linkedProjectId: uuidOrNullSchema,
+  clientMutationIdPrefix: z.string().trim().max(90).optional(),
 });
 
 const markHourSchema = z.object({
@@ -95,7 +125,10 @@ function handleError(res: Response, err: unknown, message: string) {
   res.status(500).json({ error: message });
 }
 
-function serializeEntry(row: typeof hourlyTimeEntries.$inferSelect): HourlyTimeEntry {
+function serializeEntry(
+  row: typeof hourlyTimeEntries.$inferSelect,
+  projectTitleMap?: Map<string, string>,
+): HourlyTimeEntry {
   return {
     id: row.id,
     entryDate: row.entryDate,
@@ -110,6 +143,8 @@ function serializeEntry(row: typeof hourlyTimeEntries.$inferSelect): HourlyTimeE
     source: row.source === 'automatic' ? 'automatic' : 'manual',
     linkedGoalId: row.linkedGoalId,
     linkedConceptId: row.linkedConceptId,
+    linkedProjectId: row.linkedProjectId ?? null,
+    linkedProjectTitle: row.linkedProjectId && projectTitleMap ? projectTitleMap.get(row.linkedProjectId) ?? null : null,
     changeHistory: Array.isArray(row.changeHistoryJson) ? (row.changeHistoryJson as TimeEntryChangeLog[]) : [],
     clientMutationId: row.clientMutationId,
     createdAt: row.createdAt.toISOString(),
@@ -250,6 +285,236 @@ async function validateConceptOwnership(
   return row ? row.id : null;
 }
 
+async function validateProjectOwnership(
+  userId: string,
+  projectId: string | null | undefined,
+): Promise<string | null> {
+  if (!projectId) return null;
+  const [row] = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), eq(projects.userId, userId)));
+  return row ? row.id : null;
+}
+
+async function touchProjectActivity(userId: string, projectId: string | null) {
+  if (!projectId) return;
+  await db
+    .update(projects)
+    .set({ updatedAt: new Date() })
+    .where(and(eq(projects.id, projectId), eq(projects.userId, userId)));
+}
+
+async function resolveLinkedGoalId(
+  userId: string,
+  category: ActivityCategory,
+  requestedGoalId: string | null | undefined,
+  byKey: Map<string, { id: string; goalKey: string; title: string }>,
+  allRows: Array<{ id: string; goalKey: string | null; title: string }>,
+): Promise<string | null> {
+  if (requestedGoalId) {
+    const owned = allRows.find((g) => g.id === requestedGoalId);
+    if (owned) return owned.id;
+  }
+  const goalKey = CATEGORY_TO_GOAL_KEY[category];
+  return goalKey ? byKey.get(goalKey)?.id ?? null : null;
+}
+
+export async function createBulkTimeEntries(
+  userId: string,
+  input: z.infer<typeof bulkCreateEntrySchema>,
+): Promise<{
+  createdCount: number;
+  duplicateCount: number;
+  skippedCount: number;
+  totalMinutesAdded: number;
+  createdIds: string[];
+  entries: HourlyTimeEntry[];
+  skipped: Array<{ hourSlot: number; reason: string }>;
+}> {
+  const uniqueSlots = Array.from(new Set(input.hourSlots)).sort((a, b) => a - b);
+  const { rows: goalRows, byKey } = await resolveUserGoalMap(userId);
+  const linkedGoalId = await resolveLinkedGoalId(userId, input.category, input.linkedGoalId, byKey, goalRows);
+  const linkedConceptId =
+    isLearningCategory(input.category) || linkedGoalId
+      ? await validateConceptOwnership(userId, input.linkedConceptId)
+      : null;
+  const linkedProjectId = await validateProjectOwnership(userId, input.linkedProjectId);
+
+  const txOutcome = await db.transaction(async (tx) => {
+    const createdRows: Array<typeof hourlyTimeEntries.$inferSelect> = [];
+    const skipped: Array<{ hourSlot: number; reason: string }> = [];
+    let duplicateCount = 0;
+    let totalMinutesAdded = 0;
+    const nowIso = new Date().toISOString();
+
+    for (const slot of uniqueSlots) {
+      const rawMutId = input.clientMutationIdPrefix ? `${input.clientMutationIdPrefix}-h${slot}` : null;
+      const scopedMutId = rawMutId
+        ? rawMutId.startsWith(`${userId}:`)
+          ? rawMutId
+          : `${userId}:${rawMutId}`
+        : null;
+
+      if (scopedMutId) {
+        const [dup] = await tx
+          .select()
+          .from(hourlyTimeEntries)
+          .where(
+            and(
+              eq(hourlyTimeEntries.userId, userId),
+              eq(hourlyTimeEntries.clientMutationId, scopedMutId),
+            ),
+          )
+          .limit(1);
+        if (dup) {
+          duplicateCount++;
+          createdRows.push(dup);
+          continue;
+        }
+      }
+
+      const existingInSlot = await tx
+        .select({
+          id: hourlyTimeEntries.id,
+          durationMinutes: hourlyTimeEntries.durationMinutes,
+          entryStatus: hourlyTimeEntries.entryStatus,
+        })
+        .from(hourlyTimeEntries)
+        .where(
+          and(
+            eq(hourlyTimeEntries.userId, userId),
+            eq(hourlyTimeEntries.entryDate, input.entryDate),
+            eq(hourlyTimeEntries.hourSlot, slot),
+          ),
+        );
+
+      const used = existingInSlot
+        .filter((r) => r.entryStatus === 'logged')
+        .reduce((sum, r) => sum + Math.max(0, r.durationMinutes), 0);
+      const remaining = Math.max(0, 60 - used);
+
+      if (remaining <= 0) {
+        skipped.push({
+          hourSlot: slot,
+          reason: `${String(slot).padStart(2, '0')}:00 is already full (60/60m).`,
+        });
+        continue;
+      }
+
+      let minsToLog = input.durationMinutes;
+      if (minsToLog > remaining) {
+        if (!input.fillRemainingOnly) {
+          skipped.push({
+            hourSlot: slot,
+            reason: `Only ${remaining}m left in ${String(slot).padStart(2, '0')}:00.`,
+          });
+          continue;
+        }
+        minsToLog = remaining;
+      }
+
+      // Clear placeholder markers atomically so real logged work replaces them
+      for (const ex of existingInSlot) {
+        if (ex.entryStatus === 'unrecorded' || ex.entryStatus === 'unavailable') {
+          await tx
+            .delete(hourlyTimeEntries)
+            .where(and(eq(hourlyTimeEntries.id, ex.id), eq(hourlyTimeEntries.userId, userId)));
+        }
+      }
+
+      const initialHistory: TimeEntryChangeLog[] = [
+        {
+          at: nowIso,
+          action: 'created',
+          note: uniqueSlots.length > 1 ? `Bulk logged across ${uniqueSlots.length} hours` : undefined,
+          next: {
+            hourSlot: slot,
+            category: input.category,
+            activityName: input.activityName,
+            description: input.description,
+            durationMinutes: minsToLog,
+            entryStatus: 'logged',
+            linkedConceptId,
+          },
+        },
+      ];
+
+      const [row] = await tx
+        .insert(hourlyTimeEntries)
+        .values({
+          userId,
+          entryDate: input.entryDate,
+          hourSlot: slot,
+          entryStatus: 'logged',
+          category: input.category,
+          activityName: input.activityName,
+          description: input.description,
+          durationMinutes: minsToLog,
+          startTime: input.startTime || '',
+          endTime: input.endTime || '',
+          source: input.source || 'manual',
+          linkedGoalId,
+          linkedConceptId,
+          linkedProjectId,
+          changeHistoryJson: initialHistory,
+          clientMutationId: scopedMutId,
+        })
+        .onConflictDoNothing({ target: [hourlyTimeEntries.userId, hourlyTimeEntries.clientMutationId] })
+        .returning();
+
+      if (!row && scopedMutId) {
+        const [existingDup] = await tx
+          .select()
+          .from(hourlyTimeEntries)
+          .where(
+            and(
+              eq(hourlyTimeEntries.userId, userId),
+              eq(hourlyTimeEntries.clientMutationId, scopedMutId),
+            ),
+          )
+          .limit(1);
+        if (existingDup) {
+          duplicateCount++;
+          createdRows.push(existingDup);
+        }
+        continue;
+      }
+
+      if (row) {
+        createdRows.push(row);
+        totalMinutesAdded += minsToLog;
+      }
+    }
+
+    return { createdRows, skipped, duplicateCount, totalMinutesAdded };
+  });
+
+  if (linkedGoalId && txOutcome.totalMinutesAdded > 0) {
+    await applyLearningMinuteDelta({
+      userId,
+      goalId: linkedGoalId,
+      entryDate: input.entryDate,
+      deltaMinutes: txOutcome.totalMinutesAdded,
+      linkedConceptId,
+      activitySummary: `${input.activityName}${input.description ? `: ${input.description}` : ''}`,
+    });
+  }
+  if (linkedProjectId && txOutcome.totalMinutesAdded > 0) {
+    await touchProjectActivity(userId, linkedProjectId);
+  }
+
+  return {
+    createdCount: txOutcome.createdRows.length - txOutcome.duplicateCount,
+    duplicateCount: txOutcome.duplicateCount,
+    skippedCount: txOutcome.skipped.length,
+    totalMinutesAdded: txOutcome.totalMinutesAdded,
+    createdIds: txOutcome.createdRows.map((r) => r.id),
+    entries: txOutcome.createdRows.map((r) => serializeEntry(r)),
+    skipped: txOutcome.skipped,
+  };
+}
+
 // ── GET /api/v1/time-tracker/day?date=YYYY-MM-DD ─────────────────────────────
 timeTrackerRouter.get('/time-tracker/day', async (req: AuthRequest, res: Response) => {
   try {
@@ -262,8 +527,9 @@ timeTrackerRouter.get('/time-tracker/day', async (req: AuthRequest, res: Respons
       return;
     }
     const date = parsedDate.data;
+    const { start: weekStart, end: weekEnd } = getDateRangeForPeriod('weekly', date);
 
-    const [entryRows, goalMap, conceptRows, planRows] = await Promise.all([
+    const [entryRows, goalMap, conceptRows, planRows, projectRows, weekRows, profileRows] = await Promise.all([
       db
         .select()
         .from(hourlyTimeEntries)
@@ -284,9 +550,41 @@ timeTrackerRouter.get('/time-tracker/day', async (req: AuthRequest, res: Respons
         .select()
         .from(goalDailyPlans)
         .where(and(eq(goalDailyPlans.userId, userId), eq(goalDailyPlans.planDate, date))),
+      db
+        .select({
+          id: projects.id,
+          title: projects.title,
+          status: projects.status,
+        })
+        .from(projects)
+        .where(eq(projects.userId, userId))
+        .orderBy(desc(projects.updatedAt)),
+      db
+        .select({
+          entryStatus: hourlyTimeEntries.entryStatus,
+          category: hourlyTimeEntries.category,
+          durationMinutes: hourlyTimeEntries.durationMinutes,
+          linkedProjectId: hourlyTimeEntries.linkedProjectId,
+        })
+        .from(hourlyTimeEntries)
+        .where(
+          and(
+            eq(hourlyTimeEntries.userId, userId),
+            gte(hourlyTimeEntries.entryDate, weekStart),
+            lte(hourlyTimeEntries.entryDate, weekEnd),
+          ),
+        ),
+      db
+        .select({ weeklyStudyGoalHours: profiles.weeklyStudyGoalHours })
+        .from(profiles)
+        .where(eq(profiles.userId, userId))
+        .limit(1),
     ]);
 
-    const entries = entryRows.map(serializeEntry);
+    const projectTitleMap = new Map<string, string>();
+    for (const p of projectRows) projectTitleMap.set(p.id, p.title);
+
+    const entries = entryRows.map((r) => serializeEntry(r, projectTitleMap));
     const {
       slots,
       accountedHoursCount,
@@ -318,6 +616,37 @@ timeTrackerRouter.get('/time-tracker/day', async (req: AuthRequest, res: Respons
         status: c.status,
       }));
 
+    // Weekly summary (target hours vs logged learning minutes + project breakdown)
+    const weeklyTargetHours = Math.max(1, profileRows[0]?.weeklyStudyGoalHours ?? 10);
+    let weeklyLearningMinutes = 0;
+    let weeklyTotalMinutes = 0;
+    const projectMinutesMap = new Map<string, number>();
+    for (const wr of weekRows) {
+      if (wr.entryStatus !== 'logged' || wr.durationMinutes <= 0) continue;
+      weeklyTotalMinutes += wr.durationMinutes;
+      if (isLearningCategory(wr.category as ActivityCategory)) {
+        weeklyLearningMinutes += wr.durationMinutes;
+      }
+      if (wr.linkedProjectId) {
+        projectMinutesMap.set(
+          wr.linkedProjectId,
+          (projectMinutesMap.get(wr.linkedProjectId) || 0) + wr.durationMinutes,
+        );
+      }
+    }
+    const projectsBreakdown = Array.from(projectMinutesMap.entries())
+      .map(([projectId, minutes]) => ({
+        projectId,
+        title: projectTitleMap.get(projectId) || 'Linked Project',
+        minutes,
+      }))
+      .sort((a, b) => b.minutes - a.minutes)
+      .slice(0, 6);
+    const weeklyCompletionPct = Math.min(
+      100,
+      Math.round((weeklyLearningMinutes / (weeklyTargetHours * 60)) * 100),
+    );
+
     const rawPlan = planRows[0];
     const planItems = rawPlan && Array.isArray(rawPlan.itemsJson)
       ? (rawPlan.itemsJson as GoalDailyPlanItem[]).filter((it) => Boolean(GOAL_KEY_TO_CATEGORY[it.goalKey]))
@@ -340,6 +669,16 @@ timeTrackerRouter.get('/time-tracker/day', async (req: AuthRequest, res: Respons
       unavailableHoursCount,
       concepts,
       goals: learningGoals,
+      projects: projectRows,
+      weeklySummary: {
+        weekStart,
+        weekEnd,
+        targetHours: weeklyTargetHours,
+        loggedLearningMinutes: weeklyLearningMinutes,
+        loggedTotalMinutes: weeklyTotalMinutes,
+        completionPct: weeklyCompletionPct,
+        projectsBreakdown,
+      },
       dailyPlan: rawPlan
         ? {
             planDate: rawPlan.planDate,
@@ -407,12 +746,13 @@ timeTrackerRouter.post('/time-tracker/entries', async (req: AuthRequest, res: Re
       return;
     }
 
-    const { byKey } = await resolveUserGoalMap(userId);
-    const goalKey = CATEGORY_TO_GOAL_KEY[input.category];
-    const linkedGoalId = goalKey ? byKey.get(goalKey)?.id ?? null : null;
-    const linkedConceptId = isLearningCategory(input.category)
-      ? await validateConceptOwnership(userId, input.linkedConceptId)
-      : null;
+    const { rows: goalRows, byKey } = await resolveUserGoalMap(userId);
+    const linkedGoalId = await resolveLinkedGoalId(userId, input.category, input.linkedGoalId, byKey, goalRows);
+    const linkedConceptId =
+      isLearningCategory(input.category) || linkedGoalId
+        ? await validateConceptOwnership(userId, input.linkedConceptId)
+        : null;
+    const linkedProjectId = await validateProjectOwnership(userId, input.linkedProjectId);
 
     const nowIso = new Date().toISOString();
     const initialHistory: TimeEntryChangeLog[] = [
@@ -431,7 +771,7 @@ timeTrackerRouter.post('/time-tracker/entries', async (req: AuthRequest, res: Re
       },
     ];
 
-    const created = await db.transaction(async (tx) => {
+    const txRes = await db.transaction(async (tx) => {
       // Clear placeholder unavailable/unrecorded markers atomically so real logged work replaces them
       await tx
         .delete(hourlyTimeEntries)
@@ -454,7 +794,7 @@ timeTrackerRouter.post('/time-tracker/entries', async (req: AuthRequest, res: Re
           ),
         );
 
-      const [row] = await tx
+      const inserted = await tx
         .insert(hourlyTimeEntries)
         .values({
           userId,
@@ -470,12 +810,40 @@ timeTrackerRouter.post('/time-tracker/entries', async (req: AuthRequest, res: Re
           source: input.source || 'manual',
           linkedGoalId,
           linkedConceptId,
+          linkedProjectId,
           changeHistoryJson: initialHistory,
           clientMutationId: scopedMutId,
         })
+        .onConflictDoNothing({ target: [hourlyTimeEntries.userId, hourlyTimeEntries.clientMutationId] })
         .returning();
-      return row;
+
+      if (inserted.length === 0 && scopedMutId) {
+        const [dup] = await tx
+          .select()
+          .from(hourlyTimeEntries)
+          .where(
+            and(
+              eq(hourlyTimeEntries.userId, userId),
+              eq(hourlyTimeEntries.clientMutationId, scopedMutId),
+            ),
+          )
+          .limit(1);
+        return { row: dup, deduplicated: true };
+      }
+
+      return { row: inserted[0], deduplicated: false };
     });
+
+    if (txRes.deduplicated && txRes.row) {
+      res.status(200).json({ id: txRes.row.id, entry: serializeEntry(txRes.row), deduplicated: true });
+      return;
+    }
+
+    const created = txRes.row;
+    if (!created) {
+      res.status(500).json({ error: 'Database did not return the created entry.' });
+      return;
+    }
 
     if (linkedGoalId) {
       await applyLearningMinuteDelta({
@@ -487,10 +855,38 @@ timeTrackerRouter.post('/time-tracker/entries', async (req: AuthRequest, res: Re
         activitySummary: `${input.activityName}${input.description ? `: ${input.description}` : ''}`,
       });
     }
+    if (linkedProjectId) {
+      await touchProjectActivity(userId, linkedProjectId);
+    }
 
     res.status(201).json({ id: created.id, entry: serializeEntry(created) });
   } catch (err) {
     handleError(res, err, 'Failed to save activity entry.');
+  }
+});
+
+// ── POST /api/v1/time-tracker/entries/bulk ───────────────────────────────────
+timeTrackerRouter.post('/time-tracker/entries/bulk', async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.dbUserId!;
+    const parsed = bulkCreateEntrySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid bulk entry payload.' });
+      return;
+    }
+
+    const result = await createBulkTimeEntries(userId, parsed.data);
+    if (result.createdCount === 0 && result.duplicateCount === 0 && result.skippedCount > 0) {
+      res.status(400).json({
+        error: result.skipped[0]?.reason || 'All selected hour slots are already full.',
+        ...result,
+      });
+      return;
+    }
+
+    res.status(result.createdCount > 0 ? 201 : 200).json(result);
+  } catch (err) {
+    handleError(res, err, 'Failed to save entries across multiple hours.');
   }
 });
 
@@ -540,14 +936,23 @@ timeTrackerRouter.patch('/time-tracker/entries/:id', async (req: AuthRequest, re
       }
     }
 
-    const { byKey } = await resolveUserGoalMap(userId);
-    const nextGoalKey = nextStatus === 'logged' ? CATEGORY_TO_GOAL_KEY[nextCategory] : null;
-    const nextGoalId = nextGoalKey ? byKey.get(nextGoalKey)?.id ?? null : null;
+    const { rows: goalRows, byKey } = await resolveUserGoalMap(userId);
+    const requestedGoalId = patch.linkedGoalId === undefined ? existing.linkedGoalId : patch.linkedGoalId;
+    const nextGoalId =
+      nextStatus === 'logged'
+        ? await resolveLinkedGoalId(userId, nextCategory, requestedGoalId, byKey, goalRows)
+        : null;
     const rawConcept = patch.linkedConceptId === undefined ? existing.linkedConceptId : patch.linkedConceptId;
     const nextConceptId =
-      nextStatus === 'logged' && isLearningCategory(nextCategory)
+      nextStatus === 'logged' && (isLearningCategory(nextCategory) || nextGoalId)
         ? await validateConceptOwnership(userId, rawConcept)
         : null;
+    const rawProject = patch.linkedProjectId === undefined ? existing.linkedProjectId : patch.linkedProjectId;
+    const nextProjectId =
+      nextStatus === 'logged' ? await validateProjectOwnership(userId, rawProject) : null;
+    const nextStartTime = patch.startTime === undefined ? existing.startTime : patch.startTime;
+    const nextEndTime = patch.endTime === undefined ? existing.endTime : patch.endTime;
+    const nextSource = patch.source ?? existing.source;
 
     const prevHistory = Array.isArray(existing.changeHistoryJson)
       ? (existing.changeHistoryJson as TimeEntryChangeLog[])
@@ -579,14 +984,21 @@ timeTrackerRouter.patch('/time-tracker/entries/:id', async (req: AuthRequest, re
         activityName: nextActivityName,
         description: nextDescription,
         durationMinutes: nextDuration,
+        startTime: nextStartTime,
+        endTime: nextEndTime,
+        source: nextSource,
         entryStatus: nextStatus,
         linkedGoalId: nextGoalId,
         linkedConceptId: nextConceptId,
+        linkedProjectId: nextProjectId,
         changeHistoryJson: nextHistory,
         updatedAt: new Date(),
       })
       .where(and(eq(hourlyTimeEntries.id, existing.id), eq(hourlyTimeEntries.userId, userId)))
       .returning();
+    if (nextProjectId) {
+      await touchProjectActivity(userId, nextProjectId);
+    }
 
     // Reverse old learning minutes and apply new learning minutes accurately
     if (existing.entryStatus === 'logged' && existing.linkedGoalId && existing.durationMinutes > 0) {
@@ -608,7 +1020,7 @@ timeTrackerRouter.patch('/time-tracker/entries/:id', async (req: AuthRequest, re
       });
     }
 
-    res.json({ entry: serializeEntry(updated) });
+    res.json({ id: updated.id, entry: serializeEntry(updated) });
   } catch (err) {
     handleError(res, err, 'Failed to update activity entry.');
   }
@@ -773,7 +1185,14 @@ timeTrackerRouter.get('/time-tracker/history', async (req: AuthRequest, res: Res
       .orderBy(desc(hourlyTimeEntries.entryDate), desc(hourlyTimeEntries.hourSlot), desc(hourlyTimeEntries.createdAt))
       .limit(300);
 
-    let items = rows.map(serializeEntry);
+    const projRows = await db
+      .select({ id: projects.id, title: projects.title })
+      .from(projects)
+      .where(eq(projects.userId, userId));
+    const projMap = new Map<string, string>();
+    for (const p of projRows) projMap.set(p.id, p.title);
+
+    let items = rows.map((r) => serializeEntry(r, projMap));
     if (q) {
       items = items.filter(
         (e) =>
@@ -828,7 +1247,7 @@ timeTrackerRouter.get('/time-tracker/report', async (req: AuthRequest, res: Resp
         ),
     ]);
 
-    const entries = entryRows.map(serializeEntry);
+    const entries = entryRows.map((r) => serializeEntry(r));
     const loggedEntries = entries.filter((e) => e.entryStatus === 'logged');
     const categoryTotals = computeCategoryTotals(entries);
     const totalRecordedMinutes = categoryTotals.reduce((s, c) => s + c.minutes, 0);
@@ -997,29 +1416,60 @@ timeTrackerRouter.post('/time-tracker/sync', async (req: AuthRequest, res: Respo
             results.push({ clientMutationId: mutKey, status: 'failed', error: msg });
             continue;
           }
-          const { byKey } = await resolveUserGoalMap(userId);
-          const goalKey = CATEGORY_TO_GOAL_KEY[p.data.category];
-          const linkedGoalId = goalKey ? byKey.get(goalKey)?.id ?? null : null;
-          const linkedConceptId = isLearningCategory(p.data.category)
-            ? await validateConceptOwnership(userId, p.data.linkedConceptId)
-            : null;
-          const [created] = await db
-            .insert(hourlyTimeEntries)
-            .values({
-              userId,
-              entryDate: p.data.entryDate,
-              hourSlot: p.data.hourSlot,
-              entryStatus: 'logged',
-              category: p.data.category,
-              activityName: p.data.activityName,
-              description: p.data.description,
-              durationMinutes: p.data.durationMinutes,
-              linkedGoalId,
-              linkedConceptId,
-              changeHistoryJson: [{ at: new Date().toISOString(), action: 'created', note: 'Synced from offline queue' }],
-              clientMutationId: scopedMutId,
-            })
-            .returning({ id: hourlyTimeEntries.id });
+          const { rows: goalRows, byKey } = await resolveUserGoalMap(userId);
+          const linkedGoalId = await resolveLinkedGoalId(userId, p.data.category, p.data.linkedGoalId, byKey, goalRows);
+          const linkedConceptId =
+            isLearningCategory(p.data.category) || linkedGoalId
+              ? await validateConceptOwnership(userId, p.data.linkedConceptId)
+              : null;
+          const linkedProjectId = await validateProjectOwnership(userId, p.data.linkedProjectId);
+          const created = await db.transaction(async (tx) => {
+            await tx
+              .delete(hourlyTimeEntries)
+              .where(
+                and(
+                  eq(hourlyTimeEntries.userId, userId),
+                  eq(hourlyTimeEntries.entryDate, p.data.entryDate),
+                  eq(hourlyTimeEntries.hourSlot, p.data.hourSlot),
+                  eq(hourlyTimeEntries.entryStatus, 'unrecorded'),
+                ),
+              );
+            await tx
+              .delete(hourlyTimeEntries)
+              .where(
+                and(
+                  eq(hourlyTimeEntries.userId, userId),
+                  eq(hourlyTimeEntries.entryDate, p.data.entryDate),
+                  eq(hourlyTimeEntries.hourSlot, p.data.hourSlot),
+                  eq(hourlyTimeEntries.entryStatus, 'unavailable'),
+                ),
+              );
+            const [row] = await tx
+              .insert(hourlyTimeEntries)
+              .values({
+                userId,
+                entryDate: p.data.entryDate,
+                hourSlot: p.data.hourSlot,
+                entryStatus: 'logged',
+                category: p.data.category,
+                activityName: p.data.activityName,
+                description: p.data.description,
+                durationMinutes: p.data.durationMinutes,
+                startTime: p.data.startTime || '',
+                endTime: p.data.endTime || '',
+                source: p.data.source || 'manual',
+                linkedGoalId,
+                linkedConceptId,
+                linkedProjectId,
+                changeHistoryJson: [{ at: new Date().toISOString(), action: 'created', note: 'Synced from offline queue' }],
+                clientMutationId: scopedMutId,
+              })
+              .returning({ id: hourlyTimeEntries.id });
+            return row;
+          });
+          if (linkedProjectId) {
+            await touchProjectActivity(userId, linkedProjectId);
+          }
           if (linkedGoalId) {
             await applyLearningMinuteDelta({
               userId,
@@ -1032,6 +1482,93 @@ timeTrackerRouter.post('/time-tracker/sync', async (req: AuthRequest, res: Respo
           }
           synced++;
           results.push({ clientMutationId: mutKey, status: 'applied', id: created.id });
+        } else if (m.op === 'update' && m.id && z.string().uuid().safeParse(m.id).success && m.payload) {
+          const p = updateEntrySchema.safeParse(m.payload);
+          if (!p.success) {
+            const msg = p.error.issues[0]?.message || 'Invalid queued update';
+            errors.push(msg);
+            results.push({ clientMutationId: mutKey, status: 'failed', error: msg });
+            continue;
+          }
+          const [existing] = await db
+            .select()
+            .from(hourlyTimeEntries)
+            .where(and(eq(hourlyTimeEntries.id, m.id), eq(hourlyTimeEntries.userId, userId)));
+          if (!existing) {
+            results.push({ clientMutationId: mutKey, status: 'failed', error: 'Entry not found' });
+            continue;
+          }
+          const nextHourSlot = p.data.hourSlot ?? existing.hourSlot;
+          const nextCategory = (p.data.category ?? existing.category) as ActivityCategory;
+          const nextStatus = (p.data.entryStatus ?? existing.entryStatus) as HourEntryStatus;
+          const nextDuration =
+            nextStatus === 'logged'
+              ? Math.max(1, p.data.durationMinutes ?? (existing.durationMinutes || 15))
+              : 0;
+          if (nextStatus === 'logged') {
+            const rem = await getRemainingHourMinutes(userId, existing.entryDate, nextHourSlot, existing.id);
+            if (nextDuration > rem) {
+              const msg = `Only ${rem}m available in hour ${nextHourSlot}`;
+              errors.push(msg);
+              results.push({ clientMutationId: mutKey, status: 'failed', error: msg });
+              continue;
+            }
+          }
+          const { rows: goalRows, byKey } = await resolveUserGoalMap(userId);
+          const requestedGoalId = p.data.linkedGoalId === undefined ? existing.linkedGoalId : p.data.linkedGoalId;
+          const nextGoalId =
+            nextStatus === 'logged'
+              ? await resolveLinkedGoalId(userId, nextCategory, requestedGoalId, byKey, goalRows)
+              : null;
+          const rawConcept = p.data.linkedConceptId === undefined ? existing.linkedConceptId : p.data.linkedConceptId;
+          const nextConceptId =
+            nextStatus === 'logged' && (isLearningCategory(nextCategory) || nextGoalId)
+              ? await validateConceptOwnership(userId, rawConcept)
+              : null;
+          const rawProject = p.data.linkedProjectId === undefined ? existing.linkedProjectId : p.data.linkedProjectId;
+          const nextProjectId =
+            nextStatus === 'logged' ? await validateProjectOwnership(userId, rawProject) : null;
+          await db
+            .update(hourlyTimeEntries)
+            .set({
+              hourSlot: nextHourSlot,
+              category: nextCategory,
+              activityName: p.data.activityName ?? existing.activityName,
+              description: p.data.description ?? existing.description,
+              durationMinutes: nextDuration,
+              startTime: p.data.startTime ?? existing.startTime,
+              endTime: p.data.endTime ?? existing.endTime,
+              source: p.data.source ?? existing.source,
+              entryStatus: nextStatus,
+              linkedGoalId: nextGoalId,
+              linkedConceptId: nextConceptId,
+              linkedProjectId: nextProjectId,
+              updatedAt: new Date(),
+            })
+            .where(and(eq(hourlyTimeEntries.id, existing.id), eq(hourlyTimeEntries.userId, userId)));
+          if (nextProjectId) {
+            await touchProjectActivity(userId, nextProjectId);
+          }
+          if (existing.entryStatus === 'logged' && existing.linkedGoalId && existing.durationMinutes > 0) {
+            await applyLearningMinuteDelta({
+              userId,
+              goalId: existing.linkedGoalId,
+              entryDate: existing.entryDate,
+              deltaMinutes: -existing.durationMinutes,
+              linkedConceptId: existing.linkedConceptId,
+            });
+          }
+          if (nextStatus === 'logged' && nextGoalId && nextDuration > 0) {
+            await applyLearningMinuteDelta({
+              userId,
+              goalId: nextGoalId,
+              entryDate: existing.entryDate,
+              deltaMinutes: nextDuration,
+              linkedConceptId: nextConceptId,
+            });
+          }
+          synced++;
+          results.push({ clientMutationId: mutKey, status: 'applied', id: existing.id });
         } else if (m.op === 'mark' && m.payload) {
           const p = markHourSchema.safeParse({
             ...m.payload,
@@ -1058,23 +1595,46 @@ timeTrackerRouter.post('/time-tracker/sync', async (req: AuthRequest, res: Respo
             }
           }
           const label = p.data.status === 'unavailable' ? 'Unavailable' : 'Not recorded';
-          const [created] = await db
-            .insert(hourlyTimeEntries)
-            .values({
-              userId,
-              entryDate: p.data.entryDate,
-              hourSlot: p.data.hourSlot,
-              entryStatus: p.data.status,
-              category: 'Others',
-              activityName: label,
-              description: p.data.reason,
-              durationMinutes: 0,
-              linkedGoalId: null,
-              linkedConceptId: null,
-              changeHistoryJson: [{ at: new Date().toISOString(), action: 'marked', note: 'Synced from offline queue' }],
-              clientMutationId: scopedMutId,
-            })
-            .returning({ id: hourlyTimeEntries.id });
+          const created = await db.transaction(async (tx) => {
+            await tx
+              .delete(hourlyTimeEntries)
+              .where(
+                and(
+                  eq(hourlyTimeEntries.userId, userId),
+                  eq(hourlyTimeEntries.entryDate, p.data.entryDate),
+                  eq(hourlyTimeEntries.hourSlot, p.data.hourSlot),
+                  eq(hourlyTimeEntries.entryStatus, 'unrecorded'),
+                ),
+              );
+            await tx
+              .delete(hourlyTimeEntries)
+              .where(
+                and(
+                  eq(hourlyTimeEntries.userId, userId),
+                  eq(hourlyTimeEntries.entryDate, p.data.entryDate),
+                  eq(hourlyTimeEntries.hourSlot, p.data.hourSlot),
+                  eq(hourlyTimeEntries.entryStatus, 'unavailable'),
+                ),
+              );
+            const [row] = await tx
+              .insert(hourlyTimeEntries)
+              .values({
+                userId,
+                entryDate: p.data.entryDate,
+                hourSlot: p.data.hourSlot,
+                entryStatus: p.data.status,
+                category: 'Others',
+                activityName: label,
+                description: p.data.reason,
+                durationMinutes: 0,
+                linkedGoalId: null,
+                linkedConceptId: null,
+                changeHistoryJson: [{ at: new Date().toISOString(), action: 'marked', note: 'Synced from offline queue' }],
+                clientMutationId: scopedMutId,
+              })
+              .returning({ id: hourlyTimeEntries.id });
+            return row;
+          });
           synced++;
           results.push({ clientMutationId: mutKey, status: 'applied', id: created.id });
         } else if (m.op === 'delete' && m.id && z.string().uuid().safeParse(m.id).success) {
@@ -1106,5 +1666,432 @@ timeTrackerRouter.post('/time-tracker/sync', async (req: AuthRequest, res: Respo
     res.json({ synced, errors, results });
   } catch (err) {
     handleError(res, err, 'Failed to sync offline time tracker entries.');
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SAVED DAY TEMPLATES, DB-BACKED 24-HOUR PLAN & GUIDED EVENING WRAP-UP
+// ─────────────────────────────────────────────────────────────────────────────
+
+const planBlockSchema = z.object({
+  hourSlot: z.number().int().min(0).max(23),
+  title: z.string().trim().max(160).default(''),
+  category: z.enum([
+    'AI Engineering',
+    'Full-Stack Development',
+    'DSA',
+    'Communication',
+    'Work / College',
+    'Sleep / Rest',
+    'Meals / Health',
+    'Break / Buffer',
+    'Others',
+  ]),
+  plannedMinutes: z.number().int().min(5).max(60).default(60),
+  done: z.boolean().default(false),
+  loggedToTracker: z.boolean().default(false),
+  linkedProjectId: uuidOrNullSchema,
+  linkedGoalId: uuidOrNullSchema,
+});
+
+const dayTemplateSchema = z.object({
+  name: z.string().trim().min(1, 'Template name is required.').max(60),
+  description: z.string().trim().max(240).default(''),
+  blocks: z.array(planBlockSchema).length(24, 'A day template must contain all 24 hours.'),
+  isDefault: z.boolean().default(false),
+});
+
+const upsertPlan24hSchema = z.object({
+  templateId: uuidOrNullSchema,
+  templateName: z.string().trim().max(80).default(''),
+  blocks: z.array(planBlockSchema).length(24, 'A 24-hour plan must contain all 24 hours.'),
+  notes: z.string().trim().max(1000).default(''),
+});
+
+function serializeTemplate(row: typeof dayTemplates.$inferSelect): DayTemplate {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    blocks: Array.isArray(row.blocksJson) ? (row.blocksJson as DayPlanBlockItem[]) : [],
+    isDefault: row.isDefault,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function addOneDay(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + 1));
+  return dt.toISOString().slice(0, 10);
+}
+
+// GET /api/v1/time-tracker/templates
+timeTrackerRouter.get('/time-tracker/templates', async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.dbUserId!;
+    const rows = await db
+      .select()
+      .from(dayTemplates)
+      .where(eq(dayTemplates.userId, userId))
+      .orderBy(desc(dayTemplates.isDefault), desc(dayTemplates.updatedAt));
+    res.json({ items: rows.map(serializeTemplate) });
+  } catch (err) {
+    handleError(res, err, 'Failed to load day templates.');
+  }
+});
+
+// POST /api/v1/time-tracker/templates
+timeTrackerRouter.post('/time-tracker/templates', async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.dbUserId!;
+    const parsed = dayTemplateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid day template.' });
+      return;
+    }
+    const input = parsed.data;
+    const cleanedBlocks = input.blocks.map((b) => ({
+      ...b,
+      done: false,
+      loggedToTracker: false,
+    }));
+    const created = await db.transaction(async (tx) => {
+      if (input.isDefault) {
+        await tx
+          .update(dayTemplates)
+          .set({ isDefault: false, updatedAt: new Date() })
+          .where(eq(dayTemplates.userId, userId));
+      }
+      const [row] = await tx
+        .insert(dayTemplates)
+        .values({
+          userId,
+          name: input.name,
+          description: input.description,
+          blocksJson: cleanedBlocks,
+          isDefault: input.isDefault,
+        })
+        .returning();
+      return row;
+    });
+    res.status(201).json({ id: created.id, template: serializeTemplate(created) });
+  } catch (err) {
+    handleError(res, err, 'Failed to save day template.');
+  }
+});
+
+// PATCH /api/v1/time-tracker/templates/:id
+timeTrackerRouter.patch('/time-tracker/templates/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.dbUserId!;
+    const id = req.params.id;
+    if (!z.string().uuid().safeParse(id).success) {
+      res.status(400).json({ error: 'Invalid template ID.' });
+      return;
+    }
+    const parsed = dayTemplateSchema.partial().safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid template update.' });
+      return;
+    }
+    const [existing] = await db
+      .select()
+      .from(dayTemplates)
+      .where(and(eq(dayTemplates.id, id), eq(dayTemplates.userId, userId)));
+    if (!existing) {
+      res.status(404).json({ error: 'Template not found.' });
+      return;
+    }
+    const patch = parsed.data;
+    const updated = await db.transaction(async (tx) => {
+      if (patch.isDefault) {
+        await tx
+          .update(dayTemplates)
+          .set({ isDefault: false, updatedAt: new Date() })
+          .where(eq(dayTemplates.userId, userId));
+      }
+      const [row] = await tx
+        .update(dayTemplates)
+        .set({
+          name: patch.name ?? existing.name,
+          description: patch.description ?? existing.description,
+          blocksJson: patch.blocks
+            ? patch.blocks.map((b) => ({ ...b, done: false, loggedToTracker: false }))
+            : existing.blocksJson,
+          isDefault: patch.isDefault ?? existing.isDefault,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(dayTemplates.id, id), eq(dayTemplates.userId, userId)))
+        .returning();
+      return row;
+    });
+    res.json({ id: updated.id, template: serializeTemplate(updated) });
+  } catch (err) {
+    handleError(res, err, 'Failed to update day template.');
+  }
+});
+
+// DELETE /api/v1/time-tracker/templates/:id
+timeTrackerRouter.delete('/time-tracker/templates/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.dbUserId!;
+    const id = req.params.id;
+    if (!z.string().uuid().safeParse(id).success) {
+      res.status(400).json({ error: 'Invalid template ID.' });
+      return;
+    }
+    const deleted = await db
+      .delete(dayTemplates)
+      .where(and(eq(dayTemplates.id, id), eq(dayTemplates.userId, userId)))
+      .returning({ id: dayTemplates.id });
+    if (deleted.length === 0) {
+      res.status(404).json({ error: 'Template not found.' });
+      return;
+    }
+    res.json({ deleted: true, id: deleted[0].id });
+  } catch (err) {
+    handleError(res, err, 'Failed to delete day template.');
+  }
+});
+
+// GET /api/v1/time-tracker/plan-24h?date=YYYY-MM-DD
+timeTrackerRouter.get('/time-tracker/plan-24h', async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.dbUserId!;
+    const nowIst = getIstNowParts();
+    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : nowIst.date;
+    const parsedDate = dateSchema.safeParse(rawDate);
+    if (!parsedDate.success) {
+      res.status(400).json({ error: 'Invalid date parameter. Use YYYY-MM-DD.' });
+      return;
+    }
+    const [row] = await db
+      .select()
+      .from(dailyPlan24h)
+      .where(and(eq(dailyPlan24h.userId, userId), eq(dailyPlan24h.planDate, parsedDate.data)))
+      .limit(1);
+    if (!row) {
+      res.json({ plan: null });
+      return;
+    }
+    res.json({
+      plan: {
+        id: row.id,
+        planDate: row.planDate,
+        templateId: row.templateId,
+        templateName: row.templateName,
+        blocks: Array.isArray(row.blocksJson) ? (row.blocksJson as DayPlanBlockItem[]) : [],
+        notes: row.notes,
+        updatedAt: row.updatedAt.toISOString(),
+      },
+    });
+  } catch (err) {
+    handleError(res, err, 'Failed to load 24-hour plan.');
+  }
+});
+
+// PUT /api/v1/time-tracker/plan-24h/:date
+timeTrackerRouter.put('/time-tracker/plan-24h/:date', async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.dbUserId!;
+    const parsedDate = dateSchema.safeParse(req.params.date);
+    if (!parsedDate.success) {
+      res.status(400).json({ error: 'Invalid date parameter. Use YYYY-MM-DD.' });
+      return;
+    }
+    const parsed = upsertPlan24hSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid 24-hour plan payload.' });
+      return;
+    }
+    const input = parsed.data;
+    let validTemplateId: string | null = null;
+    if (input.templateId) {
+      const [tpl] = await db
+        .select({ id: dayTemplates.id })
+        .from(dayTemplates)
+        .where(and(eq(dayTemplates.id, input.templateId), eq(dayTemplates.userId, userId)));
+      if (tpl) validTemplateId = tpl.id;
+    }
+
+    const [saved] = await db
+      .insert(dailyPlan24h)
+      .values({
+        userId,
+        planDate: parsedDate.data,
+        templateId: validTemplateId,
+        templateName: input.templateName,
+        blocksJson: input.blocks,
+        notes: input.notes,
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [dailyPlan24h.userId, dailyPlan24h.planDate],
+        set: {
+          templateId: validTemplateId,
+          templateName: input.templateName,
+          blocksJson: input.blocks,
+          notes: input.notes,
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
+
+    res.json({
+      id: saved.id,
+      plan: {
+        id: saved.id,
+        planDate: saved.planDate,
+        templateId: saved.templateId,
+        templateName: saved.templateName,
+        blocks: Array.isArray(saved.blocksJson) ? (saved.blocksJson as DayPlanBlockItem[]) : [],
+        notes: saved.notes,
+        updatedAt: saved.updatedAt.toISOString(),
+      },
+    });
+  } catch (err) {
+    handleError(res, err, 'Failed to save 24-hour plan.');
+  }
+});
+
+// GET /api/v1/time-tracker/wrap-up?date=YYYY-MM-DD
+timeTrackerRouter.get('/time-tracker/wrap-up', async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.dbUserId!;
+    const nowIst = getIstNowParts();
+    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : nowIst.date;
+    const parsedDate = dateSchema.safeParse(rawDate);
+    if (!parsedDate.success) {
+      res.status(400).json({ error: 'Invalid date parameter. Use YYYY-MM-DD.' });
+      return;
+    }
+    const date = parsedDate.data;
+    const tomorrowDate = addOneDay(date);
+    const { start: weekStart, end: weekEnd } = getDateRangeForPeriod('weekly', date);
+
+    const [entryRows, projectRows, weekRows, profileRows, reviewRows, tomorrowPlanRows] = await Promise.all([
+      db
+        .select()
+        .from(hourlyTimeEntries)
+        .where(and(eq(hourlyTimeEntries.userId, userId), eq(hourlyTimeEntries.entryDate, date)))
+        .orderBy(asc(hourlyTimeEntries.hourSlot)),
+      db
+        .select({ id: projects.id, title: projects.title })
+        .from(projects)
+        .where(eq(projects.userId, userId)),
+      db
+        .select({
+          entryStatus: hourlyTimeEntries.entryStatus,
+          category: hourlyTimeEntries.category,
+          durationMinutes: hourlyTimeEntries.durationMinutes,
+        })
+        .from(hourlyTimeEntries)
+        .where(
+          and(
+            eq(hourlyTimeEntries.userId, userId),
+            gte(hourlyTimeEntries.entryDate, weekStart),
+            lte(hourlyTimeEntries.entryDate, weekEnd),
+          ),
+        ),
+      db
+        .select({ weeklyStudyGoalHours: profiles.weeklyStudyGoalHours })
+        .from(profiles)
+        .where(eq(profiles.userId, userId))
+        .limit(1),
+      db
+        .select()
+        .from(dailyReviews)
+        .where(and(eq(dailyReviews.userId, userId), eq(dailyReviews.reviewDate, date)))
+        .limit(1),
+      db
+        .select({ templateName: dailyPlan24h.templateName })
+        .from(dailyPlan24h)
+        .where(and(eq(dailyPlan24h.userId, userId), eq(dailyPlan24h.planDate, tomorrowDate)))
+        .limit(1),
+    ]);
+
+    const projectTitleMap = new Map<string, string>();
+    for (const p of projectRows) projectTitleMap.set(p.id, p.title);
+
+    const entries = entryRows.map((r) => serializeEntry(r, projectTitleMap));
+    const { slots, accountedHoursCount, pendingHoursCount } = build24HourSlots(date, entries);
+    const categoryTotals = computeCategoryTotals(entries);
+    const totalRecordedMinutes = categoryTotals.reduce((s, c) => s + c.minutes, 0);
+    const totalLearningMinutes = categoryTotals.filter((c) => c.isLearning).reduce((s, c) => s + c.minutes, 0);
+    const totalOthersMinutes = categoryTotals.filter((c) => !c.isLearning).reduce((s, c) => s + c.minutes, 0);
+
+    const pendingHourSlots = slots.filter((s) => s.state === 'pending').map((s) => s.hourSlot);
+
+    const todayProjectMins = new Map<string, number>();
+    const learnedNames: string[] = [];
+    const builtNames: string[] = [];
+    for (const e of entries) {
+      if (e.entryStatus !== 'logged') continue;
+      if (e.linkedProjectId) {
+        todayProjectMins.set(e.linkedProjectId, (todayProjectMins.get(e.linkedProjectId) || 0) + e.durationMinutes);
+      }
+      if (e.activityName && !learnedNames.includes(e.activityName)) {
+        if (e.category === 'Full-Stack Development' || e.linkedProjectId) {
+          if (!builtNames.includes(e.activityName)) builtNames.push(e.activityName);
+        } else if (isLearningCategory(e.category)) {
+          learnedNames.push(e.activityName);
+        }
+      }
+    }
+
+    const topProjects = Array.from(todayProjectMins.entries())
+      .map(([projectId, minutes]) => ({
+        projectId,
+        title: projectTitleMap.get(projectId) || 'Linked Project',
+        minutes,
+      }))
+      .sort((a, b) => b.minutes - a.minutes)
+      .slice(0, 5);
+
+    const weeklyTargetHours = Math.max(1, profileRows[0]?.weeklyStudyGoalHours ?? 10);
+    const weeklyLearningMinutes = weekRows
+      .filter((r) => r.entryStatus === 'logged' && isLearningCategory(r.category as ActivityCategory))
+      .reduce((s, r) => s + Math.max(0, r.durationMinutes), 0);
+    const weeklyCompletionPct = Math.min(
+      100,
+      Math.round((weeklyLearningMinutes / (weeklyTargetHours * 60)) * 100),
+    );
+
+    const rev = reviewRows[0];
+    const summary: WrapUpSummary = {
+      date,
+      tomorrowDate,
+      totalRecordedMinutes,
+      totalLearningMinutes,
+      totalOthersMinutes,
+      accountedHoursCount,
+      pendingHoursCount,
+      pendingHourSlots,
+      categoryTotals,
+      topProjects,
+      weeklyTargetHours,
+      weeklyLearningMinutes,
+      weeklyCompletionPct,
+      existingReview: rev
+        ? {
+            id: rev.id,
+            status: rev.status,
+            learnedText: rev.learnedText,
+            builtText: rev.builtText,
+            completedText: rev.completedText,
+            struggledText: rev.struggledText,
+            nextPlanText: rev.nextPlanText,
+            finalizedAt: rev.finalizedAt ? rev.finalizedAt.toISOString() : null,
+          }
+        : null,
+      tomorrowPlanTemplateName: tomorrowPlanRows[0]?.templateName || '',
+      suggestedLearnedText: learnedNames.slice(0, 5).join(', '),
+      suggestedBuiltText: builtNames.slice(0, 5).join(', '),
+    };
+
+    res.json(summary);
+  } catch (err) {
+    handleError(res, err, 'Failed to load evening wrap-up summary.');
   }
 });
