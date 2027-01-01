@@ -21,6 +21,7 @@ import {
 } from '../components/ui/Primitives.tsx';
 import { ProgressIntelligencePanel } from '../components/ProgressIntelligencePanel.tsx';
 import { SkillProficiencyPanel } from '../components/analytics/SkillProficiencyPanel.tsx';
+import { UnifiedIntelligenceAnalytics } from '../components/analytics/UnifiedIntelligenceAnalytics.tsx';
 
 interface AnalyticsPayload {
   period: string;
@@ -250,6 +251,7 @@ export function AnalyticsPage({ refreshKey, embedded = false }: { refreshKey: nu
         />
       )}
 
+      <UnifiedIntelligenceAnalytics refreshKey={refreshKey} />
       <SkillProficiencyPanel refreshKey={refreshKey} />
       <ProgressIntelligencePanel refreshKey={refreshKey} />
     </div>

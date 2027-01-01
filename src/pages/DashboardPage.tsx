@@ -45,6 +45,7 @@ import { PersonalGoalsHomeStrip } from '../components/dashboard/PersonalGoalsHom
 import { TimeTrackerHomeStrip } from '../components/dashboard/TimeTrackerHomeStrip.tsx';
 import { MobileUsageHomeStrip } from '../components/dashboard/MobileUsageHomeStrip.tsx';
 import { GitHubBuildStatusCard } from '../components/dashboard/GitHubBuildStatusCard.tsx';
+import { DevIntelligenceHomeStrip } from '../components/dashboard/DevIntelligenceHomeStrip.tsx';
 import { ErrorBoundary } from '../components/ErrorBoundary.tsx';
 
 interface TodayReviewSummary {
@@ -248,6 +249,11 @@ export function DashboardPage({ refreshKey }: { refreshKey: number }) {
           {/* Today-First Top Summary: 24-Hour Five-Category Snapshot */}
           <ErrorBoundary compact fallbackTitle="Could not display 24-Hour Day Snapshot">
             <TimeTrackerHomeStrip refreshKey={refreshKey + liveTick} />
+          </ErrorBoundary>
+
+          {/* Software Development Activity Strip (Strictly separated from learning hours) */}
+          <ErrorBoundary compact fallbackTitle="Could not display Development Activity summary">
+            <DevIntelligenceHomeStrip refreshKey={refreshKey + liveTick} />
           </ErrorBoundary>
 
           {/* Today's Monitoring 3-Card Row */}

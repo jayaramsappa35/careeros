@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { FolderKanban, Pencil, Plus, Trash2, ExternalLink, CheckCircle2, Circle } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { FolderKanban, Pencil, Plus, Trash2, ExternalLink, CheckCircle2, Circle, Code2, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { useToast } from '../context/ToastContext.tsx';
@@ -9,7 +10,9 @@ import {
   mutateWithOfflineQueue,
 } from '../lib/syncEngine.ts';
 import { FileAttachments } from '../components/FileAttachments.tsx';
+import { ProjectIntelligenceModal } from '../components/projects/ProjectIntelligenceModal.tsx';
 import type { Project, Skill } from '../types/career.ts';
+import type { ProgressBreakdownDTO } from '../types/devIntelligence.ts';
 import {
   EmptyState,
   ErrorBanner,
@@ -27,12 +30,24 @@ import {
   todayIso,
 } from '../components/ui/Primitives.tsx';
 
+interface ProjectIntelSummaryItem {
+  projectId: string;
+  progress: ProgressBreakdownDTO;
+  workspaceConnected: boolean;
+  isPaused: boolean;
+  lastSeenAt: string | null;
+  lastCommitSha: string;
+  currentBranch: string;
+}
+
 export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const { user } = useAuth();
   const userId = user?.uid || null;
   const { toast } = useToast();
   const [items, setItems] = useState<Project[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
+  const [intelSummary, setIntelSummary] = useState<Record<string, ProjectIntelSummaryItem>>({});
+  const [intelProject, setIntelProject] = useState<Project | null>(null);
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -61,9 +76,12 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
   const load = async () => {
     setLoading(true);
     try {
-      const [pRes, sRes] = await Promise.allSettled([
+      const [pRes, sRes, iRes] = await Promise.allSettled([
         fetchWithOfflineCache<{ items: Project[] }>(userId, 'projects', '/api/v1/projects'),
         fetchWithOfflineCache<{ items: Skill[] }>(userId, 'skills', '/api/v1/skills'),
+        authFetch('/api/v1/projects/intelligence/summary').then(async (r) =>
+          r.ok ? ((await r.json()) as { items?: ProjectIntelSummaryItem[] }) : { items: [] },
+        ),
       ]);
       if (pRes.status === 'fulfilled') {
         const list = pRes.value.data.items ?? [];
@@ -80,6 +98,13 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
       }
       if (sRes.status === 'fulfilled') {
         setSkills(sRes.value.data.items ?? []);
+      }
+      if (iRes.status === 'fulfilled' && Array.isArray(iRes.value.items)) {
+        const map: Record<string, ProjectIntelSummaryItem> = {};
+        for (const it of iRes.value.items) {
+          map[it.projectId] = it;
+        }
+        setIntelSummary(map);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load projects.');
@@ -268,11 +293,20 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
     <div>
       <PageHeader
         title="Project Portfolio"
-        subtitle="Document real engineering builds with tech stack, deployments, milestones, testing notes, and updates."
+        subtitle="Track requirements, weighted implementation/testing/verification progress, VS Code activity, deployments, and milestones."
         action={
-          <PrimaryButton onClick={openCreate}>
-            <Plus className="w-4 h-4" /> New Project
-          </PrimaryButton>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/dev-activity"
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl border border-[#D4DBD3] dark:border-[#2C332D] bg-white dark:bg-[#141715] text-xs font-semibold hover:border-[#B9FF62] transition whitespace-nowrap"
+            >
+              <Code2 className="w-3.5 h-3.5 text-[#4B8200] dark:text-[#B9FF62]" />
+              <span>Dev Activity</span>
+            </Link>
+            <PrimaryButton onClick={openCreate}>
+              <Plus className="w-4 h-4" /> New Project
+            </PrimaryButton>
+          </div>
         }
       />
 
@@ -293,16 +327,23 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {items.map((p) => {
             const doneMs = p.milestones.filter((m) => m.isCompleted).length;
+            const intel = intelSummary[p.id];
+            const prog = intel?.progress;
             return (
               <SurfaceCard key={p.id} className="p-5 flex flex-col justify-between gap-4">
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <h3 className="text-base font-semibold truncate">{p.title}</h3>
-                      <div className="mt-1 text-xs text-[#6E7A70]">
-                        {p.status}
-                        {p.milestones.length > 0 ? ` · ${doneMs}/${p.milestones.length} milestones` : ''}
-                        {p.updates.length > 0 ? ` · ${p.updates.length} updates` : ''}
+                      <div className="mt-1 text-xs text-[#6E7A70] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span>{p.status}</span>
+                        {p.milestones.length > 0 && <span>· {doneMs}/{p.milestones.length} milestones</span>}
+                        {p.updates.length > 0 && <span>· {p.updates.length} updates</span>}
+                        {intel?.workspaceConnected && (
+                          <span className={intel.isPaused ? 'text-amber-500 font-medium' : 'text-[#3E6E00] dark:text-[#B9FF62] font-medium'}>
+                            · VS Code {intel.isPaused ? 'paused' : 'linked'}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-center gap-0.5 shrink-0">
@@ -332,6 +373,33 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
                       {p.technologies.join(' · ')}
                     </div>
                   )}
+
+                  {prog && prog.totalFeatures > 0 ? (
+                    <div className="mt-4 pt-3 border-t border-[#EAEEE9] dark:border-[#202621] space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-[#4F5B51] dark:text-[#B0B9B1]">
+                          Weighted Progress ({prog.verifiedCount}/{prog.totalFeatures} verified)
+                        </span>
+                        <span className="font-mono font-semibold tabular-nums text-[#3E6E00] dark:text-[#B9FF62]">
+                          {prog.overallPct}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[#E8EDE7] dark:bg-[#232924] overflow-hidden">
+                        <div className="h-full rounded-full bg-[#B9FF62] transition-all" style={{ width: `${prog.overallPct}%` }} />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#6E7A70] tabular-nums">
+                        <span>Impl {prog.implementationPct}% · Test {prog.testingPct}% · Verify {prog.verificationPct}%</span>
+                        <span>{intel?.currentBranch ? `${intel.currentBranch}` : ''}{intel?.lastCommitSha ? ` @ ${intel.lastCommitSha.slice(0, 7)}` : ''}</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-4 pt-3 border-t border-[#EAEEE9] dark:border-[#202621] text-[11px] text-[#6E7A70] flex items-center justify-between gap-2">
+                      <span>No requirements/features tracked yet</span>
+                      {intel?.currentBranch && (
+                        <span className="font-mono">{intel.currentBranch}{intel.lastCommitSha ? ` @ ${intel.lastCommitSha.slice(0, 7)}` : ''}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#EAEEE9] dark:border-[#202621]">
@@ -347,12 +415,20 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
                       </a>
                     )}
                   </div>
-                  <button
-                    onClick={() => setSelected(p)}
-                    className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#EEF2ED] dark:bg-[#1E241F] hover:bg-[#B9FF62] hover:text-[#0B0D0C] transition cursor-pointer"
-                  >
-                    Manage Details
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => setIntelProject(p)}
+                      className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#B9FF62] text-[#0B0D0C] hover:bg-[#a9f24e] transition cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3" /> Intelligence
+                    </button>
+                    <button
+                      onClick={() => setSelected(p)}
+                      className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#EEF2ED] dark:bg-[#1E241F] hover:bg-[#DDE4DC] dark:hover:bg-[#283029] transition cursor-pointer"
+                    >
+                      Details
+                    </button>
+                  </div>
                 </div>
               </SurfaceCard>
             );
@@ -488,6 +564,17 @@ export function ProjectsPage({ onDataChanged }: { onDataChanged: () => void }) {
           </div>
         )}
       </Modal>
+
+      <ProjectIntelligenceModal
+        projectId={intelProject?.id ?? null}
+        projectTitle={intelProject?.title ?? 'Project'}
+        open={Boolean(intelProject)}
+        onClose={() => setIntelProject(null)}
+        onUpdated={() => {
+          load();
+          onDataChanged();
+        }}
+      />
     </div>
   );
 }

@@ -299,10 +299,11 @@ export const evidenceItemSchema = z.object({
 });
 
 export const aiAssistSchema = z.object({
-  mode: z.enum(['progress_summary', 'skill_gap', 'project_docs', 'resume_bullets', 'jd_compare']),
+  mode: z.enum(['progress_summary', 'skill_gap', 'project_docs', 'resume_bullets', 'jd_compare', 'career_coach']),
   targetRole: z.string().trim().max(160).optional(),
   projectId: z.string().uuid().optional(),
   jobDescription: z.string().trim().max(12000).optional(),
+  question: z.string().trim().max(1000).optional(),
   notes: z.string().trim().max(4000).optional(),
 });
 

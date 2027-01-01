@@ -273,15 +273,42 @@ export async function replayTtMutations(
     if (res.headers.get('x-careeros-source') === 'local-db' || !res.ok) {
       return { synced: 0, remaining: queue.length };
     }
-    const data = (await res.json()) as { synced?: number };
+    const data = (await res.json()) as {
+      synced?: number;
+      results?: Array<{
+        clientMutationId: string;
+        status: 'applied' | 'duplicate' | 'failed';
+        id?: string;
+        error?: string;
+      }>;
+    };
+    const confirmedIds = new Set<string>();
+    let syncedCount = 0;
+    if (Array.isArray(data.results)) {
+      for (const r of data.results) {
+        if (r && (r.status === 'applied' || r.status === 'duplicate')) {
+          confirmedIds.add(r.clientMutationId);
+          syncedCount++;
+        }
+      }
+    } else if ((data.synced ?? 0) > 0) {
+      for (const item of queue) {
+        confirmedIds.add(item.clientMutationId);
+      }
+      syncedCount = data.synced ?? queue.length;
+    }
+
+    // Re-read the live queue so mutations added during sync are never lost.
+    const latestQueue = await getPendingTtMutations(userId);
+    const remaining = latestQueue.filter((item) => !confirmedIds.has(item.clientMutationId));
     await offlineDb.localKV.put({
       key: `${userId}${QUEUE_SUFFIX}`,
       userId,
-      value: [],
+      value: remaining,
       updatedAt: new Date().toISOString(),
     });
     emitSyncUpdated();
-    return { synced: data.synced || queue.length, remaining: 0 };
+    return { synced: syncedCount, remaining: remaining.length };
   } catch {
     return { synced: 0, remaining: queue.length };
   }

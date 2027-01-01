@@ -376,19 +376,25 @@ timeTrackerRouter.post('/time-tracker/entries', async (req: AuthRequest, res: Re
     }
     const input = parsed.data;
 
+    const scopedMutId = input.clientMutationId
+      ? input.clientMutationId.startsWith(`${userId}:`)
+        ? input.clientMutationId
+        : `${userId}:${input.clientMutationId}`
+      : null;
+
     // Idempotency check for offline sync replays
-    if (input.clientMutationId) {
+    if (scopedMutId) {
       const [existing] = await db
         .select()
         .from(hourlyTimeEntries)
         .where(
           and(
             eq(hourlyTimeEntries.userId, userId),
-            eq(hourlyTimeEntries.clientMutationId, input.clientMutationId),
+            eq(hourlyTimeEntries.clientMutationId, scopedMutId),
           ),
         );
       if (existing) {
-        res.status(200).json({ entry: serializeEntry(existing), deduplicated: true });
+        res.status(200).json({ id: existing.id, entry: serializeEntry(existing), deduplicated: true });
         return;
       }
     }
@@ -425,48 +431,51 @@ timeTrackerRouter.post('/time-tracker/entries', async (req: AuthRequest, res: Re
       },
     ];
 
-    // If this hour had a placeholder unavailable/unrecorded mark, clear it cleanly so real logged work replaces it
-    await db
-      .delete(hourlyTimeEntries)
-      .where(
-        and(
-          eq(hourlyTimeEntries.userId, userId),
-          eq(hourlyTimeEntries.entryDate, input.entryDate),
-          eq(hourlyTimeEntries.hourSlot, input.hourSlot),
-          eq(hourlyTimeEntries.entryStatus, 'unrecorded'),
-        ),
-      );
-    await db
-      .delete(hourlyTimeEntries)
-      .where(
-        and(
-          eq(hourlyTimeEntries.userId, userId),
-          eq(hourlyTimeEntries.entryDate, input.entryDate),
-          eq(hourlyTimeEntries.hourSlot, input.hourSlot),
-          eq(hourlyTimeEntries.entryStatus, 'unavailable'),
-        ),
-      );
+    const created = await db.transaction(async (tx) => {
+      // Clear placeholder unavailable/unrecorded markers atomically so real logged work replaces them
+      await tx
+        .delete(hourlyTimeEntries)
+        .where(
+          and(
+            eq(hourlyTimeEntries.userId, userId),
+            eq(hourlyTimeEntries.entryDate, input.entryDate),
+            eq(hourlyTimeEntries.hourSlot, input.hourSlot),
+            eq(hourlyTimeEntries.entryStatus, 'unrecorded'),
+          ),
+        );
+      await tx
+        .delete(hourlyTimeEntries)
+        .where(
+          and(
+            eq(hourlyTimeEntries.userId, userId),
+            eq(hourlyTimeEntries.entryDate, input.entryDate),
+            eq(hourlyTimeEntries.hourSlot, input.hourSlot),
+            eq(hourlyTimeEntries.entryStatus, 'unavailable'),
+          ),
+        );
 
-    const [created] = await db
-      .insert(hourlyTimeEntries)
-      .values({
-        userId,
-        entryDate: input.entryDate,
-        hourSlot: input.hourSlot,
-        entryStatus: 'logged',
-        category: input.category,
-        activityName: input.activityName,
-        description: input.description,
-        durationMinutes: input.durationMinutes,
-        startTime: input.startTime || '',
-        endTime: input.endTime || '',
-        source: input.source || 'manual',
-        linkedGoalId,
-        linkedConceptId,
-        changeHistoryJson: initialHistory,
-        clientMutationId: input.clientMutationId || null,
-      })
-      .returning();
+      const [row] = await tx
+        .insert(hourlyTimeEntries)
+        .values({
+          userId,
+          entryDate: input.entryDate,
+          hourSlot: input.hourSlot,
+          entryStatus: 'logged',
+          category: input.category,
+          activityName: input.activityName,
+          description: input.description,
+          durationMinutes: input.durationMinutes,
+          startTime: input.startTime || '',
+          endTime: input.endTime || '',
+          source: input.source || 'manual',
+          linkedGoalId,
+          linkedConceptId,
+          changeHistoryJson: initialHistory,
+          clientMutationId: scopedMutId,
+        })
+        .returning();
+      return row;
+    });
 
     if (linkedGoalId) {
       await applyLearningMinuteDelta({
@@ -479,7 +488,7 @@ timeTrackerRouter.post('/time-tracker/entries', async (req: AuthRequest, res: Re
       });
     }
 
-    res.status(201).json({ entry: serializeEntry(created) });
+    res.status(201).json({ id: created.id, entry: serializeEntry(created) });
   } catch (err) {
     handleError(res, err, 'Failed to save activity entry.');
   }
@@ -652,18 +661,24 @@ timeTrackerRouter.post('/time-tracker/hours/mark', async (req: AuthRequest, res:
     }
     const { entryDate, hourSlot, status, reason, clientMutationId } = parsed.data;
 
-    if (clientMutationId) {
+    const scopedMutId = clientMutationId
+      ? clientMutationId.startsWith(`${userId}:`)
+        ? clientMutationId
+        : `${userId}:${clientMutationId}`
+      : null;
+
+    if (scopedMutId) {
       const [existing] = await db
         .select()
         .from(hourlyTimeEntries)
         .where(
           and(
             eq(hourlyTimeEntries.userId, userId),
-            eq(hourlyTimeEntries.clientMutationId, clientMutationId),
+            eq(hourlyTimeEntries.clientMutationId, scopedMutId),
           ),
         );
       if (existing) {
-        res.json({ entry: serializeEntry(existing), deduplicated: true });
+        res.json({ id: existing.id, entry: serializeEntry(existing), deduplicated: true });
         return;
       }
     }
@@ -684,46 +699,47 @@ timeTrackerRouter.post('/time-tracker/hours/mark', async (req: AuthRequest, res:
       return;
     }
 
-    // Replace existing marker for this slot if any
-    for (const row of existingLogged) {
-      await db.delete(hourlyTimeEntries).where(eq(hourlyTimeEntries.id, row.id));
-    }
-
     const label = status === 'unavailable' ? 'Unavailable' : 'Not recorded';
-    const [created] = await db
-      .insert(hourlyTimeEntries)
-      .values({
-        userId,
-        entryDate,
-        hourSlot,
-        entryStatus: status,
-        category: 'Others',
-        activityName: label,
-        description: reason,
-        durationMinutes: 0,
-        linkedGoalId: null,
-        linkedConceptId: null,
-        changeHistoryJson: [
-          {
-            at: new Date().toISOString(),
-            action: 'marked',
-            note: reason || `Marked as ${label}`,
-            next: {
-              hourSlot,
-              category: 'Others',
-              activityName: label,
-              description: reason,
-              durationMinutes: 0,
-              entryStatus: status,
-              linkedConceptId: null,
+    const created = await db.transaction(async (tx) => {
+      for (const row of existingLogged) {
+        await tx.delete(hourlyTimeEntries).where(and(eq(hourlyTimeEntries.id, row.id), eq(hourlyTimeEntries.userId, userId)));
+      }
+      const [row] = await tx
+        .insert(hourlyTimeEntries)
+        .values({
+          userId,
+          entryDate,
+          hourSlot,
+          entryStatus: status,
+          category: 'Others',
+          activityName: label,
+          description: reason,
+          durationMinutes: 0,
+          linkedGoalId: null,
+          linkedConceptId: null,
+          changeHistoryJson: [
+            {
+              at: new Date().toISOString(),
+              action: 'marked',
+              note: reason || `Marked as ${label}`,
+              next: {
+                hourSlot,
+                category: 'Others',
+                activityName: label,
+                description: reason,
+                durationMinutes: 0,
+                entryStatus: status,
+                linkedConceptId: null,
+              },
             },
-          },
-        ],
-        clientMutationId: clientMutationId || null,
-      })
-      .returning();
+          ],
+          clientMutationId: scopedMutId,
+        })
+        .returning();
+      return row;
+    });
 
-    res.status(201).json({ entry: serializeEntry(created) });
+    res.status(201).json({ id: created.id, entry: serializeEntry(created) });
   } catch (err) {
     handleError(res, err, 'Failed to mark hour slot.');
   }
@@ -937,36 +953,48 @@ timeTrackerRouter.post('/time-tracker/sync', async (req: AuthRequest, res: Respo
 
     let synced = 0;
     const errors: string[] = [];
+    const results: Array<{ clientMutationId: string; status: 'applied' | 'duplicate' | 'failed'; id?: string; error?: string }> = [];
 
     for (const m of parsed.data.mutations) {
+      const mutKey = m.clientMutationId || '';
+      const scopedMutId = mutKey
+        ? mutKey.startsWith(`${userId}:`)
+          ? mutKey
+          : `${userId}:${mutKey}`
+        : null;
       try {
         if (m.op === 'create' && m.payload) {
           const p = createEntrySchema.safeParse({
             ...m.payload,
-            clientMutationId: m.clientMutationId || (m.payload.clientMutationId as string | undefined),
+            clientMutationId: mutKey || (m.payload.clientMutationId as string | undefined),
           });
           if (!p.success) {
-            errors.push(p.error.issues[0]?.message || 'Invalid queued entry');
+            const msg = p.error.issues[0]?.message || 'Invalid queued entry';
+            errors.push(msg);
+            results.push({ clientMutationId: mutKey, status: 'failed', error: msg });
             continue;
           }
-          if (p.data.clientMutationId) {
+          if (scopedMutId) {
             const [dup] = await db
               .select({ id: hourlyTimeEntries.id })
               .from(hourlyTimeEntries)
               .where(
                 and(
                   eq(hourlyTimeEntries.userId, userId),
-                  eq(hourlyTimeEntries.clientMutationId, p.data.clientMutationId),
+                  eq(hourlyTimeEntries.clientMutationId, scopedMutId),
                 ),
               );
             if (dup) {
               synced++;
+              results.push({ clientMutationId: mutKey, status: 'duplicate', id: dup.id });
               continue;
             }
           }
           const remaining = await getRemainingHourMinutes(userId, p.data.entryDate, p.data.hourSlot);
           if (p.data.durationMinutes > remaining) {
-            errors.push(`Skipped ${p.data.activityName}: only ${remaining}m left in hour ${p.data.hourSlot}`);
+            const msg = `Skipped ${p.data.activityName}: only ${remaining}m left in hour ${p.data.hourSlot}`;
+            errors.push(msg);
+            results.push({ clientMutationId: mutKey, status: 'failed', error: msg });
             continue;
           }
           const { byKey } = await resolveUserGoalMap(userId);
@@ -975,20 +1003,23 @@ timeTrackerRouter.post('/time-tracker/sync', async (req: AuthRequest, res: Respo
           const linkedConceptId = isLearningCategory(p.data.category)
             ? await validateConceptOwnership(userId, p.data.linkedConceptId)
             : null;
-          await db.insert(hourlyTimeEntries).values({
-            userId,
-            entryDate: p.data.entryDate,
-            hourSlot: p.data.hourSlot,
-            entryStatus: 'logged',
-            category: p.data.category,
-            activityName: p.data.activityName,
-            description: p.data.description,
-            durationMinutes: p.data.durationMinutes,
-            linkedGoalId,
-            linkedConceptId,
-            changeHistoryJson: [{ at: new Date().toISOString(), action: 'created', note: 'Synced from offline queue' }],
-            clientMutationId: p.data.clientMutationId || null,
-          });
+          const [created] = await db
+            .insert(hourlyTimeEntries)
+            .values({
+              userId,
+              entryDate: p.data.entryDate,
+              hourSlot: p.data.hourSlot,
+              entryStatus: 'logged',
+              category: p.data.category,
+              activityName: p.data.activityName,
+              description: p.data.description,
+              durationMinutes: p.data.durationMinutes,
+              linkedGoalId,
+              linkedConceptId,
+              changeHistoryJson: [{ at: new Date().toISOString(), action: 'created', note: 'Synced from offline queue' }],
+              clientMutationId: scopedMutId,
+            })
+            .returning({ id: hourlyTimeEntries.id });
           if (linkedGoalId) {
             await applyLearningMinuteDelta({
               userId,
@@ -1000,43 +1031,52 @@ timeTrackerRouter.post('/time-tracker/sync', async (req: AuthRequest, res: Respo
             });
           }
           synced++;
+          results.push({ clientMutationId: mutKey, status: 'applied', id: created.id });
         } else if (m.op === 'mark' && m.payload) {
           const p = markHourSchema.safeParse({
             ...m.payload,
-            clientMutationId: m.clientMutationId || (m.payload.clientMutationId as string | undefined),
+            clientMutationId: mutKey || (m.payload.clientMutationId as string | undefined),
           });
-          if (!p.success) continue;
-          if (p.data.clientMutationId) {
+          if (!p.success) {
+            results.push({ clientMutationId: mutKey, status: 'failed', error: 'Invalid mark payload' });
+            continue;
+          }
+          if (scopedMutId) {
             const [dup] = await db
               .select({ id: hourlyTimeEntries.id })
               .from(hourlyTimeEntries)
               .where(
                 and(
                   eq(hourlyTimeEntries.userId, userId),
-                  eq(hourlyTimeEntries.clientMutationId, p.data.clientMutationId),
+                  eq(hourlyTimeEntries.clientMutationId, scopedMutId),
                 ),
               );
             if (dup) {
               synced++;
+              results.push({ clientMutationId: mutKey, status: 'duplicate', id: dup.id });
               continue;
             }
           }
           const label = p.data.status === 'unavailable' ? 'Unavailable' : 'Not recorded';
-          await db.insert(hourlyTimeEntries).values({
-            userId,
-            entryDate: p.data.entryDate,
-            hourSlot: p.data.hourSlot,
-            entryStatus: p.data.status,
-            category: 'Others',
-            activityName: label,
-            description: p.data.reason,
-            durationMinutes: 0,
-            linkedGoalId: null,
-            linkedConceptId: null,
-            changeHistoryJson: [{ at: new Date().toISOString(), action: 'marked', note: 'Synced from offline queue' }],
-            clientMutationId: p.data.clientMutationId || null,
-          });
+          const [created] = await db
+            .insert(hourlyTimeEntries)
+            .values({
+              userId,
+              entryDate: p.data.entryDate,
+              hourSlot: p.data.hourSlot,
+              entryStatus: p.data.status,
+              category: 'Others',
+              activityName: label,
+              description: p.data.reason,
+              durationMinutes: 0,
+              linkedGoalId: null,
+              linkedConceptId: null,
+              changeHistoryJson: [{ at: new Date().toISOString(), action: 'marked', note: 'Synced from offline queue' }],
+              clientMutationId: scopedMutId,
+            })
+            .returning({ id: hourlyTimeEntries.id });
           synced++;
+          results.push({ clientMutationId: mutKey, status: 'applied', id: created.id });
         } else if (m.op === 'delete' && m.id && z.string().uuid().safeParse(m.id).success) {
           const [existing] = await db
             .delete(hourlyTimeEntries)
@@ -1052,13 +1092,18 @@ timeTrackerRouter.post('/time-tracker/sync', async (req: AuthRequest, res: Respo
             });
           }
           synced++;
+          results.push({ clientMutationId: mutKey, status: 'applied', id: m.id });
+        } else {
+          results.push({ clientMutationId: mutKey, status: 'failed', error: 'Unsupported sync operation' });
         }
       } catch (innerErr) {
-        errors.push(innerErr instanceof Error ? innerErr.message : 'Sync item failed');
+        const msg = innerErr instanceof Error ? innerErr.message : 'Sync item failed';
+        errors.push(msg);
+        results.push({ clientMutationId: mutKey, status: 'failed', error: msg });
       }
     }
 
-    res.json({ synced, errors });
+    res.json({ synced, errors, results });
   } catch (err) {
     handleError(res, err, 'Failed to sync offline time tracker entries.');
   }

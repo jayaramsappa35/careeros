@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react';
-import { Activity as ActivityIcon, Pencil, Plus, Trash2, RefreshCw, CloudOff } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Activity as ActivityIcon, Pencil, Plus, Trash2, RefreshCw, CloudOff, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useSync } from '../context/SyncContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import {
   cacheSnapshot,
+  createMutationId,
   fetchWithOfflineCache,
   mutateWithOfflineQueue,
 } from '../lib/syncEngine.ts';
@@ -37,15 +39,20 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
   const { user } = useAuth();
   const userId = user?.uid || null;
   const { toast } = useToast();
+  const { mutations, syncNow, retryFailed, removeMutation } = useSync();
   const [items, setItems] = useState<Activity[]>([]);
   const [drafts, setDrafts] = useState<OfflineActivityDraft[]>([]);
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [syncingQueue, setSyncingQueue] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [openAdd, setOpenAdd] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingUpdatedAt, setEditingUpdatedAt] = useState<string | null>(null);
+  const [pendingDraftId, setPendingDraftId] = useState<string>(() => createMutationId('act'));
 
   const [activityDate, setActivityDate] = useState(todayIso());
   const [title, setTitle] = useState('');
@@ -55,6 +62,12 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
   const [accomplishments, setAccomplishments] = useState('');
   const [challenges, setChallenges] = useState('');
   const [nextActions, setNextActions] = useState('');
+
+  const queuedActivityMutations = useMemo(
+    () => mutations.filter((m) => m.entityType === 'activity'),
+    [mutations],
+  );
+  const hasFailedQueued = queuedActivityMutations.some((m) => m.status === 'failed');
 
   const load = async () => {
     setDrafts(getOfflineDrafts());
@@ -86,6 +99,7 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
   const resetForm = () => {
     setEditingId(null);
     setEditingUpdatedAt(null);
+    setPendingDraftId(createMutationId('act'));
     setActivityDate(todayIso());
     setTitle('');
     setCategory('Full-Stack Development');
@@ -104,6 +118,7 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
   const openEdit = (a: Activity) => {
     setEditingId(a.id);
     setEditingUpdatedAt(a.updatedAt || null);
+    setPendingDraftId(createMutationId('act-edit'));
     setActivityDate(a.activityDate || todayIso());
     setTitle(a.title);
     setCategory(normalizeToFixedCategory(a.category, `${a.title} ${a.learningNotes || ''}`));
@@ -117,6 +132,7 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     const payload = {
       activityDate,
       title: title.trim(),
@@ -126,10 +142,12 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
       accomplishments,
       challenges,
       nextActions,
+      ...(!editingId ? { clientDraftId: pendingDraftId } : {}),
     };
 
+    setSaving(true);
     try {
-      const result = await mutateWithOfflineQueue({
+      const result = await mutateWithOfflineQueue<{ id?: string; item?: Activity; duplicate?: boolean }>({
         userId,
         entityType: 'activity',
         method: editingId ? 'PATCH' : 'POST',
@@ -138,6 +156,7 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
         baseUpdatedAt: editingUpdatedAt,
         payload,
         label: payload.title || 'Activity',
+        clientMutationId: pendingDraftId,
       });
 
       if (result.queued) {
@@ -146,7 +165,7 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
           ? items.map((it) => (it.id === editingId ? { ...it, ...payload, updatedAt: nowIso } : it))
           : [
               {
-                id: `local-${Date.now()}`,
+                id: `queued-${pendingDraftId}`,
                 ...payload,
                 estimatedMinutes: null,
                 status: 'Completed' as const,
@@ -159,9 +178,19 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
             ];
         setItems(updated);
         if (userId) await cacheSnapshot(userId, 'activities', { items: updated });
-        toast.info('Saved offline — will sync when online');
+        toast.info('Queued offline — will sync to database when online');
       } else {
-        toast.success(editingId ? 'Activity updated' : 'Activity logged');
+        const confirmedId = result.data?.id || result.data?.item?.id;
+        if (!confirmedId) {
+          throw new Error('Server did not return a confirmed database record ID. Please retry.');
+        }
+        toast.success(
+          editingId
+            ? 'Activity updated in database'
+            : result.data?.duplicate
+            ? 'Activity already saved in database (duplicate prevented)'
+            : 'Activity saved to database',
+        );
         await load();
         onDataChanged();
       }
@@ -171,25 +200,38 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
       const msg = err instanceof Error ? err.message : 'Could not save activity.';
       setError(msg);
       toast.error(msg);
+    } finally {
+      setSaving(false);
     }
   };
 
   const syncDrafts = async () => {
+    setSyncingQueue(true);
     try {
-      const res = await flushOfflineQueue();
-      toast.success(res.synced > 0 ? `Synced ${res.synced} draft(s)` : 'All drafts synced');
+      if (drafts.length > 0) {
+        await flushOfflineQueue();
+      }
+      if (hasFailedQueued) {
+        await retryFailed();
+      } else {
+        await syncNow();
+      }
       await load();
       onDataChanged();
     } catch {
-      setError('Still unable to sync offline drafts.');
-      toast.error('Could not sync offline drafts');
+      setError('Still unable to sync offline activities. They remain queued safely.');
+      toast.error('Could not sync offline activities');
+    } finally {
+      setSyncingQueue(false);
     }
   };
 
   const removeItem = async (id: string) => {
+    if (deletingId) return;
     const existing = items.find((it) => it.id === id);
+    setDeletingId(id);
     try {
-      const result = await mutateWithOfflineQueue({
+      const result = await mutateWithOfflineQueue<{ deleted?: boolean }>({
         userId,
         entityType: 'activity',
         method: 'DELETE',
@@ -201,23 +243,29 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
         const updated = items.filter((it) => it.id !== id);
         setItems(updated);
         if (userId) await cacheSnapshot(userId, 'activities', { items: updated });
-        toast.info('Deletion queued offline — will sync when online');
+        toast.info('Deletion queued offline — will sync to database when online');
       } else {
-        toast.success('Activity removed');
+        toast.success('Activity deleted from database');
         await load();
         onDataChanged();
       }
-    } catch {
-      toast.error('Could not delete activity');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not delete activity';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setDeletingId(null);
     }
   };
+
+  const pendingCount = drafts.length + queuedActivityMutations.length;
 
   return (
     <div className="space-y-5">
       {!embedded ? (
         <PageHeader
           title="Daily Activity Journal"
-          subtitle="Record daily engineering work, study, challenges, and next actions. Supports offline draft queuing."
+          subtitle="Record daily engineering work, study, challenges, and next actions. Synced directly to PostgreSQL with offline queuing."
           action={
             <PrimaryButton onClick={openCreate}>
               <Plus className="w-4 h-4" /> Log Activity
@@ -227,7 +275,7 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-[#58635A] dark:text-[#96A198]">
-            Record daily engineering work, study, challenges, and next actions. Supports offline drafts.
+            Record daily engineering work, study, challenges, and next actions. Synced to database with offline queue.
           </p>
           <PrimaryButton onClick={openCreate}>
             <Plus className="w-4 h-4" /> Log Activity
@@ -235,21 +283,57 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
         </div>
       )}
 
-      {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
+      {error && (
+        <div className="flex items-start gap-2">
+          <div className="flex-1">
+            <ErrorBanner message={error} onDismiss={() => setError('')} />
+          </div>
+          <SecondaryButton className="min-h-[40px] text-xs shrink-0" onClick={load}>
+            <RefreshCw className="w-3.5 h-3.5" /> Retry
+          </SecondaryButton>
+        </div>
+      )}
       {fromCache && <OfflineNotice cachedAt={cachedAt} />}
 
-      {drafts.length > 0 && (
+      {pendingCount > 0 && (
         <SurfaceCard className="p-4 mb-5 border-[#FF7A3D]/50 bg-[#FF7A3D]/5">
           <div className="flex items-center justify-between gap-3 mb-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-[#D15115] dark:text-[#FF7A3D]">
               <CloudOff className="w-4 h-4" />
-              <span>{drafts.length} Offline Draft{drafts.length > 1 ? 's' : ''} Pending Sync</span>
+              <span>
+                {pendingCount} Offline Activity Change{pendingCount > 1 ? 's' : ''} Pending Database Sync
+              </span>
             </div>
-            <SecondaryButton className="min-h-[36px] text-xs" onClick={syncDrafts}>
-              <RefreshCw className="w-3.5 h-3.5" /> Sync Now
+            <SecondaryButton className="min-h-[36px] text-xs" onClick={syncDrafts} disabled={syncingQueue}>
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingQueue ? 'animate-spin' : ''}`} />
+              {hasFailedQueued ? 'Retry Sync' : 'Sync Now'}
             </SecondaryButton>
           </div>
           <div className="divide-y divide-[#FF7A3D]/20">
+            {queuedActivityMutations.map((m) => (
+              <div key={m.clientMutationId} className="py-2 flex items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <span className="font-medium">{m.label}</span>
+                  <span className="ml-2 text-[#6E7A70] uppercase text-[10px]">
+                    {m.method} · {m.status}
+                  </span>
+                  {m.errorMessage && (
+                    <div className="mt-0.5 flex items-center gap-1 text-red-500">
+                      <AlertCircle className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{m.errorMessage}</span>
+                    </div>
+                  )}
+                </div>
+                {m.id !== undefined && (
+                  <button
+                    onClick={() => removeMutation(m.id!)}
+                    className="text-red-500 hover:underline cursor-pointer shrink-0"
+                  >
+                    Discard
+                  </button>
+                )}
+              </div>
+            ))}
             {drafts.map((d) => (
               <div key={d.clientDraftId} className="py-2 flex items-center justify-between text-xs">
                 <span>{d.title} · {d.durationMinutes}m · {formatShortDate(d.activityDate)}</span>
@@ -294,7 +378,7 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
                   >
                     <Pencil className="w-4 h-4" />
                   </button>
-                  <button onClick={() => removeItem(a.id)} aria-label="Delete activity" className="p-2 text-[#7A857C] hover:text-red-500 cursor-pointer">
+                  <button onClick={() => removeItem(a.id)} disabled={deletingId === a.id} aria-label="Delete activity" className="p-2 text-[#7A857C] hover:text-red-500 disabled:opacity-40 cursor-pointer">
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
@@ -345,8 +429,8 @@ export function ActivitiesPage({ onDataChanged, embedded = false }: { onDataChan
             </Field>
           </div>
           <div className="flex justify-end gap-2">
-            <SecondaryButton type="button" onClick={() => { setOpenAdd(false); resetForm(); }}>Cancel</SecondaryButton>
-            <PrimaryButton type="submit">{editingId ? 'Save Changes' : 'Save Activity'}</PrimaryButton>
+            <SecondaryButton type="button" onClick={() => { setOpenAdd(false); resetForm(); }} disabled={saving}>Cancel</SecondaryButton>
+            <PrimaryButton type="submit" disabled={saving}>{saving ? 'Saving...' : editingId ? 'Save Changes' : 'Save Activity'}</PrimaryButton>
           </div>
         </form>
       </Modal>

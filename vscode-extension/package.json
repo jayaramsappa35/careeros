@@ -1,0 +1,73 @@
+{
+  "name": "careeros-tracker",
+  "displayName": "CareerOS 2.0 — Automated Dev Tracker",
+  "description": "Automatically sync workspace detection, file activity, Git commits, and consent-gated AI code analysis to CareerOS.",
+  "version": "1.0.0",
+  "publisher": "careeros",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "careeros.connectToken", "title": "CareerOS: Set Tracker Token" },
+      { "command": "careeros.pauseTracking", "title": "CareerOS: Pause Tracking" },
+      { "command": "careeros.resumeTracking", "title": "CareerOS: Resume Tracking" },
+      { "command": "careeros.syncNow", "title": "CareerOS: Sync Now" },
+      { "command": "careeros.analyzeWorkspace", "title": "CareerOS: Run Consent-Gated AI Code Analysis" }
+    ],
+    "configuration": {
+      "title": "CareerOS Dev Tracker",
+      "properties": {
+        "careeros.apiBaseUrl": {
+          "type": "string",
+          "default": "https://localhost:3000",
+          "description": "Base URL of your CareerOS backend server (no trailing slash)."
+        },
+        "careeros.trackingEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable automatic workspace, file, and Git activity tracking."
+        },
+        "careeros.idleTimeoutMinutes": {
+          "type": "number",
+          "default": 5,
+          "description": "Minutes without edits before marking coding time as idle."
+        },
+        "careeros.syncIntervalSeconds": {
+          "type": "number",
+          "default": 60,
+          "description": "How often queued development events are synchronized to CareerOS."
+        },
+        "careeros.autoCreateProject": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically register a CareerOS project when opening a new workspace."
+        },
+        "careeros.excludedGlobs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [".env*", "**/node_modules/**", "**/.git/**", "**/dist/**", "**/build/**", "**/*.pem", "**/*.key"],
+          "description": "Files and folders never tracked or analyzed."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "watch": "tsc -watch -p tsconfig.json",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.7.0"
+  }
+}

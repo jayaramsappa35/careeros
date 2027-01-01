@@ -58,6 +58,7 @@ const MobileUsagePage = lazy(() => import('./pages/MobileUsagePage.tsx').then((m
 const MyDayPage = lazy(() => import('./pages/MyDayPage.tsx').then((m) => ({ default: m.MyDayPage })));
 const ProgressPage = lazy(() => import('./pages/ProgressPage.tsx').then((m) => ({ default: m.ProgressPage })));
 const PrivacySecurityPage = lazy(() => import('./pages/PrivacySecurityPage.tsx').then((m) => ({ default: m.PrivacySecurityPage })));
+const DevelopmentActivityPage = lazy(() => import('./pages/DevelopmentActivityPage.tsx').then((m) => ({ default: m.DevelopmentActivityPage })));
 
 function NativeShellBridge() {
   const navigate = useNavigate();
@@ -353,6 +354,7 @@ function AppShell() {
             <Route path="/lms" element={<Navigate to="/goals" replace />} />
             <Route path="/skills" element={<SkillsPage onDataChanged={bump} />} />
             <Route path="/projects" element={<ProjectsPage onDataChanged={bump} />} />
+            <Route path="/dev-activity" element={<DevelopmentActivityPage />} />
             <Route path="/activities" element={<ActivitiesPage onDataChanged={bump} />} />
             <Route path="/achievements" element={<AchievementsPage onDataChanged={bump} />} />
             <Route path="/opportunities" element={<OpportunitiesPage onDataChanged={bump} />} />

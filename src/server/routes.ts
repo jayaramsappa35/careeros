@@ -54,6 +54,11 @@ import { securityRouter } from './securityRoutes.ts';
 import { mobileUsageRouter } from './mobileUsageRoutes.ts';
 import { githubSyncRouter, githubWebhookRouter } from './githubSyncRoutes.ts';
 import {
+  devIntelligenceRouter,
+  devTrackerIngestRouter,
+  getDevIntelligenceContextForAI,
+} from './devIntelligenceRoutes.ts';
+import {
   achievementSchema,
   activitySchema,
   aiAssistSchema,
@@ -121,6 +126,8 @@ apiRouter.get('/openapi.json', (_req, res) => {
 
 // Signed incoming GitHub webhooks verify HMAC-SHA256 per webhookToken without Firebase bearer auth.
 apiRouter.use(githubWebhookRouter);
+// VS Code extension ingest routes verify scoped SHA-256 hashed X-CareerOS-Tracker-Token without Firebase bearer auth.
+apiRouter.use(devTrackerIngestRouter);
 
 apiRouter.use(requireAuth);
 apiRouter.use(monitoringRouter);
@@ -130,6 +137,7 @@ apiRouter.use(timeTrackerRouter);
 apiRouter.use(securityRouter);
 apiRouter.use(mobileUsageRouter);
 apiRouter.use(githubSyncRouter);
+apiRouter.use(devIntelligenceRouter);
 
 function handleError(res: Response, error: unknown, fallback = 'An unexpected error occurred.'): void {
   console.error(fallback, error);
@@ -863,7 +871,7 @@ apiRouter.post('/goals/:goalId/milestones', async (req: AuthRequest, res) => {
     const [created] = await db.insert(goalMilestones).values({ userId: req.dbUserId!, goalId, ...parsed.data }).returning();
     const allMs = await db.select().from(goalMilestones).where(and(eq(goalMilestones.goalId, goalId), eq(goalMilestones.userId, req.dbUserId!)));
     const pct = allMs.length ? Math.round((allMs.filter((m) => m.isCompleted).length / allMs.length) * 100) : goal.progressPct;
-    await db.update(careerGoals).set({ progressPct: pct, updatedAt: new Date() }).where(eq(careerGoals.id, goalId));
+    await db.update(careerGoals).set({ progressPct: pct, updatedAt: new Date() }).where(and(eq(careerGoals.id, goalId), eq(careerGoals.userId, req.dbUserId!)));
     res.status(201).json({ item: created, progressPct: pct });
   } catch (error) {
     handleError(res, error, 'Failed to add milestone.');
@@ -1223,7 +1231,7 @@ apiRouter.post('/projects/:projectId/updates', async (req: AuthRequest, res) => 
     const parsed = projectUpdateSchema.safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'Invalid project update.' }); return; }
     const [created] = await db.insert(projectUpdates).values({ userId: req.dbUserId!, projectId, ...parsed.data }).returning();
-    await db.update(projects).set({ updatedAt: new Date() }).where(eq(projects.id, projectId));
+    await db.update(projects).set({ updatedAt: new Date() }).where(and(eq(projects.id, projectId), eq(projects.userId, req.dbUserId!)));
     res.status(201).json({ item: created });
   } catch (error) {
     handleError(res, error, 'Failed to post project update.');
@@ -1247,14 +1255,55 @@ apiRouter.get('/activities', async (req: AuthRequest, res) => {
 
 apiRouter.post('/activities', async (req: AuthRequest, res) => {
   try {
+    const userId = req.dbUserId!;
     const parsed = activitySchema.safeParse(req.body);
-    if (!parsed.success) { res.status(400).json({ error: 'Invalid activity data.', issues: parsed.error.flatten() }); return; }
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid activity data.', issues: parsed.error.flatten() });
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(parsed.data.activityDate)) {
+      res.status(400).json({ error: 'activityDate must use YYYY-MM-DD format.' });
+      return;
+    }
+    const { clientDraftId: rawDraftId, baseUpdatedAt: _ignoreBase, ...activityData } = parsed.data;
+    const scopedDraftId = rawDraftId
+      ? rawDraftId.startsWith(`${userId}:`)
+        ? rawDraftId
+        : `${userId}:${rawDraftId}`
+      : null;
+
+    if (scopedDraftId) {
+      const [inserted] = await db
+        .insert(activities)
+        .values({ userId, ...activityData, clientDraftId: scopedDraftId })
+        .onConflictDoNothing({ target: activities.clientDraftId })
+        .returning();
+
+      if (!inserted) {
+        const [existing] = await db
+          .select()
+          .from(activities)
+          .where(and(eq(activities.userId, userId), eq(activities.clientDraftId, scopedDraftId)))
+          .limit(1);
+        if (existing) {
+          res.status(200).json({ id: existing.id, item: existing, duplicate: true });
+          return;
+        }
+        res.status(409).json({ error: 'Duplicate activity identifier conflict.' });
+        return;
+      }
+
+      await recordAudit(userId, 'CREATE', 'activity', inserted.id);
+      res.status(201).json({ id: inserted.id, item: inserted, duplicate: false });
+      return;
+    }
+
     const [created] = await db
       .insert(activities)
-      .values({ userId: req.dbUserId!, ...parsed.data })
+      .values({ userId, ...activityData, clientDraftId: null })
       .returning();
-    await recordAudit(req.dbUserId!, 'CREATE', 'activity', created.id);
-    res.status(201).json({ item: created });
+    await recordAudit(userId, 'CREATE', 'activity', created.id);
+    res.status(201).json({ id: created.id, item: created, duplicate: false });
   } catch (error) {
     handleError(res, error, 'Failed to log activity.');
   }
@@ -1262,31 +1311,51 @@ apiRouter.post('/activities', async (req: AuthRequest, res) => {
 
 apiRouter.post('/activities/sync', async (req: AuthRequest, res) => {
   try {
+    const userId = req.dbUserId!;
     const drafts = Array.isArray(req.body?.drafts) ? req.body.drafts : [];
     const synced: string[] = [];
+    const results: Array<{ clientDraftId: string; id: string; status: 'applied' | 'duplicate' }> = [];
     const failed: { clientDraftId: string; error: string }[] = [];
 
     for (const draft of drafts.slice(0, 50)) {
       const parsed = activitySchema.safeParse(draft);
-      const draftId = typeof draft?.clientDraftId === 'string' ? draft.clientDraftId : '';
-      if (!parsed.success || !draftId) {
+      const draftId = typeof draft?.clientDraftId === 'string' ? draft.clientDraftId.trim() : '';
+      if (!parsed.success || !draftId || !/^\d{4}-\d{2}-\d{2}$/.test(parsed.data.activityDate)) {
         failed.push({ clientDraftId: draftId || 'unknown', error: 'Validation failed' });
         continue;
       }
-      const scopedDraftId = `${req.dbUserId!}:${draftId}`;
+      const scopedDraftId = draftId.startsWith(`${userId}:`) ? draftId : `${userId}:${draftId}`;
+      const { clientDraftId: _c, baseUpdatedAt: _b, ...cleanData } = parsed.data;
       try {
-        await db
+        const [inserted] = await db
           .insert(activities)
-          .values({ userId: req.dbUserId!, ...parsed.data, clientDraftId: scopedDraftId })
-          .onConflictDoNothing({ target: activities.clientDraftId });
-        synced.push(draftId);
+          .values({ userId, ...cleanData, clientDraftId: scopedDraftId })
+          .onConflictDoNothing({ target: activities.clientDraftId })
+          .returning({ id: activities.id });
+
+        if (inserted) {
+          synced.push(draftId);
+          results.push({ clientDraftId: draftId, id: inserted.id, status: 'applied' });
+        } else {
+          const [existing] = await db
+            .select({ id: activities.id })
+            .from(activities)
+            .where(and(eq(activities.userId, userId), eq(activities.clientDraftId, scopedDraftId)))
+            .limit(1);
+          if (existing) {
+            synced.push(draftId);
+            results.push({ clientDraftId: draftId, id: existing.id, status: 'duplicate' });
+          } else {
+            failed.push({ clientDraftId: draftId, error: 'Identifier conflict' });
+          }
+        }
       } catch (err) {
         console.error('Offline draft sync error:', err);
-        failed.push({ clientDraftId: draftId, error: 'Server conflict' });
+        failed.push({ clientDraftId: draftId, error: 'Database write failed' });
       }
     }
 
-    res.json({ synced, failed });
+    res.json({ synced, results, failed });
   } catch (error) {
     handleError(res, error, 'Failed to sync offline drafts.');
   }
@@ -1473,7 +1542,7 @@ apiRouter.post('/applications', async (req: AuthRequest, res) => {
       if (!rv) { res.status(404).json({ error: 'Resume version not found.' }); return; }
     }
     const [created] = await db.insert(applications).values({ userId: req.dbUserId!, ...parsed.data }).returning();
-    await db.update(opportunities).set({ status: 'Applied', updatedAt: new Date() }).where(eq(opportunities.id, opp.id));
+    await db.update(opportunities).set({ status: 'Applied', updatedAt: new Date() }).where(and(eq(opportunities.id, opp.id), eq(opportunities.userId, req.dbUserId!)));
     await recordAudit(req.dbUserId!, 'CREATE', 'application', created.id);
     res.status(201).json({ item: created });
   } catch (error) {
@@ -1613,7 +1682,7 @@ apiRouter.post('/contacts/:contactId/outreach', async (req: AuthRequest, res) =>
     if (!parsed.success) { res.status(400).json({ error: 'Invalid outreach data.' }); return; }
     const [created] = await db.insert(outreachRecords).values({ userId: req.dbUserId!, contactId, ...parsed.data }).returning();
     if (parsed.data.nextActionDate) {
-      await db.update(contacts).set({ followUpDate: parsed.data.nextActionDate, updatedAt: new Date() }).where(eq(contacts.id, contactId));
+      await db.update(contacts).set({ followUpDate: parsed.data.nextActionDate, updatedAt: new Date() }).where(and(eq(contacts.id, contactId), eq(contacts.userId, req.dbUserId!)));
     }
     res.status(201).json({ item: created });
   } catch (error) {
@@ -2214,9 +2283,9 @@ apiRouter.post('/ai/assist', async (req: AuthRequest, res) => {
       return;
     }
     const userId = req.dbUserId!;
-    const { mode, targetRole, projectId, jobDescription, notes } = parsed.data;
+    const { mode, targetRole, projectId, jobDescription, question, notes } = parsed.data;
 
-    const [prof, sk, proj, achs, acts, learn, goals, comms] = await Promise.all([
+    const [prof, sk, proj, achs, acts, learn, goals, comms, concepts, devIntel] = await Promise.all([
       db.select().from(profiles).where(eq(profiles.userId, userId)),
       db.select().from(skills).where(eq(skills.userId, userId)),
       db.select().from(projects).where(eq(projects.userId, userId)),
@@ -2225,6 +2294,8 @@ apiRouter.post('/ai/assist', async (req: AuthRequest, res) => {
       db.select().from(learningRecords).where(eq(learningRecords.userId, userId)),
       db.select().from(careerGoals).where(eq(careerGoals.userId, userId)),
       db.select().from(communicationSessions).where(eq(communicationSessions.userId, userId)).orderBy(desc(communicationSessions.sessionDate)).limit(10),
+      db.select().from(goalConcepts).where(eq(goalConcepts.userId, userId)).limit(80),
+      getDevIntelligenceContextForAI(userId),
     ]);
 
     const selectedProject = projectId ? proj.find((p) => p.id === projectId) : undefined;
@@ -2243,20 +2314,27 @@ apiRouter.post('/ai/assist', async (req: AuthRequest, res) => {
           testingNotes: p.testingNotes,
         })),
         achievements: achs.slice(0, 15).map((a) => ({ title: a.title, type: a.type, issuer: a.issuer, date: a.achievedDate })),
-        recentActivities: acts.map((a) => ({ date: a.activityDate, category: a.category, title: a.title, minutes: a.durationMinutes, accomplishments: a.accomplishments })),
+        recentActivities: acts.map((a) => ({ date: a.activityDate, category: a.category, title: a.title, minutes: a.durationMinutes, isSelfReported: a.isSelfReported, accomplishments: a.accomplishments })),
         learningRecords: learn.slice(0, 15).map((l) => ({ title: l.title, category: l.category, status: l.status })),
+        roadmapConceptsSummary: {
+          totalLoaded: concepts.length,
+          completed: concepts.filter((c) => c.status === 'Completed').map((c) => c.title).slice(0, 20),
+          inProgress: concepts.filter((c) => c.status !== 'Not Started' && c.status !== 'Completed').map((c) => ({ title: c.title, status: c.status })).slice(0, 20),
+        },
         goals: goals.filter((g) => g.status === 'Active').map((g) => ({ title: g.title, priority: g.priority, progressPct: g.progressPct, targetDate: g.targetDate })),
         communicationPractice: comms.map((c) => ({ date: c.sessionDate, type: c.type, topic: c.topic, confidence: c.confidenceRating })),
+        developmentIntelligence: devIntel,
       },
       null,
       2,
     );
 
     const taskPrompts: Record<string, string> = {
-      progress_summary: `Provide an honest, evidence-backed career progress summary using ONLY the user's persisted records below. Separate completed achievements from daily activities and learning completion from demonstrated skill proficiency. Highlight momentum, gaps in documentation, and 3 concrete next actions.`,
-      skill_gap: `Analyze the user's recorded skills, projects, and learning records against the target role "${targetRole || prof[0]?.targetRole || 'Software Engineer'}". Identify demonstrated strengths, skills currently in progress, and concrete skill gaps to prioritize. Do not fabricate proficiency.`,
-      project_docs: `Draft crisp, structured portfolio documentation (Overview, Technical Stack, Key Architecture/Challenges, Testing Notes, Measured Outcomes — flagging any missing metrics as "[Add verified metric]") strictly from the selected project record(s).`,
-      resume_bullets: `Draft concise, impact-oriented resume bullet points strictly grounded in the user's recorded projects and achievements. Where metrics are missing, insert explicit "[add metric]" placeholders instead of inventing numbers.`,
+      career_coach: `Answer the user's specific question strictly using their real CareerOS learning goals, roadmap concepts, project features, coding sessions, daily dev reports, and practical skill mappings. Separate learning from software development progress, cite concrete records, and suggest practical next exercises where concepts were applied in code but not yet verified.\n\nUSER QUESTION:\n${question || notes || 'What did I accomplish recently and what should I focus on next?'}`,
+      progress_summary: `Provide an honest, evidence-backed career progress summary using ONLY the user's persisted records below. Separate completed achievements from daily activities, learning progress from software development progress, and learning completion from demonstrated skill proficiency. Highlight momentum, incomplete features, and 3 concrete next actions.`,
+      skill_gap: `Analyze the user's recorded skills, projects, feature evidence, and learning records against the target role "${targetRole || prof[0]?.targetRole || 'Software Engineer'}". Identify demonstrated strengths, concepts applied in projects, skills currently in progress, and concrete skill gaps to prioritize. Do not fabricate proficiency.`,
+      project_docs: `Draft crisp, structured portfolio documentation (Overview, Technical Stack, Modules & Feature Status, Key Architecture/Challenges, Testing Notes, Measured Outcomes — flagging any missing metrics as "[Add verified metric]") strictly from the selected project record(s) and evidence.`,
+      resume_bullets: `Draft concise, impact-oriented resume bullet points strictly grounded in the user's recorded projects, verified features, and achievements. Where metrics are missing, insert explicit "[add metric]" placeholders instead of inventing numbers.`,
       jd_compare: `Compare the user's recorded skills, projects, and achievements against the provided Job Description. Return: (1) Verified Matches, (2) Partial / Unproven Matches, (3) Missing Requirements, and (4) Tailored Preparation Plan.\n\nJOB DESCRIPTION:\n${jobDescription || 'Not provided'}`,
     };
 
@@ -2268,7 +2346,7 @@ apiRouter.post('/ai/assist', async (req: AuthRequest, res) => {
       .values({
         userId,
         mode,
-        promptSummary: targetRole || selectedProject?.title || (jobDescription ? jobDescription.slice(0, 100) : mode),
+        promptSummary: (question || targetRole || selectedProject?.title || (jobDescription ? jobDescription.slice(0, 100) : mode)).slice(0, 140),
         outputText,
       })
       .returning();

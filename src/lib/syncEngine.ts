@@ -173,6 +173,7 @@ export async function retryFailedMutations(userId: string): Promise<void> {
       await offlineDb.syncQueue.update(item.id, {
         status: 'pending',
         errorMessage: '',
+        retryCount: 0,
         updatedAt: new Date().toISOString(),
       });
     }
@@ -260,7 +261,7 @@ export async function runFullSync(userId: string): Promise<SyncRunResult> {
       const pendingMutations = await offlineDb.syncQueue
         .where('userId')
         .equals(userId)
-        .filter((m) => m.status === 'pending' || m.status === 'failed')
+        .filter((m) => m.status === 'pending' || (m.status === 'failed' && m.retryCount < 5))
         .sortBy('createdAt');
 
       if (pendingMutations.length > 0) {
@@ -566,6 +567,7 @@ export interface OfflineMutateOptions {
   baseUpdatedAt?: string | null;
   payload?: Record<string, unknown>;
   label: string;
+  clientMutationId?: string;
 }
 
 export interface OfflineMutateResult<T = Record<string, unknown>> {
@@ -590,6 +592,12 @@ export async function mutateWithOfflineQueue<T = Record<string, unknown>>(
       body: opts.method === 'DELETE' ? undefined : JSON.stringify(payload),
     });
   } catch {
+    response = null;
+  }
+
+  if (response && response.headers.get('x-careeros-source') === 'local-db') {
+    // Backend was unreachable and authFetch fell back to localApi.
+    // Never report fake DB success — queue in IndexedDB for real backend sync.
     response = null;
   }
 
@@ -620,6 +628,7 @@ export async function mutateWithOfflineQueue<T = Record<string, unknown>>(
     baseUpdatedAt: opts.baseUpdatedAt ?? null,
     payload,
     label: opts.label,
+    clientMutationId: opts.clientMutationId,
   });
 
   return { queued: true };

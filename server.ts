@@ -58,7 +58,7 @@ const corsOptions: cors.CorsOptions = {
   },
   credentials: false,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Authorization', 'Content-Type', 'X-CareerOS-Session', 'X-Requested-With', 'Accept'],
+  allowedHeaders: ['Authorization', 'Content-Type', 'X-CareerOS-Session', 'X-CareerOS-Tracker-Token', 'X-Requested-With', 'Accept'],
   exposedHeaders: ['X-CareerOS-Source'],
   optionsSuccessStatus: 204,
   maxAge: 86400,

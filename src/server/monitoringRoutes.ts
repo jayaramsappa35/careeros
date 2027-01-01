@@ -714,12 +714,30 @@ monitoringRouter.post('/sync/batch', async (req: AuthRequest, res) => {
             const v = activitySchema.safeParse(m.payload);
             if (!v.success) throw new Error('Invalid activity payload');
             const scopedDraftId = `${userId}:${m.clientMutationId}`;
+            const { clientDraftId: _c, baseUpdatedAt: _b, ...cleanAct } = v.data;
             const [created] = await db
               .insert(activities)
-              .values({ userId, ...v.data, clientDraftId: scopedDraftId })
+              .values({ userId, ...cleanAct, clientDraftId: scopedDraftId })
               .onConflictDoNothing({ target: activities.clientDraftId })
               .returning();
-            appliedEntityId = created?.id || '';
+            if (created) {
+              appliedEntityId = created.id;
+            } else {
+              const [existingAct] = await db
+                .select({ id: activities.id })
+                .from(activities)
+                .where(and(eq(activities.userId, userId), eq(activities.clientDraftId, scopedDraftId)))
+                .limit(1);
+              appliedEntityId = existingAct?.id || '';
+              if (appliedEntityId) {
+                results.push({
+                  clientMutationId: m.clientMutationId,
+                  status: 'duplicate',
+                  entityId: appliedEntityId,
+                });
+                continue;
+              }
+            }
           } else if (m.method === 'PATCH' && m.entityId) {
             const v = activitySchema.partial().safeParse(m.payload);
             if (!v.success) throw new Error('Invalid activity update');

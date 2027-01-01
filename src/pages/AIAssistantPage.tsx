@@ -19,6 +19,7 @@ import {
 } from '../components/ui/Primitives.tsx';
 
 const MODES = [
+  { key: 'career_coach', label: 'Ask About Your Progress', desc: 'Ask questions across your learning logs, roadmap concepts, projects, and live coding activity.' },
   { key: 'progress_summary', label: 'Progress Summary', desc: 'Honest review of your recent activities, learning, and verified achievements.' },
   { key: 'skill_gap', label: 'Skill-Gap Analysis', desc: 'Compare your recorded skills against a target role.' },
   { key: 'project_docs', label: 'Project Documentation', desc: 'Draft portfolio documentation from a saved project.' },
@@ -26,12 +27,21 @@ const MODES = [
   { key: 'jd_compare', label: 'JD Comparison', desc: 'Match your CareerOS history against a job description.' },
 ] as const;
 
+const COACH_QUICK_QUESTIONS = [
+  'What did I accomplish today?',
+  'Which features are incomplete?',
+  'What Python/AI concepts did I practise?',
+  'What should I build next?',
+  'What did I build this month?',
+];
+
 export function AIAssistantPage() {
   const { toast } = useToast();
-  const [mode, setMode] = useState<(typeof MODES)[number]['key']>('progress_summary');
+  const [mode, setMode] = useState<(typeof MODES)[number]['key']>('career_coach');
   const [targetRole, setTargetRole] = useState('');
   const [projectId, setProjectId] = useState('');
   const [jobDescription, setJobDescription] = useState('');
+  const [question, setQuestion] = useState('');
   const [notes, setNotes] = useState('');
   const [projects, setProjects] = useState<Project[]>([]);
   const [history, setHistory] = useState<AIGeneration[]>([]);
@@ -77,6 +87,7 @@ export function AIAssistantPage() {
           targetRole: targetRole.trim() || undefined,
           projectId: projectId || undefined,
           jobDescription: jobDescription.trim() || undefined,
+          question: question.trim() || undefined,
           notes: notes.trim() || undefined,
         }),
       });
@@ -222,6 +233,31 @@ export function AIAssistantPage() {
                 </button>
               ))}
             </div>
+
+            {mode === 'career_coach' && (
+              <div className="space-y-2.5">
+                <Field label="Ask CareerOS">
+                  <textarea
+                    className={`${textareaClass} min-h-[96px]`}
+                    value={question}
+                    onChange={(e) => setQuestion(e.target.value)}
+                    placeholder="Ask about your coding progress, incomplete features, weak concepts, or next milestone..."
+                  />
+                </Field>
+                <div className="flex flex-wrap gap-1.5">
+                  {COACH_QUICK_QUESTIONS.map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => setQuestion(q)}
+                      className="text-left text-[11px] font-medium px-2.5 py-1.5 rounded-lg bg-[#EEF2ED] dark:bg-[#1E241F] hover:bg-[#B9FF62] hover:text-[#0B0D0C] transition cursor-pointer"
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {mode === 'skill_gap' && (
               <Field label="Target Role">

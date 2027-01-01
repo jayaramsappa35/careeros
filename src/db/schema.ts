@@ -306,7 +306,11 @@ export const activities = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [index('activities_user_date_idx').on(t.userId, t.activityDate)],
+  (t) => [
+    index('activities_user_date_idx').on(t.userId, t.activityDate),
+    index('activities_user_source_date_idx').on(t.userId, t.isSelfReported, t.activityDate),
+    uniqueIndex('activities_user_draft_uq').on(t.userId, t.clientDraftId),
+  ],
 );
 
 export const achievements = pgTable(
@@ -1326,6 +1330,8 @@ export const hourlyTimeEntries = pgTable(
     index('hourly_time_entries_user_date_idx').on(t.userId, t.entryDate),
     index('hourly_time_entries_user_date_hour_idx').on(t.userId, t.entryDate, t.hourSlot),
     index('hourly_time_entries_user_cat_date_idx').on(t.userId, t.category, t.entryDate),
+    index('hourly_time_entries_user_source_date_idx').on(t.userId, t.source, t.entryDate),
+    uniqueIndex('hourly_time_entries_user_mut_uq').on(t.userId, t.clientMutationId),
   ],
 );
 
@@ -1484,4 +1490,447 @@ export const githubBuildEvents = pgTable(
   ],
 );
 
+// ─────────────────────────────────────────────────────────────────────────────
+// CAREEROS 2.0 — AUTOMATED DEVELOPMENT TRACKING & PROJECT INTELLIGENCE
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const devTrackerTokens = pgTable(
+  'dev_tracker_tokens',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    label: text('label').default('VS Code Extension').notNull(),
+    tokenPrefix: text('token_prefix').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    isRevoked: boolean('is_revoked').default(false).notNull(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('dev_tracker_tokens_user_idx').on(t.userId),
+    index('dev_tracker_tokens_hash_idx').on(t.tokenHash),
+  ],
+);
+
+export const projectWorkspaces = pgTable(
+  'project_workspaces',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    workspaceKey: text('workspace_key').notNull(), // deterministic hash of root path / repo
+    workspaceName: text('workspace_name').notNull(),
+    localPathLabel: text('local_path_label').default('').notNull(),
+    primaryLanguage: text('primary_language').default('').notNull(),
+    detectedLanguagesJson: jsonb('detected_languages_json').default([]).notNull(),
+    detectedFrameworksJson: jsonb('detected_frameworks_json').default([]).notNull(),
+    excludedGlobsJson: jsonb('excluded_globs_json')
+      .default(['.env*', '**/node_modules/**', '**/.git/**', '**/dist/**', '**/build/**', '**/*.pem', '**/*.key'])
+      .notNull(),
+    trackingEnabled: boolean('tracking_enabled').default(true).notNull(),
+    isPaused: boolean('is_paused').default(false).notNull(),
+    aiCodeConsent: boolean('ai_code_consent').default(false).notNull(),
+    aiConsentUpdatedAt: timestamp('ai_consent_updated_at', { withTimezone: true }),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('project_workspaces_user_key_uq').on(t.userId, t.workspaceKey),
+    index('project_workspaces_project_idx').on(t.projectId),
+  ],
+);
+
+export const projectRepositories = pgTable(
+  'project_repositories',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    remoteUrl: text('remote_url').default('').notNull(),
+    repoSlug: text('repo_slug').default('').notNull(),
+    defaultBranch: text('default_branch').default('main').notNull(),
+    currentBranch: text('current_branch').default('main').notNull(),
+    lastCommitSha: text('last_commit_sha').default('').notNull(),
+    lastCommitMessage: text('last_commit_message').default('').notNull(),
+    lastCommitAt: timestamp('last_commit_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('project_repositories_project_uq').on(t.projectId),
+    index('project_repositories_user_idx').on(t.userId),
+  ],
+);
+
+export const projectRequirements = pgTable(
+  'project_requirements',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    problemStatement: text('problem_statement').default('').notNull(),
+    description: text('description').default('').notNull(),
+    priority: text('priority').default('Medium').notNull(), // 'Low' | 'Medium' | 'High' | 'Critical'
+    weight: integer('weight').default(10).notNull(),
+    acceptanceCriteriaJson: jsonb('acceptance_criteria_json').default([]).notNull(),
+    status: text('status').default('Open').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('project_requirements_project_idx').on(t.projectId),
+    index('project_requirements_user_idx').on(t.userId),
+  ],
+);
+
+export const projectModules = pgTable(
+  'project_modules',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    requirementId: uuid('requirement_id').references(() => projectRequirements.id, { onDelete: 'set null' }),
+    name: text('name').notNull(),
+    description: text('description').default('').notNull(),
+    weight: integer('weight').default(10).notNull(),
+    sortOrder: integer('sort_order').default(0).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('project_modules_project_idx').on(t.projectId),
+    index('project_modules_user_idx').on(t.userId),
+  ],
+);
+
+export const projectFeatures = pgTable(
+  'project_features',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    moduleId: uuid('module_id').references(() => projectModules.id, { onDelete: 'set null' }),
+    title: text('title').notNull(),
+    description: text('description').default('').notNull(),
+    status: text('status').default('Not implemented').notNull(),
+    // 'Not implemented' | 'In development' | 'Partially implemented' | 'Implemented' | 'Tested' | 'Verified' | 'Blocked' | 'Needs review'
+    weight: integer('weight').default(10).notNull(),
+    implementationScore: integer('implementation_score').default(0).notNull(), // 0..100
+    testingScore: integer('testing_score').default(0).notNull(), // 0..100
+    verificationScore: integer('verification_score').default(0).notNull(), // 0..100
+    confidenceLevel: text('confidence_level').default('Low').notNull(), // 'Low' | 'Medium' | 'High'
+    subtasksJson: jsonb('subtasks_json').default([]).notNull(),
+    acceptanceCriteriaJson: jsonb('acceptance_criteria_json').default([]).notNull(),
+    evidenceCount: integer('evidence_count').default(0).notNull(),
+    lastAnalyzedCommitSha: text('last_analyzed_commit_sha').default('').notNull(),
+    lastEvidenceAt: timestamp('last_evidence_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('project_features_project_idx').on(t.projectId),
+    index('project_features_module_idx').on(t.moduleId),
+    index('project_features_user_status_idx').on(t.userId, t.status),
+  ],
+);
+
+export const featureDependencies = pgTable(
+  'feature_dependencies',
+  {
+    featureId: uuid('feature_id')
+      .notNull()
+      .references(() => projectFeatures.id, { onDelete: 'cascade' }),
+    dependsOnFeatureId: uuid('depends_on_feature_id')
+      .notNull()
+      .references(() => projectFeatures.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.featureId, t.dependsOnFeatureId] })],
+);
+
+export const codeAnalysisRuns = pgTable(
+  'code_analysis_runs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    triggerSource: text('trigger_source').default('manual').notNull(), // 'manual' | 'vscode' | 'git'
+    commitSha: text('commit_sha').default('').notNull(),
+    status: text('status').default('completed').notNull(), // 'running' | 'completed' | 'failed'
+    aiModelUsed: text('ai_model_used').default('').notNull(),
+    filesAnalyzedCount: integer('files_analyzed_count').default(0).notNull(),
+    secretsRedactedCount: integer('secrets_redacted_count').default(0).notNull(),
+    summary: text('summary').default('').notNull(),
+    findingsJson: jsonb('findings_json').default({}).notNull(),
+    overallScoreBefore: integer('overall_score_before').default(0).notNull(),
+    overallScoreAfter: integer('overall_score_after').default(0).notNull(),
+    durationMs: integer('duration_ms').default(0).notNull(),
+    errorMessage: text('error_message').default('').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('code_analysis_runs_project_idx').on(t.projectId, t.createdAt)],
+);
+
+export const codeEvidence = pgTable(
+  'code_evidence',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    featureId: uuid('feature_id').references(() => projectFeatures.id, { onDelete: 'cascade' }),
+    analysisRunId: uuid('analysis_run_id').references(() => codeAnalysisRuns.id, { onDelete: 'set null' }),
+    evidenceKind: text('evidence_kind').default('static_analysis').notNull(),
+    // 'static_analysis' | 'git_commit' | 'git_diff' | 'test_result' | 'file_change' | 'manual_verification'
+    filePath: text('file_path').default('').notNull(),
+    symbolName: text('symbol_name').default('').notNull(),
+    commitSha: text('commit_sha').default('').notNull(),
+    reasoning: text('reasoning').default('').notNull(),
+    confidence: text('confidence').default('Medium').notNull(), // 'Low' | 'Medium' | 'High'
+    verified: boolean('verified').default(false).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('code_evidence_project_idx').on(t.projectId),
+    index('code_evidence_feature_idx').on(t.featureId),
+  ],
+);
+
+export const developmentEvents = pgTable(
+  'development_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    workspaceId: uuid('workspace_id').references(() => projectWorkspaces.id, { onDelete: 'set null' }),
+    eventUid: text('event_uid').notNull().unique(), // idempotency key from extension
+    eventDate: text('event_date').notNull(), // YYYY-MM-DD Asia/Kolkata
+    eventType: text('event_type').notNull(),
+    // 'file_created' | 'file_modified' | 'file_deleted' | 'file_renamed' | 'git_commit' | 'branch_changed' | 'test_run' | 'session_ping' | 'folder_changed'
+    filePath: text('file_path').default('').notNull(),
+    language: text('language').default('').notNull(),
+    branch: text('branch').default('').notNull(),
+    commitSha: text('commit_sha').default('').notNull(),
+    commitMessage: text('commit_message').default('').notNull(),
+    linesAdded: integer('lines_added').default(0).notNull(),
+    linesRemoved: integer('lines_removed').default(0).notNull(),
+    summary: text('summary').default('').notNull(),
+    metadataJson: jsonb('metadata_json').default({}).notNull(),
+    source: text('source').default('vscode').notNull(), // 'vscode' | 'git' | 'manual'
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).defaultNow().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('development_events_user_date_idx').on(t.userId, t.eventDate),
+    index('development_events_project_date_idx').on(t.projectId, t.eventDate),
+    index('development_events_user_ws_date_idx').on(t.userId, t.workspaceId, t.eventDate),
+    index('development_events_user_type_date_idx').on(t.userId, t.eventType, t.eventDate),
+    uniqueIndex('development_events_user_uid_uq').on(t.userId, t.eventUid),
+  ],
+);
+
+export const developmentSessions = pgTable(
+  'development_sessions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    workspaceId: uuid('workspace_id').references(() => projectWorkspaces.id, { onDelete: 'set null' }),
+    sessionDate: text('session_date').notNull(), // YYYY-MM-DD Asia/Kolkata
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    endedAt: timestamp('ended_at', { withTimezone: true }).notNull(),
+    activeMinutes: integer('active_minutes').default(0).notNull(),
+    idleMinutes: integer('idle_minutes').default(0).notNull(),
+    filesTouchedCount: integer('files_touched_count').default(0).notNull(),
+    commitsCount: integer('commits_count').default(0).notNull(),
+    mappedCategory: text('mapped_category').default('Full-Stack Development').notNull(),
+    categoryManuallyOverridden: boolean('category_manually_overridden').default(false).notNull(),
+    summary: text('summary').default('').notNull(),
+    linkedActivityId: uuid('linked_activity_id').references(() => activities.id, { onDelete: 'set null' }),
+    linkedTimeEntryId: uuid('linked_time_entry_id').references(() => hourlyTimeEntries.id, { onDelete: 'set null' }),
+    sessionUid: text('session_uid').notNull().unique(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('development_sessions_user_date_idx').on(t.userId, t.sessionDate),
+    index('development_sessions_project_idx').on(t.projectId),
+    uniqueIndex('development_sessions_user_uid_uq').on(t.userId, t.sessionUid),
+  ],
+);
+
+export const projectDailyReports = pgTable(
+  'project_daily_reports',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    reportDate: text('report_date').notNull(), // YYYY-MM-DD Asia/Kolkata
+    sessionsCount: integer('sessions_count').default(0).notNull(),
+    activeMinutes: integer('active_minutes').default(0).notNull(),
+    filesCreatedCount: integer('files_created_count').default(0).notNull(),
+    filesModifiedCount: integer('files_modified_count').default(0).notNull(),
+    filesDeletedCount: integer('files_deleted_count').default(0).notNull(),
+    commitsCount: integer('commits_count').default(0).notNull(),
+    testsExecutedCount: integer('tests_executed_count').default(0).notNull(),
+    testsPassedCount: integer('tests_passed_count').default(0).notNull(),
+    modulesAffectedJson: jsonb('modules_affected_json').default([]).notNull(),
+    featuresWorkedOnJson: jsonb('features_worked_on_json').default([]).notNull(),
+    activitiesJson: jsonb('activities_json').default([]).notNull(),
+    issuesJson: jsonb('issues_json').default([]).notNull(),
+    progressPreviousPct: integer('progress_previous_pct').default(0).notNull(),
+    progressCurrentPct: integer('progress_current_pct').default(0).notNull(),
+    reportMarkdown: text('report_markdown').default('').notNull(),
+    generatedAt: timestamp('generated_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('project_daily_reports_user_proj_date_uq').on(t.userId, t.projectId, t.reportDate),
+    index('project_daily_reports_user_date_idx').on(t.userId, t.reportDate),
+  ],
+);
+
+export const projectProgressSnapshots = pgTable(
+  'project_progress_snapshots',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    snapshotDate: text('snapshot_date').notNull(), // YYYY-MM-DD
+    overallPct: integer('overall_pct').default(0).notNull(),
+    implementationPct: integer('implementation_pct').default(0).notNull(),
+    testingPct: integer('testing_pct').default(0).notNull(),
+    verificationPct: integer('verification_pct').default(0).notNull(),
+    totalFeatures: integer('total_features').default(0).notNull(),
+    verifiedFeatures: integer('verified_features').default(0).notNull(),
+    pendingFeatures: integer('pending_features').default(0).notNull(),
+    blockedFeatures: integer('blocked_features').default(0).notNull(),
+    confidenceLevel: text('confidence_level').default('Low').notNull(),
+    reason: text('reason').default('').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('project_progress_snapshots_proj_date_idx').on(t.projectId, t.snapshotDate)],
+);
+
+export const testExecutionRecords = pgTable(
+  'test_execution_records',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    featureId: uuid('feature_id').references(() => projectFeatures.id, { onDelete: 'set null' }),
+    runDate: text('run_date').notNull(),
+    suiteName: text('suite_name').default('Test Suite').notNull(),
+    framework: text('framework').default('').notNull(),
+    totalTests: integer('total_tests').default(0).notNull(),
+    passedTests: integer('passed_tests').default(0).notNull(),
+    failedTests: integer('failed_tests').default(0).notNull(),
+    skippedTests: integer('skipped_tests').default(0).notNull(),
+    durationMs: integer('duration_ms').default(0).notNull(),
+    commitSha: text('commit_sha').default('').notNull(),
+    summary: text('summary').default('').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('test_execution_records_proj_date_idx').on(t.projectId, t.runDate)],
+);
+
+export const projectIssues = pgTable(
+  'project_issues',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    featureId: uuid('feature_id').references(() => projectFeatures.id, { onDelete: 'set null' }),
+    title: text('title').notNull(),
+    description: text('description').default('').notNull(),
+    severity: text('severity').default('Medium').notNull(), // 'Low' | 'Medium' | 'High' | 'Critical'
+    status: text('status').default('Open').notNull(), // 'Open' | 'Investigating' | 'Resolved'
+    source: text('source').default('manual').notNull(), // 'manual' | 'analysis' | 'test'
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('project_issues_project_idx').on(t.projectId)],
+);
+
+export const learningProjectMappings = pgTable(
+  'learning_project_mappings',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    goalId: uuid('goal_id').references(() => careerGoals.id, { onDelete: 'set null' }),
+    conceptId: uuid('concept_id').references(() => goalConcepts.id, { onDelete: 'set null' }),
+    learningCategory: text('learning_category').default('Full-Stack Development').notNull(),
+    conceptLabel: text('concept_label').notNull(),
+    evidenceStage: text('evidence_stage').default('Practised').notNull(),
+    // 'Practised' | 'Applied in a project' | 'Tested' | 'Demonstrated independently' | 'Mastered'
+    evidenceNotes: text('evidence_notes').default('').notNull(),
+    autoDetected: boolean('auto_detected').default(false).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('learning_project_mappings_proj_idx').on(t.projectId),
+    index('learning_project_mappings_user_idx').on(t.userId),
+    uniqueIndex('learning_project_mappings_proj_concept_uq').on(t.projectId, t.conceptLabel),
+  ],
+);
 

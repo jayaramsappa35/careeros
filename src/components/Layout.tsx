@@ -7,6 +7,7 @@ import {
   BookOpen,
   Briefcase,
   Clock,
+  Code2,
   Cpu,
   Download,
   FileBarChart2,
@@ -169,6 +170,7 @@ const WORKSPACE_GROUPS: WorkspaceGroup[] = [
     label: 'Build & Growth',
     items: [
       { to: '/projects', label: 'Projects', icon: FolderKanban },
+      { to: '/dev-activity', label: 'Development Activity', icon: Code2 },
       { to: '/skills', label: 'Skills', icon: Cpu },
       { to: '/learning', label: 'Learning Log', icon: BookOpen },
       { to: '/communication', label: 'Communication', icon: MessageSquare },

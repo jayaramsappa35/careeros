@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { authFetch } from '../lib/firebase.ts';
+import { createMutationId, mutateWithOfflineQueue } from '../lib/syncEngine.ts';
 import { useToast } from '../context/ToastContext.tsx';
 import type { QuickAddPrefill } from '../context/FocusTimerContext.tsx';
 import { ACTIVITY_CATEGORIES } from '../types/timeTracker.ts';
@@ -51,6 +51,7 @@ export function QuickAddModal({
   const [offlineNote, setOfflineNote] = useState('');
   const [fromTimerNote, setFromTimerNote] = useState('');
   const [syncToTimeline, setSyncToTimeline] = useState(true);
+  const [mutationKey, setMutationKey] = useState(() => createMutationId('qa'));
 
   // Activity state
   const [activityDate, setActivityDate] = useState(todayIso());
@@ -116,6 +117,7 @@ export function QuickAddModal({
     setError('');
     setOfflineNote('');
     setFromTimerNote('');
+    setMutationKey(createMutationId('qa'));
     setActTitle('');
     setActEstimatedMinutes('');
     setActStatus('Completed');
@@ -134,6 +136,7 @@ export function QuickAddModal({
 
   const submitActivity = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setError('');
     setOfflineNote('');
     if (!actTitle.trim()) {
@@ -153,19 +156,21 @@ export function QuickAddModal({
       accomplishments: actAccomplishments.trim(),
       challenges: '',
       nextActions: '',
+      clientDraftId: mutationKey,
     };
 
     setSaving(true);
     try {
-      const res = await authFetch('/api/v1/activities', {
+      const result = await mutateWithOfflineQueue<{ id?: string; item?: { id?: string }; duplicate?: boolean }>({
+        userId,
+        entityType: 'activity',
         method: 'POST',
-        body: JSON.stringify(payload),
+        url: '/api/v1/activities',
+        payload,
+        label: payload.title,
+        clientMutationId: mutationKey,
       });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || 'Could not save activity. Please check your inputs.');
-      }
-      const isLocal = res.headers.get('x-careeros-source') === 'local-db';
+
       let timelineSynced = 0;
       if (syncToTimeline) {
         const istNow = getIstNowParts();
@@ -181,15 +186,24 @@ export function QuickAddModal({
         });
         timelineSynced = syncRes.syncedMinutes;
       }
-      toast.success(
-        isLocal
-          ? timelineSynced > 0
-            ? `Activity saved offline & ${timelineSynced}m queued to 24h timeline`
-            : 'Activity saved on this device'
-          : timelineSynced > 0
-          ? `Activity logged & ${timelineSynced}m synced to 24h timeline`
-          : 'Activity logged',
-      );
+
+      if (result.queued) {
+        toast.info(
+          timelineSynced > 0
+            ? `Activity queued offline & ${timelineSynced}m queued to 24h timeline — will sync when online`
+            : 'Activity queued offline — will sync to database when online',
+        );
+      } else {
+        const confirmedId = result.data?.id || result.data?.item?.id;
+        if (!confirmedId) {
+          throw new Error('Server did not return a confirmed database record ID.');
+        }
+        toast.success(
+          timelineSynced > 0
+            ? `Activity saved to database & ${timelineSynced}m synced to 24h timeline`
+            : 'Activity saved to database',
+        );
+      }
       onSaved();
       resetAndClose();
     } catch (err) {
@@ -201,6 +215,7 @@ export function QuickAddModal({
 
   const submitLearning = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setError('');
     if (!learnTopic.trim()) {
       setError('Enter the topic you studied.');
@@ -214,15 +229,15 @@ export function QuickAddModal({
     };
     setSaving(true);
     try {
-      const res = await authFetch('/api/v1/learning/sessions', {
+      const result = await mutateWithOfflineQueue<{ id?: string; item?: { id?: string } }>({
+        userId,
+        entityType: 'learning_session',
         method: 'POST',
-        body: JSON.stringify(payload),
+        url: '/api/v1/learning/sessions',
+        payload,
+        label: payload.topicCovered,
+        clientMutationId: mutationKey,
       });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || 'Could not save study session.');
-      }
-      const isLocal = res.headers.get('x-careeros-source') === 'local-db';
       let timelineSynced = 0;
       if (syncToTimeline) {
         const istNow = getIstNowParts();
@@ -238,13 +253,19 @@ export function QuickAddModal({
         });
         timelineSynced = syncRes.syncedMinutes;
       }
-      toast.success(
-        isLocal
-          ? 'Study session saved on this device'
-          : timelineSynced > 0
-          ? `Study session logged & ${timelineSynced}m synced to 24h timeline`
-          : 'Study session logged',
-      );
+      if (result.queued) {
+        toast.info('Study session queued offline — will sync to database when online');
+      } else {
+        const confirmedId = result.data?.id || result.data?.item?.id;
+        if (!confirmedId) {
+          throw new Error('Server did not return a confirmed database record ID.');
+        }
+        toast.success(
+          timelineSynced > 0
+            ? `Study session saved to database & ${timelineSynced}m synced to 24h timeline`
+            : 'Study session saved to database',
+        );
+      }
       onSaved();
       resetAndClose();
     } catch (err) {
@@ -256,6 +277,7 @@ export function QuickAddModal({
 
   const submitCommunication = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setError('');
     if (!commTopic.trim()) {
       setError('Enter the speaking or practice topic.');
@@ -275,15 +297,15 @@ export function QuickAddModal({
     };
     setSaving(true);
     try {
-      const res = await authFetch('/api/v1/communication', {
+      const result = await mutateWithOfflineQueue<{ id?: string; item?: { id?: string } }>({
+        userId,
+        entityType: 'communication',
         method: 'POST',
-        body: JSON.stringify(payload),
+        url: '/api/v1/communication',
+        payload,
+        label: `${commType}: ${payload.topic}`,
+        clientMutationId: mutationKey,
       });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || 'Could not save speaking session.');
-      }
-      const isLocal = res.headers.get('x-careeros-source') === 'local-db';
       let timelineSynced = 0;
       if (syncToTimeline) {
         const istNow = getIstNowParts();
@@ -299,13 +321,19 @@ export function QuickAddModal({
         });
         timelineSynced = syncRes.syncedMinutes;
       }
-      toast.success(
-        isLocal
-          ? 'Speaking session saved on this device'
-          : timelineSynced > 0
-          ? `Speaking session logged & ${timelineSynced}m synced to 24h timeline`
-          : 'Speaking session logged',
-      );
+      if (result.queued) {
+        toast.info('Speaking session queued offline — will sync to database when online');
+      } else {
+        const confirmedId = result.data?.id || result.data?.item?.id;
+        if (!confirmedId) {
+          throw new Error('Server did not return a confirmed database record ID.');
+        }
+        toast.success(
+          timelineSynced > 0
+            ? `Speaking session saved to database & ${timelineSynced}m synced to 24h timeline`
+            : 'Speaking session saved to database',
+        );
+      }
       onSaved();
       resetAndClose();
     } catch (err) {
@@ -317,6 +345,7 @@ export function QuickAddModal({
 
   const submitAchievement = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setError('');
     if (!achTitle.trim()) {
       setError('Enter the achievement title.');
@@ -332,16 +361,24 @@ export function QuickAddModal({
     };
     setSaving(true);
     try {
-      const res = await authFetch('/api/v1/achievements', {
+      const result = await mutateWithOfflineQueue<{ id?: string; item?: { id?: string } }>({
+        userId,
+        entityType: 'achievement',
         method: 'POST',
-        body: JSON.stringify(payload),
+        url: '/api/v1/achievements',
+        payload,
+        label: payload.title,
+        clientMutationId: mutationKey,
       });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || 'Could not save achievement.');
+      if (result.queued) {
+        toast.info('Achievement queued offline — will sync to database when online');
+      } else {
+        const confirmedId = result.data?.id || result.data?.item?.id;
+        if (!confirmedId) {
+          throw new Error('Server did not return a confirmed database record ID.');
+        }
+        toast.success('Achievement saved to database');
       }
-      const isLocal = res.headers.get('x-careeros-source') === 'local-db';
-      toast.success(isLocal ? 'Achievement saved on this device' : 'Achievement saved');
       onSaved();
       resetAndClose();
     } catch (err) {

@@ -32,3 +32,32 @@ export async function runCareerAI(prompt: string): Promise<string> {
   }
   return text;
 }
+
+export async function runCareerAIJson<T>(
+  prompt: string,
+  schema: Record<string, unknown>,
+  systemInstruction?: string,
+): Promise<T> {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error('Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.');
+  }
+
+  const interaction = await ai.interactions.create({
+    model: 'gemini-helium',
+    system_instruction: systemInstruction || CAREER_AI_SYSTEM_INSTRUCTION,
+    input: prompt,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema,
+    },
+    store: false,
+  });
+
+  const raw = interaction.output_text?.trim();
+  if (!raw) {
+    throw new Error('AI returned an empty structured response.');
+  }
+  return JSON.parse(raw) as T;
+}
+
